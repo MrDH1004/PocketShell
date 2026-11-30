@@ -55,7 +55,7 @@ import org.json.JSONException
 import java.io.IOException
 
 @Composable
-private fun Dialog(title: String, size: DpSize, onClose: () -> Unit, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+internal fun Dialog(title: String, size: DpSize, onClose: () -> Unit, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
     DialogWindow(onCloseRequest = onClose, state = rememberDialogState(size = size), title = title, resizable = false) {
         MaterialTheme(colorScheme = MaterialTheme.colorScheme) {
             Surface(Modifier.fillMaxSize(), color = Bg) { Column(Modifier.padding(20.dp)) { content() } }
@@ -277,14 +277,14 @@ fun NewSessionDialog(pc: Pairing, onClose: () -> Unit, onCreated: (SessionInfo) 
 }
 
 @Composable
-fun SettingsDialog(prefs: Prefs, update: DesktopRelease?, onClose: () -> Unit, onUpdate: (DesktopRelease?) -> Unit, onChange: (Prefs) -> Unit) {
+fun SettingsDialog(prefs: Prefs, update: DesktopRelease?, onClose: () -> Unit, onFeedback: () -> Unit, onUpdate: (DesktopRelease?) -> Unit, onChange: (Prefs) -> Unit) {
     var p by remember { mutableStateOf(prefs) }
     var checking by remember { mutableStateOf(false) }
     var updateText by remember { mutableStateOf(update?.let { "새 버전 v${it.version}" }) }
     val scope = rememberCoroutineScope()
     fun set(n: Prefs) { p = n; onChange(n) }
 
-    Dialog("설정", DpSize(480.dp, 520.dp), onClose) {
+    Dialog("설정", DpSize(480.dp, 580.dp), onClose) {
         Text("보기", color = Muted, fontSize = 12.sp)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("터미널 폰트 크기 (D2Coding)", modifier = Modifier.weight(1f))
@@ -318,6 +318,12 @@ fun SettingsDialog(prefs: Prefs, update: DesktopRelease?, onClose: () -> Unit, o
         updateText?.let { t ->
             val r = update
             Text(t, color = if (r != null) Gold else Muted, fontSize = 13.sp, modifier = if (r != null) Modifier.clickable { Browser.open(r.url) } else Modifier)
+        }
+        Spacer(Modifier.height(16.dp))
+        Text("도움말", color = Muted, fontSize = 12.sp)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("버그·개선 의견 (사진 첨부 가능)", modifier = Modifier.weight(1f))
+            TextButton(onClick = onFeedback) { Text("의견 보내기") }
         }
         Spacer(Modifier.height(16.dp))
         Text("데이터 폴더: ${AppDirs.dir}", color = Muted, fontSize = 12.sp, modifier = Modifier.clickable { Browser.open(AppDirs.dir.toURI().toString()) })

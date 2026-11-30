@@ -1,6 +1,7 @@
 import com.neststudio.pocketshell.core.HostAddress
 import com.neststudio.pocketshell.core.ServerMessage
 import com.neststudio.pocketshell.desktop.Apis
+import com.neststudio.pocketshell.desktop.FeedbackSender
 import com.neststudio.pocketshell.desktop.PinPair
 import com.neststudio.pocketshell.desktop.RemoteTty
 import com.neststudio.pocketshell.desktop.Store
@@ -24,6 +25,43 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class DesktopTest {
+    @Test
+    fun feedbackPictureShrinksToJpeg1920() {
+        val f = Files.createTempFile("fb", ".png").toFile()
+        try {
+            val img = java.awt.image.BufferedImage(3000, 2000, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+            javax.imageio.ImageIO.write(img, "png", f)
+            val p = FeedbackSender.encode(f)
+            assertEquals(0xFF.toByte(), p.jpeg[0]); assertEquals(0xD8.toByte(), p.jpeg[1]) // JPEG SOI
+            val back = javax.imageio.ImageIO.read(p.jpeg.inputStream())
+            assertEquals(1920, back.width); assertEquals(1280, back.height)
+            val body = FeedbackSender.body("bug", "t", listOf(p.jpeg))
+            assertEquals("desktop", body.getString("source"))
+            assertEquals(1, body.getJSONArray("images").length())
+        } finally {
+            f.delete()
+        }
+    }
+
+    /** Against a running test host (PKSHELL_IT_PORT / PKSHELL_IT_HOME, PKSHELL_FEEDBACK_DIR set on it): feedback with 2 pictures. */
+    @Test
+    fun feedbackAgainstTestHost() = runBlocking {
+        val port = System.getenv("PKSHELL_IT_PORT")?.toIntOrNull() ?: return@runBlocking
+        val home = File(System.getenv("PKSHELL_IT_HOME") ?: return@runBlocking)
+        val fp = File(home, "cert.sha256").readText().trim()
+        val local = ApiClient(listOf("127.0.0.1"), port, File(home, "local.token").readText().trim(), PinnedHttp.client(fp))
+        val pin = JSONObject(local.request("POST", "/api/pair/start", JSONObject().put("mode", "pin"))).getString("pin")
+        val p = PinPair.pair(HostAddress("127.0.0.1", port), null, pin, "desktop-fb") { true }
+        val f = Files.createTempFile("fb", ".png").toFile()
+        try {
+            javax.imageio.ImageIO.write(java.awt.image.BufferedImage(2500, 1500, java.awt.image.BufferedImage.TYPE_INT_RGB), "png", f)
+            val jpeg = FeedbackSender.encode(f).jpeg
+            assertTrue(FeedbackSender.send(listOf(p), FeedbackSender.body("improve", "맥 앱 의견 테스트", listOf(jpeg, jpeg))))
+        } finally {
+            f.delete()
+        }
+    }
+
     @Test
     fun updaterPicksNewestReleaseWithThisPlatformsInstaller() {
         val name = { v: String -> Updater.assetName(v) }

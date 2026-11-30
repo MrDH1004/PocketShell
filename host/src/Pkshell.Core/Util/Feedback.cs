@@ -9,7 +9,7 @@ public sealed class FeedbackRequest
     /// <summary>One of <see cref="Feedback.Categories"/>.</summary>
     public string? Category { get; set; }
     public string? Message { get; set; }
-    /// <summary>"android" | "pc" | "web" (the browser client, 0.2.145+).</summary>
+    /// <summary>"android" | "pc" | "web" (the browser client, 0.2.145+) | "desktop" (Mac/Windows desktop app, 0.2.151+).</summary>
     public string? Source { get; set; }
     /// <summary>Phone app version (the phone sends it).</summary>
     public string? AppVersion { get; set; }
@@ -146,7 +146,7 @@ public static class Feedback
             category,
             categoryLabel = Categories.TryGetValue(category, out var label) ? label : category,
             message = req.Message?.Trim() ?? "",
-            source = req.Source is "pc" or "web" ? req.Source : "android",
+            source = req.Source is "pc" or "web" or "desktop" ? req.Source : "android",
             appVersion = req.AppVersion,
             device = req.Device,
             deviceId,

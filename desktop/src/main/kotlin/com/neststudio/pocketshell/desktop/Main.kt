@@ -104,6 +104,7 @@ fun App() {
     var showPair by remember { mutableStateOf(pcs.isEmpty()) }
     var showSettings by remember { mutableStateOf(false) }
     var showNew by remember { mutableStateOf(false) }
+    var showFeedback by remember { mutableStateOf(false) }
     var update by remember { mutableStateOf<DesktopRelease?>(null) }
     val selected = pcs.firstOrNull { it.id == selectedId }
 
@@ -150,10 +151,11 @@ fun App() {
         select(p.id)
         showPair = false
     }
-    if (showSettings) SettingsDialog(prefs, update, onClose = { showSettings = false }, onUpdate = { update = it }) {
+    if (showSettings) SettingsDialog(prefs, update, onClose = { showSettings = false }, onFeedback = { showFeedback = true }, onUpdate = { update = it }) {
         prefs = it
         store.savePrefs(it)
     }
+    if (showFeedback) FeedbackDialog(pcs, selectedId, onClose = { showFeedback = false })
     if (showNew && selected != null) NewSessionDialog(selected, onClose = { showNew = false }) { s ->
         showNew = false
         openTerminal(selected, s, prefs.fontSize)
