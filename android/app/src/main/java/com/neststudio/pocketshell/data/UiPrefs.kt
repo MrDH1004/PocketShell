@@ -132,6 +132,11 @@ class UiPrefs(context: Context) {
         get() = prefs.getBoolean(K_QUICK_REPLIES, true)
         set(value) = prefs.edit().putBoolean(K_QUICK_REPLIES, value).apply()
 
+    /** Terminal key bar: hide the '원래 크기로 맞춤' button (settings / terminal ⋮ toggle, hidden by default). */
+    var hideFitButton: Boolean
+        get() = prefs.getBoolean(K_HIDE_FIT_BUTTON, true)
+        set(value) = prefs.edit().putBoolean(K_HIDE_FIT_BUTTON, value).apply()
+
     /** Session list: PC load (CPU / GPU / RAM) above the sessions (⋮ menu toggle, on by default). */
     var pcLoad: Boolean
         get() = prefs.getBoolean(K_PC_LOAD, true)
@@ -152,6 +157,7 @@ class UiPrefs(context: Context) {
         private const val K_TERMINAL_HISTORY = "terminal_history"
         private const val K_PATCH_NOTES_SEEN = "patch_notes_seen"
         private const val K_PC_LOAD = "pc_load"
+        private const val K_HIDE_FIT_BUTTON = "hide_fit_button"
         private const val K_QUICK_REPLIES = "quick_replies"
         private const val K_MUTED = "muted_sessions"
         private const val MUTED_MAX = 200

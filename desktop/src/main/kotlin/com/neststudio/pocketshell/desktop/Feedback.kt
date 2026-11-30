@@ -78,9 +78,12 @@ object FeedbackSender {
 
     class Picked(val name: String, val jpeg: ByteArray, val thumb: ImageBitmap)
 
-    /** The picture as JPEG 85 with its longest side at most 1920 px, plus a small preview. ImageIO reads JPEG/PNG/GIF/BMP. */
+    /** Extensions the picker shows: ImageIO's JPEG/PNG/GIF/BMP, plus HEIC/HEIF/WebP on macOS (converted by `sips`). */
+    val EXTENSIONS: Set<String> get() = setOf("jpg", "jpeg", "png", "gif", "bmp") + if (AppDirs.isMac) setOf("heic", "heif", "webp") else emptySet()
+
+    /** The picture as JPEG 85 with its longest side at most 1920 px, plus a small preview. */
     fun encode(file: File): Picked {
-        val src = ImageIO.read(file) ?: throw IOException("format")
+        val src = ImageIO.read(file) ?: viaSips(file) ?: throw IOException("format")
         val (w, h) = ImageSizing.fit(src.width, src.height, IMAGE_SIDE)
         val img = draw(src, w, h)
         val out = ByteArrayOutputStream()
@@ -96,6 +99,24 @@ object FeedbackSender {
         }
         val (tw, th) = ImageSizing.fit(w, h, THUMB_SIDE)
         return Picked(file.name, out.toByteArray(), draw(img, tw, th).toComposeImageBitmap())
+    }
+
+    /**
+     * What ImageIO cannot read (HEIC from iPhone/Mac photos, WebP): macOS's built-in `sips` converts it to a JPEG
+     * (longest side 1920 px) in a temp file. Null on other systems or when sips fails.
+     */
+    private fun viaSips(file: File): BufferedImage? {
+        if (!AppDirs.isMac) return null
+        val tmp = File.createTempFile("pkshell-fb", ".jpg")
+        try {
+            val proc = ProcessBuilder("/usr/bin/sips", "-s", "format", "jpeg", "-Z", IMAGE_SIDE.toString(), file.absolutePath, "--out", tmp.absolutePath)
+                .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start()
+            if (!proc.waitFor(30, TimeUnit.SECONDS)) { proc.destroyForcibly(); Log.warn("sips timed out: ${file.name}"); return null }
+            if (proc.exitValue() != 0) { Log.warn("sips exit ${proc.exitValue()} for ${file.name}"); return null }
+            return ImageIO.read(tmp)
+        } finally {
+            tmp.delete()
+        }
     }
 
     /** RGB copy at w×h (transparent areas white: JPEG has no alpha). */
@@ -162,7 +183,7 @@ fun FeedbackDialog(pcs: List<Pairing>, selectedId: String?, onClose: () -> Unit)
     fun pick() {
         val dlg = FileDialog(null as Frame?, "첨부할 사진", FileDialog.LOAD).apply {
             isMultipleMode = true
-            setFilenameFilter { _, n -> n.lowercase().substringAfterLast('.') in setOf("jpg", "jpeg", "png", "gif", "bmp") }
+            setFilenameFilter { _, n -> n.lowercase().substringAfterLast('.') in FeedbackSender.EXTENSIONS }
             isVisible = true
         }
         val files = dlg.files.toList()
@@ -178,7 +199,7 @@ fun FeedbackDialog(pcs: List<Pairing>, selectedId: String?, onClose: () -> Unit)
             }
             status = when {
                 files.size > room -> "사진은 ${FeedbackSender.MAX_IMAGES}장까지"
-                bad.isNotEmpty() -> "읽지 못함 (JPEG·PNG·GIF·BMP만): " + bad.joinToString(", ")
+                bad.isNotEmpty() -> "읽지 못함 (${FeedbackSender.EXTENSIONS.joinToString("·") { it.uppercase() }}만): " + bad.joinToString(", ")
                 else -> null
             }
         }

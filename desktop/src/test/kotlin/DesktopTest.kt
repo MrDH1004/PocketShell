@@ -43,6 +43,26 @@ class DesktopTest {
         }
     }
 
+    /** macOS only (the CI dmg job): a HEIC made by sips goes through the sips fallback to a 1920 px JPEG. */
+    @Test
+    fun feedbackHeicOnMac() {
+        if (!System.getProperty("os.name").lowercase().contains("mac")) return
+        val png = Files.createTempFile("fb", ".png").toFile()
+        val heic = File(png.parentFile, png.nameWithoutExtension + ".heic")
+        try {
+            javax.imageio.ImageIO.write(java.awt.image.BufferedImage(3000, 2000, java.awt.image.BufferedImage.TYPE_INT_RGB), "png", png)
+            val made = ProcessBuilder("/usr/bin/sips", "-s", "format", "heic", png.absolutePath, "--out", heic.absolutePath).inheritIO().start().waitFor()
+            if (made != 0 || !heic.exists()) { println("sips cannot write HEIC here (exit $made), skipped"); return }
+            assertNull(javax.imageio.ImageIO.read(heic)) // ImageIO alone cannot
+            val p = FeedbackSender.encode(heic)
+            val back = javax.imageio.ImageIO.read(p.jpeg.inputStream())
+            assertEquals(1920, back.width); assertEquals(1280, back.height)
+            println("HEIC ${heic.length()} B -> JPEG ${p.jpeg.size} B")
+        } finally {
+            png.delete(); heic.delete()
+        }
+    }
+
     /** Against a running test host (PKSHELL_IT_PORT / PKSHELL_IT_HOME, PKSHELL_FEEDBACK_DIR set on it): feedback with 2 pictures. */
     @Test
     fun feedbackAgainstTestHost() = runBlocking {

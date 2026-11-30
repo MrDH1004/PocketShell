@@ -201,6 +201,7 @@ class TerminalActivity : AppCompatActivity() {
         buildKeyBar(findViewById(R.id.keyBar))
         findViewById<View>(R.id.keyboardButton).setOnClickListener { toggleKeyboard() }
         findViewById<View>(R.id.fitButton).setOnClickListener { resetSize() }
+        applyFitButton()
         findViewById<View>(R.id.moreButton).setOnClickListener { showOptions(it) }
         findViewById<View>(R.id.filesButton).setOnClickListener { openFiles() }
         findViewById<View>(R.id.voiceButton).setOnClickListener { startVoiceInput() }
@@ -244,6 +245,11 @@ class TerminalActivity : AppCompatActivity() {
         }
     }
 
+    /** The key bar's '원래 크기로 맞춤' button, per [UiPrefs.hideFitButton] (changed in settings or the ⋮ menu). */
+    private fun applyFitButton() {
+        findViewById<View>(R.id.fitButton).visibility = if (uiPrefs.hideFitButton) View.GONE else View.VISIBLE
+    }
+
     override fun onResume() {
         super.onResume()
         resumed = true
@@ -251,6 +257,7 @@ class TerminalActivity : AppCompatActivity() {
             viewOptionsOpened = false
             applyViewSettings() // back from 폰트·크기 / 스크롤 감도
         }
+        applyFitButton()
         registerNetworkCallback()
         appUpdate.autoCheck()
         // AC-18: reconnect immediately when coming back (screen on / app switch).
@@ -492,6 +499,13 @@ class TerminalActivity : AppCompatActivity() {
                 }
             }
             cards.section(getString(R.string.term_options_screen)) {
+                // The key bar button is hidden by default: the reset stays here.
+                if (uiPrefs.hideFitButton) row(getString(R.string.fit_screen), null) { go { resetSize() } }
+                switchRow(getString(R.string.hide_fit_button), null, uiPrefs.hideFitButton) {
+                    uiPrefs.hideFitButton = !uiPrefs.hideFitButton
+                    applyFitButton()
+                    render()
+                }
                 row(getString(R.string.view_font_title), ViewOptionsActivity.fontSummary(uiPrefs, this@TerminalActivity)) {
                     go {
                         val note = if (sessionKind == SessionInfo.KIND_EXTERNAL) getString(R.string.view_external_note) else null
