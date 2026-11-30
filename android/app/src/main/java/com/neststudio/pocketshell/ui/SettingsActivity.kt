@@ -31,6 +31,9 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var prefs: UiPrefs
     private lateinit var content: LinearLayout
     private val appUpdate = AppUpdateController(this)
+    private val pickFeedbackImages = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia(FeedbackController.MAX_IMAGES)
+    ) { uris -> FeedbackController.deliver(uris) }
     private val askNotifications = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
             Toast.makeText(this, R.string.notify_enabled, Toast.LENGTH_SHORT).show()
@@ -92,7 +95,9 @@ class SettingsActivity : AppCompatActivity() {
         }
         section(R.string.settings_section_help) {
             row(getString(R.string.pcs_install_menu), null) { showInstallGuide() }
-            row(getString(R.string.feedback_menu), null) { FeedbackController.show(this@SettingsActivity) }
+            row(getString(R.string.feedback_menu), null) { FeedbackController.show(this@SettingsActivity) {
+                pickFeedbackImages.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
+            } }
         }
     }
 

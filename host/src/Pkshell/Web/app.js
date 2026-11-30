@@ -1489,6 +1489,48 @@
     ta.placeholder = "무엇이 어떻게 됐는지, 바라는 점";
     ta.value = renderFeedbackPage.text || "";
     box.appendChild(ta);
+    var images = renderFeedbackPage.images || (renderFeedbackPage.images = []);
+    box.appendChild(el("h3", "settings-group", "사진 (" + images.length + "/" + FB_MAX_IMAGES + ")"));
+    var strip = el("div", "fb-images");
+    images.forEach(function (src, i) {
+      var cell = el("div", "fb-thumb");
+      var img = el("img");
+      img.src = src;
+      img.alt = "사진 " + (i + 1);
+      var del = el("button", "fb-thumb-del", "×");
+      del.type = "button";
+      del.setAttribute("aria-label", "사진 " + (i + 1) + " 빼기");
+      del.addEventListener("click", function () { images.splice(i, 1); renderFeedbackPage.text = ta.value; renderSettings(); });
+      cell.appendChild(img);
+      cell.appendChild(del);
+      strip.appendChild(cell);
+    });
+    if (images.length < FB_MAX_IMAGES) {
+      var add = el("button", "fb-thumb fb-add", "+ 사진");
+      add.type = "button";
+      var pick = el("input");
+      pick.type = "file";
+      pick.accept = "image/*";
+      pick.multiple = true;
+      pick.hidden = true;
+      pick.addEventListener("change", function () {
+        var files = Array.prototype.slice.call(pick.files || [], 0, FB_MAX_IMAGES - images.length);
+        pick.value = "";
+        if (!files.length) return;
+        add.disabled = true;
+        Promise.all(files.map(function (f) { return shrinkImage(f).catch(function () { return null; }); })).then(function (list) {
+          var bad = 0;
+          list.forEach(function (d) { if (d) images.push(d); else bad++; });
+          if (bad) toast("사진 " + bad + "장을 읽지 못함", true);
+          renderFeedbackPage.text = ta.value;
+          renderSettings();
+        });
+      });
+      add.addEventListener("click", function () { pick.click(); });
+      strip.appendChild(add);
+      strip.appendChild(pick);
+    }
+    box.appendChild(strip);
     var send = el("button", "primary fb-send", "보내기");
     send.type = "button";
     send.addEventListener("click", function () {
@@ -1496,10 +1538,11 @@
       if (!msg) { toast("내용을 적어 주세요", true); ta.focus(); return; }
       send.disabled = true;
       api("POST", "/api/feedback", { category: chosen, message: msg, source: "web", appVersion: info && info.version ? "web " + info.version : "web",
-        device: (navigator.userAgent || "").slice(0, 160) })
+        device: (navigator.userAgent || "").slice(0, 160), images: images.slice() })
         .then(function (r) {
           renderFeedbackPage.text = "";
           renderFeedbackPage.cat = null;
+          renderFeedbackPage.images = [];
           toast(r && r.shared ? "보냄 (공유 폴더에 저장)" : "보냄 (PC에 저장)");
           settingsPage = settingsStack.pop() || "main";
           renderSettings();
@@ -1508,6 +1551,31 @@
         .then(function () { send.disabled = false; });
     });
     box.appendChild(send);
+  }
+
+  var FB_MAX_IMAGES = 10;
+  /** A picked picture as a JPEG data URL, longest side at most 1920 px (keeps the report small). */
+  function shrinkImage(file) {
+    return new Promise(function (resolve, reject) {
+      var url = URL.createObjectURL(file);
+      var img = new Image();
+      img.onload = function () {
+        URL.revokeObjectURL(url);
+        var max = 1920, w = img.naturalWidth, h = img.naturalHeight;
+        if (!w || !h) { reject(new Error("size")); return; }
+        var k = Math.min(1, max / Math.max(w, h));
+        var c = document.createElement("canvas");
+        c.width = Math.max(1, Math.round(w * k));
+        c.height = Math.max(1, Math.round(h * k));
+        var g = c.getContext("2d");
+        g.fillStyle = "#fff"; // transparent PNG areas
+        g.fillRect(0, 0, c.width, c.height);
+        g.drawImage(img, 0, 0, c.width, c.height);
+        resolve(c.toDataURL("image/jpeg", 0.85));
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); reject(new Error("decode")); };
+      img.src = url;
+    });
   }
 
   /** Connection and sizes in one line: "연결됨 · PC 91×70 · 이 화면 56×44 · 14px". */

@@ -15,15 +15,23 @@ public sealed class FeedbackRequest
     public string? AppVersion { get; set; }
     /// <summary>Phone model and Android version (the phone sends it).</summary>
     public string? Device { get; set; }
+    /// <summary>Attached pictures, base64 (a <c>data:image/...;base64,</c> prefix is allowed), up to <see cref="Feedback.MaxImages"/>.</summary>
+    public List<string>? Images { get; set; }
 }
 
 /// <summary>
-/// Bug reports, improvement ideas, opinions and questions, saved one JSON file each. The folder is the shared
+/// Bug reports, improvement ideas, opinions and questions, saved one JSON file each (attached pictures next to it as
+/// <c>&lt;name&gt;-1.jpg</c>, … listed in <c>images</c>). The folder is the shared
 /// OneDrive <c>apppatch\PocketShell\feedback</c> when this PC syncs it, else <c>&lt;home&gt;\feedback</c>.
 /// </summary>
 public static class Feedback
 {
     public const int MaxMessageLength = 5000;
+    public const int MaxImages = 10;
+    /// <summary>Per picture after decoding; clients shrink photos first (longest side 1920 px, JPEG).</summary>
+    public const int MaxImageBytes = 8 * 1024 * 1024;
+    /// <summary>Request body limit for <c>POST /api/feedback</c>: all pictures as base64 plus the text.</summary>
+    public const long MaxRequestBytes = (long)MaxImages * MaxImageBytes * 4 / 3 + 1024 * 1024;
 
     /// <summary>Category id → label shown to people (and kept in the file).</summary>
     public static readonly IReadOnlyDictionary<string, string> Categories = new Dictionary<string, string>(StringComparer.Ordinal)
@@ -47,6 +55,41 @@ public static class Feedback
         var msg = req.Message?.Trim() ?? "";
         if (msg.Length == 0) return "내용을 적어 주세요";
         if (msg.Length > MaxMessageLength) return $"내용은 {MaxMessageLength}자까지입니다";
+        var images = req.Images ?? new List<string>();
+        if (images.Count > MaxImages) return $"사진은 {MaxImages}장까지입니다";
+        for (var i = 0; i < images.Count; i++)
+        {
+            var bytes = DecodeImage(images[i]);
+            if (bytes == null) return $"{i + 1}번째 사진을 읽을 수 없습니다 (JPEG · PNG · GIF · WebP)";
+            if (bytes.Length > MaxImageBytes) return $"{i + 1}번째 사진이 너무 큽니다 ({MaxImageBytes / 1024 / 1024}MB까지)";
+        }
+        return null;
+    }
+
+    /// <summary>Base64 picture (optionally a data URL) → bytes, or null when it is not base64 or not a supported image.</summary>
+    public static byte[]? DecodeImage(string? data)
+    {
+        if (string.IsNullOrWhiteSpace(data)) return null;
+        var s = data.Trim();
+        if (s.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+        {
+            var comma = s.IndexOf(',');
+            if (comma < 0) return null;
+            s = s[(comma + 1)..];
+        }
+        byte[] bytes;
+        try { bytes = Convert.FromBase64String(s); }
+        catch (FormatException) { return null; }
+        return ImageExtension(bytes) == null ? null : bytes;
+    }
+
+    /// <summary>".jpg" | ".png" | ".gif" | ".webp" from the file signature, else null.</summary>
+    public static string? ImageExtension(byte[] b)
+    {
+        if (b.Length >= 3 && b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF) return ".jpg";
+        if (b.Length >= 8 && b[0] == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47 && b[4] == 0x0D && b[5] == 0x0A && b[6] == 0x1A && b[7] == 0x0A) return ".png";
+        if (b.Length >= 6 && b[0] == 0x47 && b[1] == 0x49 && b[2] == 0x46 && b[3] == 0x38) return ".gif";
+        if (b.Length >= 12 && b[0] == 0x52 && b[1] == 0x49 && b[2] == 0x46 && b[3] == 0x46 && b[8] == 0x57 && b[9] == 0x45 && b[10] == 0x42 && b[11] == 0x50) return ".webp";
         return null;
     }
 
@@ -86,6 +129,16 @@ public static class Feedback
         Directory.CreateDirectory(dir);
         var id = Guid.NewGuid().ToString("N")[..8];
         var category = req.Category ?? "opinion";
+        var baseName = $"{when:yyyyMMdd-HHmmss}-{category}-{id}";
+        var imageFiles = new List<string>();
+        foreach (var data in req.Images ?? new List<string>())
+        {
+            var bytes = DecodeImage(data);
+            if (bytes == null) continue; // Validate rejects these; the tray calls Save after Validate too
+            var name = $"{baseName}-{imageFiles.Count + 1}{ImageExtension(bytes)}";
+            File.WriteAllBytes(Path.Combine(dir, name), bytes);
+            imageFiles.Add(name);
+        }
         var item = new
         {
             id,
@@ -101,8 +154,9 @@ public static class Feedback
             pc = Environment.MachineName,
             user = Environment.UserName,
             hostVersion,
+            images = imageFiles,
         };
-        var path = Path.Combine(dir, $"{when:yyyyMMdd-HHmmss}-{category}-{id}.json");
+        var path = Path.Combine(dir, baseName + ".json");
         File.WriteAllText(path, JsonSerializer.Serialize(item, FileJson), new System.Text.UTF8Encoding(false));
         return (path, shared != null);
     }
