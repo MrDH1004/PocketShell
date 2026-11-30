@@ -6,6 +6,8 @@ PC(Windows)의 터미널 세션을 Android 폰에서 같은 색상(24bit)·TUI �
 PC 호스트가 ConPTY로 셸을 소유하고 원본 VT 스트림을 폰(네이티브 Termux 엔진)과 PC(Windows Terminal 탭)에 동시에 보냄.
 PC에서 직접 띄운 터미널과 Claude/GPT(codex)가 돌고 있는 콘솔도 폰에서 열 수 있음.
 
+> 사용자용 설치·사용 안내: [docs/매뉴얼.md](docs/매뉴얼.md) (PDF: [docs/매뉴얼.pdf](docs/매뉴얼.pdf))
+
 ## 주요 기능
 - **폰에서 PC 터미널 그대로**: 24bit 색·TUI·한글 조합 입력, PC에서 연 콘솔은 폰 폭에 맞춰 다시 배치, 지난 기록 스크롤·검색·복사
 - **Claude/GPT 작업 알림**: 입력 대기·끝남을 폰 알림으로 받고, 알림에서 선택지·답장으로 바로 응답
