@@ -75,6 +75,11 @@ class UiPrefs(context: Context) {
         get() = prefs.getBoolean(K_AGENT_NOTIFY, true)
         set(value) = prefs.edit().putBoolean(K_AGENT_NOTIFY, value).apply()
 
+    /** Tailscale VPN on while the app is open, off when it is left (TailscaleControl). On by default. */
+    var tailscaleAuto: Boolean
+        get() = prefs.getBoolean(K_TAILSCALE_AUTO, true)
+        set(value) = prefs.edit().putBoolean(K_TAILSCALE_AUTO, value).apply()
+
     /** The notification permission was asked once already (Android 13+); do not ask on every launch. */
     var notifyPermissionAsked: Boolean
         get() = prefs.getBoolean(K_NOTIFY_ASKED, false)
@@ -156,6 +161,7 @@ class UiPrefs(context: Context) {
         private const val K_SNIPPETS = "snippets"
         private const val K_BATTERY_HINT = "battery_hint_shown"
         private const val K_AGENT_NOTIFY = "agent_notify"
+        private const val K_TAILSCALE_AUTO = "tailscale_auto"
         private const val K_NOTIFY_ASKED = "notify_permission_asked"
         private const val K_FILE_SORT = "file_sort"
         private const val K_FILE_SORT_REVERSE = "file_sort_reverse"

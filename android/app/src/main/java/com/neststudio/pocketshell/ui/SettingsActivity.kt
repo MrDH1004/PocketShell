@@ -85,6 +85,13 @@ class SettingsActivity : AppCompatActivity() {
                 prefs.pcLoad = !prefs.pcLoad
                 render()
             }
+            switchRow(getString(R.string.settings_tailscale_auto), getString(
+                if (com.neststudio.pocketshell.net.TailscaleControl.installed(this@SettingsActivity)) R.string.settings_tailscale_auto_sub
+                else R.string.settings_tailscale_missing), prefs.tailscaleAuto) {
+                prefs.tailscaleAuto = !prefs.tailscaleAuto
+                if (prefs.tailscaleAuto) com.neststudio.pocketshell.net.TailscaleControl.send(this@SettingsActivity, connect = true)
+                render()
+            }
             row(getString(R.string.recent_limit_menu), recentLabel(prefs.recentLimit)) { showRecentLimitDialog() }
             row(getString(R.string.terminal_history_menu), historyLabel(prefs.terminalHistory).substringBefore(" (")) { showTerminalHistoryDialog() }
         }
