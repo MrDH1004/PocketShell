@@ -47,6 +47,8 @@ import java.time.ZoneId
 import com.neststudio.pocketshell.net.ApiClient
 import com.neststudio.pocketshell.net.ApiException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -101,8 +103,8 @@ class FileBrowserActivity : AppCompatActivity() {
     private val atTop get() = pcMode && current.isEmpty()
     private val selecting get() = selected.isNotEmpty()
 
-    private val pickUpload = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) upload(uri, overwrite = false)
+    private val pickUpload = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) upload(uris)
     }
     private val saveDownload = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         val e = pendingDownload
@@ -810,35 +812,55 @@ class FileBrowserActivity : AppCompatActivity() {
         saveDownload.launch(e.name)
     }
 
-    private fun upload(uri: Uri, overwrite: Boolean) {
-        val (name, size) = queryNameAndSize(uri)
-        if (name == null) {
-            Toast.makeText(this, R.string.files_upload_no_name, Toast.LENGTH_LONG).show()
-            return
-        }
+    /** Uploads the picked files one after another into the current folder; asks per file before overwriting. */
+    private fun upload(uris: List<Uri>) {
         val dir = current
-        Toast.makeText(this, getString(R.string.files_uploading, name), Toast.LENGTH_SHORT).show()
+        val many = uris.size > 1
+        Toast.makeText(this, if (many) getString(R.string.files_uploading_many, uris.size)
+            else getString(R.string.files_uploading, queryNameAndSize(uris[0]).first.orEmpty()), Toast.LENGTH_SHORT).show()
         lifecycleScope.launch {
-            try {
-                api.upload(dir, name, uriBody(uri, size), overwrite)
-                Toast.makeText(this@FileBrowserActivity, getString(R.string.files_uploaded, name), Toast.LENGTH_SHORT).show()
-                if (dir == current) load()
-            } catch (e: ApiException) {
-                if (e.code == 409 && !overwrite) {
-                    AlertDialog.Builder(this@FileBrowserActivity)
-                        .setMessage(getString(R.string.files_overwrite_confirm, name))
-                        .setPositiveButton(R.string.files_overwrite) { _, _ -> upload(uri, overwrite = true) }
-                        .setNegativeButton(R.string.cancel, null)
-                        .show()
-                } else {
-                    showError(getString(R.string.files_upload_failed), e.message.orEmpty())
+            var done = 0
+            val failed = mutableListOf<String>()
+            for (uri in uris) {
+                val (name, size) = queryNameAndSize(uri)
+                if (name == null) { failed += getString(R.string.files_upload_no_name); continue }
+                var overwrite = false
+                while (true) {
+                    try {
+                        api.upload(dir, name, uriBody(uri, size), overwrite)
+                        done++
+                        break
+                    } catch (e: ApiException) {
+                        if (e.code == 409 && !overwrite && askOverwrite(name)) { overwrite = true; continue }
+                        if (e.code != 409) failed += "$name: ${e.message.orEmpty()}"
+                        break
+                    } catch (e: IOException) {
+                        failed += "$name: ${e.javaClass.simpleName}: ${e.message}"
+                        break
+                    } catch (e: SecurityException) {
+                        failed += "$name: ${e.message.orEmpty()}"
+                        break
+                    }
                 }
-            } catch (e: IOException) {
-                showError(getString(R.string.files_upload_failed), "${e.javaClass.simpleName}: ${e.message}")
-            } catch (e: SecurityException) {
-                showError(getString(R.string.files_upload_failed), e.message.orEmpty())
             }
+            if (done > 0) {
+                val msg = if (many) getString(R.string.files_uploaded_many, done) else getString(R.string.files_uploaded, queryNameAndSize(uris[0]).first.orEmpty())
+                Toast.makeText(this@FileBrowserActivity, msg, Toast.LENGTH_SHORT).show()
+                if (dir == current) load()
+            }
+            if (failed.isNotEmpty()) showError(getString(R.string.files_upload_failed), failed.joinToString(NL))
         }
+    }
+
+    private suspend fun askOverwrite(name: String): Boolean = suspendCancellableCoroutine { cont ->
+        if (isFinishing) { cont.resume(false); return@suspendCancellableCoroutine }
+        val d = AlertDialog.Builder(this)
+            .setMessage(getString(R.string.files_overwrite_confirm, name))
+            .setPositiveButton(R.string.files_overwrite) { _, _ -> if (cont.isActive) cont.resume(true) }
+            .setNegativeButton(R.string.cancel) { _, _ -> if (cont.isActive) cont.resume(false) }
+            .setOnCancelListener { if (cont.isActive) cont.resume(false) }
+            .show()
+        cont.invokeOnCancellation { d.dismiss() }
     }
 
     /** Streams the picked document; reopened on each write so a retry on another host address works. */
