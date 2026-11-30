@@ -61,8 +61,7 @@
     <string name="status_connecting">연결 중…</string>
     <string name="keyboard">키보드</string>
     <string name="fit_screen">원래 크기로 맞춤</string>
-    <string name="hide_fit_button">원래 크기 버튼 숨기기</string>
-    <string name="hide_fit_button_sub">터미널 아래 줄의 원래 크기로 맞춤 버튼</string>
+    <string name="fit_button_sub">터미널 아래 줄에 버튼 표시</string>
     <string name="paste_image">이미지 붙여넣기 (PC 클립보드 + Alt+V)</string>
     <string name="new_terminal_here">터미널 띄우기</string>
     <string name="voice_input">음성으로 입력</string>

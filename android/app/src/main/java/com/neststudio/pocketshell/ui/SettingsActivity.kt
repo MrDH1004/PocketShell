@@ -79,8 +79,8 @@ class SettingsActivity : AppCompatActivity() {
             row(getString(R.string.view_scroll_name), "${prefs.scrollPercent}%") {
                 startActivity(ViewOptionsActivity.intent(this@SettingsActivity, ViewOptionsActivity.MODE_SCROLL))
             }
-            switchRow(getString(R.string.hide_fit_button), getString(R.string.hide_fit_button_sub), prefs.hideFitButton) {
-                prefs.hideFitButton = !prefs.hideFitButton
+            switchRow(getString(R.string.fit_screen), getString(R.string.fit_button_sub), prefs.showFitButton) {
+                prefs.showFitButton = !prefs.showFitButton
                 render()
             }
         }
