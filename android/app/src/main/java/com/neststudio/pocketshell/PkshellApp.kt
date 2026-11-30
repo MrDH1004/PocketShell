@@ -19,6 +19,8 @@ class PkshellApp : Application() {
         super.onCreate()
         store = PairingStore(this)
         ApiClient.warn = { msg, e -> android.util.Log.w(ApiClient.TAG, msg, e) }
+        val prefs = com.neststudio.pocketshell.data.UiPrefs(this)
+        registerActivityLifecycleCallbacks(com.neststudio.pocketshell.net.TailscaleControl(this) { prefs.tailscaleAuto })
     }
 
     /** Every paired PC, in the order they were added. */

@@ -154,6 +154,25 @@ class ProtocolTest {
     }
 
     @Test
+    fun hostEntryMayCarryItsOwnPort() {
+        // Router port forward: the DDNS name uses the outside port, LAN addresses the PC's own port.
+        assertEquals("https://myhome.iptime.org:17380", ClientProtocol.baseUrl("myhome.iptime.org:17380", 7380))
+        assertEquals("https://myhome.iptime.org:7380", ClientProtocol.baseUrl("myhome.iptime.org", 7380))
+        assertEquals("https://192.168.0.5:7380", ClientProtocol.baseUrl("192.168.0.5", 7380))
+        assertEquals("https://203.0.113.7:9000", ClientProtocol.baseUrl("203.0.113.7:9000", 7380))
+        assertEquals("https://[fd7a::1]:7380", ClientProtocol.baseUrl("fd7a::1", 7380))
+        assertEquals("https://[fd7a::1]:9000", ClientProtocol.baseUrl("[fd7a::1]:9000", 7380))
+        assertEquals("https://[fd7a::1]:7380", ClientProtocol.baseUrl("[fd7a::1]", 7380))
+        assertTrue(ClientProtocol.webSocketUrl("a.example.com:17380", 7380, "s", 1, 1, true).startsWith("wss://a.example.com:17380/"))
+        assertTrue(ClientProtocol.tunnelUrl("a.example.com:17380", 7380, "localhost", 3000).startsWith("wss://a.example.com:17380/ws/tunnel?"))
+
+        assertEquals("myhome.iptime.org", ClientProtocol.entry("myhome.iptime.org", 7380, 7380))
+        assertEquals("myhome.iptime.org:17380", ClientProtocol.entry("myhome.iptime.org", 17380, 7380))
+        assertEquals("[fd7a::1]:9000", ClientProtocol.entry("fd7a::1", 9000, 7380))
+        assertEquals("myhome.iptime.org" to 17380, ClientProtocol.endpoint(ClientProtocol.entry("myhome.iptime.org", 17380, 7380), 7380))
+    }
+
+    @Test
     fun longPressOffersWhatFitsTheSession() {
         fun session(kind: String, state: String, folder: Boolean, shares: Int = 0) = SessionInfo.fromJson(
             JSONObject(sessionJson).put("kind", kind).put("state", state).put("folderDeletable", folder).put("shares", shares),

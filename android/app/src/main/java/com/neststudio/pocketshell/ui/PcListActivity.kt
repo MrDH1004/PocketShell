@@ -173,10 +173,58 @@ class PcListActivity : AppCompatActivity() {
     private fun showActions(p: Pairing) {
         AlertDialog.Builder(this)
             .setTitle(p.displayName)
-            .setItems(arrayOf(getString(R.string.pcs_actions_alias), getString(R.string.pcs_actions_remove))) { _, which ->
-                if (which == 0) editAlias(p) else confirmRemove(p)
+            .setItems(arrayOf(getString(R.string.pcs_actions_alias), getString(R.string.pcs_actions_hosts), getString(R.string.pcs_actions_remove))) { _, which ->
+                when (which) {
+                    0 -> editAlias(p)
+                    1 -> editHosts(p)
+                    else -> confirmRemove(p)
+                }
             }
             .show()
+    }
+
+    /** Addresses tried for this PC, one per line: LAN / Tailscale IPs and names such as a router DDNS with its port. */
+    private fun editHosts(p: Pairing) {
+        val input = EditText(this).apply {
+            setText(p.hosts.joinToString("\n"))
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_VARIATION_URI
+            minLines = 3
+        }
+        val help = TextView(this).apply {
+            text = getString(R.string.pcs_hosts_help, p.port)
+            setTextColor(ContextCompat.getColor(context, R.color.text_secondary))
+            textSize = 13f
+            val inset = (4 * resources.displayMetrics.density).toInt()
+            setPadding(inset, inset, inset, 0)
+        }
+        val pad = (20 * resources.displayMetrics.density).toInt()
+        val box = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, 0)
+            addView(input)
+            addView(help)
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.pcs_actions_hosts)
+            .setView(box)
+            .setPositiveButton(R.string.save, null)
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+        // Validate before closing so a typo does not lose what was typed.
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val lines = input.text.split('\n').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            val bad = lines.firstOrNull { com.neststudio.pocketshell.core.HostAddress.parse(it) == null }
+            when {
+                bad != null -> Toast.makeText(this, getString(R.string.pcs_hosts_invalid, bad), Toast.LENGTH_LONG).show()
+                lines.isEmpty() -> Toast.makeText(this, R.string.pcs_hosts_empty, Toast.LENGTH_SHORT).show()
+                else -> {
+                    val app = application as PkshellApp
+                    app.store.get(p.id)?.let { app.store.save(it.copy(hosts = lines)) }
+                    dialog.dismiss()
+                    refresh()
+                }
+            }
+        }
     }
 
     /** Alias shown instead of the PC's own name; saving it empty goes back to the PC name. */

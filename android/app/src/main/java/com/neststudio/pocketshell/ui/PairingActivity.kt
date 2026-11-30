@@ -244,14 +244,16 @@ class PairingActivity : AppCompatActivity() {
 
         // 5) PC name + all advertised hosts (LAN + Tailscale) from /api/info with the new token; best effort.
         var pcName = disc?.name ?: reached
+        // The PC's own port; differs from addr.port when pairing through a router port forward (DDNS:outside port).
+        var pcPort = addr.port
         val hosts = ArrayList<String>().apply {
-            add(reached)
             addAll(disc?.hosts.orEmpty())
             addAll(fromLink?.hosts.orEmpty())
         }
         try {
             val info = JSONObject(ApiClient(listOf(reached), addr.port, claim.token, http).info())
             pcName = info.optString("name", "").ifBlank { pcName }
+            pcPort = info.optInt("port", addr.port).takeIf { it in 1..65535 } ?: addr.port
             info.optJSONArray("hosts")?.let { arr ->
                 for (i in 0 until arr.length()) {
                     val h = arr.optString(i, "").trim()
@@ -267,7 +269,8 @@ class PairingActivity : AppCompatActivity() {
         val app = application as PkshellApp
         // Re-pairing a PC that is already on the list keeps the alias the user gave it. A share PIN pairs this phone
         // with one session only (the session list then opens it).
-        val fresh = Pairing(pcName, hosts.distinct(), addr.port, observed, claim.deviceId, claim.token, share = claim.share)
+        hosts.add(0, com.neststudio.pocketshell.core.ClientProtocol.entry(reached, addr.port, pcPort))
+        val fresh = Pairing(pcName, hosts.distinct(), pcPort, observed, claim.deviceId, claim.token, share = claim.share)
         val pairing = fresh.copy(alias = app.store.get(fresh.id)?.alias.orEmpty())
         app.store.save(pairing) // adds this PC, or replaces it when re-pairing
         app.select(pairing.id)

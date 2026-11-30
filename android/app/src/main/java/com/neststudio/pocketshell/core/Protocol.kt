@@ -261,21 +261,39 @@ object ClientProtocol {
         host: String, port: Int, sessionId: String, cols: Int, rows: Int, openPcTab: Boolean,
         history: TerminalHistory = TerminalHistory.ALL,
     ): String {
-        val h = if (host.contains(':') && !host.startsWith("[")) "[$host]" else host
         val limit = if (history.replayKb > 0) "&replayKb=${history.replayKb}&historyLines=${history.historyLines}" else ""
-        return "wss://$h:$port/ws/sessions/${urlEncode(sessionId)}" +
+        return "wss://${authority(host, port)}/ws/sessions/${urlEncode(sessionId)}" +
             "?client=android&cols=$cols&rows=$rows&openPcTab=${if (openPcTab) 1 else 0}" + limit
     }
 
     /** `wss://host:port/ws/tunnel?host=T&port=P` (host ≥ 0.2.81): a TCP connection from the PC to T:P. */
     fun tunnelUrl(host: String, port: Int, target: String, targetPort: Int): String {
-        val h = if (host.contains(':') && !host.startsWith("[")) "[$host]" else host
-        return "wss://$h:$port/ws/tunnel?host=${urlEncode(target)}&port=$targetPort"
+        return "wss://${authority(host, port)}/ws/tunnel?host=${urlEncode(target)}&port=$targetPort"
     }
 
-    fun baseUrl(host: String, port: Int): String {
-        val h = if (host.contains(':') && !host.startsWith("[")) "[$host]" else host
-        return "https://$h:$port"
+    fun baseUrl(host: String, port: Int): String = "https://${authority(host, port)}"
+
+    /**
+     * A stored host entry may carry its own port (`myhome.iptime.org:17380`, `[fd7a::1]:7380`: a router port forward
+     * whose outside port differs from the PC's); a plain entry (`192.168.0.5`, `fd7a::1`) uses [defaultPort].
+     */
+    fun endpoint(entry: String, defaultPort: Int): Pair<String, Int> {
+        val s = entry.trim()
+        val explicit = (s.startsWith("[") && s.contains("]:")) || (!s.startsWith("[") && s.count { it == ':' } == 1)
+        val a = HostAddress.parse(s) ?: return s.removePrefix("[").removeSuffix("]") to defaultPort
+        return a.host to (if (explicit) a.port else defaultPort)
+    }
+
+    /** Host entry with [port] (only when it differs from [defaultPort]) as stored in Pairing.hosts. */
+    fun entry(host: String, port: Int, defaultPort: Int): String {
+        if (port == defaultPort) return host
+        return (if (host.contains(':')) "[$host]" else host) + ":" + port
+    }
+
+    private fun authority(entry: String, defaultPort: Int): String {
+        val (host, port) = endpoint(entry, defaultPort)
+        val h = if (host.contains(':')) "[$host]" else host
+        return "$h:$port"
     }
 
     private fun urlEncode(s: String): String = java.net.URLEncoder.encode(s, "UTF-8").replace("+", "%20")
