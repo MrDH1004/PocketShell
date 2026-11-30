@@ -84,6 +84,11 @@
     <string name="feedback_hint">무엇이 어떻게 됐는지, 바라는 점을 적어 주세요</string>
     <string name="feedback_note">연결된 PC를 거쳐 개발자 공유 폴더로 전달됩니다. 앱 버전과 기기 모델이 함께 저장됩니다.</string>
     <string name="feedback_send">보내기</string>
+    <string name="feedback_photos">사진 %1$d/%2$d</string>
+    <string name="feedback_photo_add">+ 사진</string>
+    <string name="feedback_photo_remove">사진 %1$d 빼기</string>
+    <string name="feedback_photo_limit">사진은 %1$d장까지입니다</string>
+    <string name="feedback_photo_bad">사진 %1$d장을 읽지 못했습니다</string>
     <string name="feedback_empty">내용을 적어 주세요</string>
     <string name="feedback_sent">보냈습니다. 고맙습니다.</string>
     <string name="feedback_saved_local">PC에 공유 폴더가 없어 PC 데이터 폴더의 feedback에 저장했습니다.</string>

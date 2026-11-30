@@ -76,4 +76,37 @@ public class FeedbackTests : IDisposable
         using var doc = JsonDocument.Parse(File.ReadAllText(path));
         Assert.Equal(saved, doc.RootElement.GetProperty("source").GetString());
     }
+
+    private static readonly byte[] Jpeg = { 0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3 };
+    private static readonly byte[] Png = { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0 };
+
+    [Fact]
+    public void ValidateChecksPictures()
+    {
+        FeedbackRequest With(params string[] imgs) => new() { Category = "bug", Message = "x", Images = imgs.ToList() };
+        var jpg = Convert.ToBase64String(Jpeg);
+        Assert.Null(Feedback.Validate(With(Enumerable.Repeat(jpg, Feedback.MaxImages).ToArray())));
+        Assert.Null(Feedback.Validate(With("data:image/png;base64," + Convert.ToBase64String(Png))));
+        Assert.Contains("10장", Feedback.Validate(With(Enumerable.Repeat(jpg, Feedback.MaxImages + 1).ToArray())));
+        Assert.Contains("2번째", Feedback.Validate(With(jpg, "not base64!")));
+        Assert.Contains("1번째", Feedback.Validate(With(Convert.ToBase64String(new byte[] { 1, 2, 3, 4 }))));
+        var big = new byte[Feedback.MaxImageBytes + 1];
+        Jpeg.CopyTo(big, 0);
+        Assert.Contains("너무 큽니다", Feedback.Validate(With(Convert.ToBase64String(big))));
+    }
+
+    [Fact]
+    public void SaveWritesPicturesNextToTheJson()
+    {
+        var shared = Path.Combine(_root, "shared-img");
+        var req = new FeedbackRequest { Category = "bug", Message = "화면 깨짐", Images = new() { Convert.ToBase64String(Jpeg), "data:image/png;base64," + Convert.ToBase64String(Png) } };
+        var (path, _) = Feedback.Save(Path.Combine(_root, "home"), req, "0.2.149", null, null,
+            new DateTimeOffset(2026, 11, 30, 22, 0, 0, TimeSpan.FromHours(9)), shared);
+        using var doc = JsonDocument.Parse(File.ReadAllText(path));
+        var names = doc.RootElement.GetProperty("images").EnumerateArray().Select(e => e.GetString()!).ToList();
+        var stem = Path.GetFileNameWithoutExtension(path);
+        Assert.Equal(new[] { stem + "-1.jpg", stem + "-2.png" }, names);
+        Assert.Equal(Jpeg, File.ReadAllBytes(Path.Combine(shared, names[0])));
+        Assert.Equal(Png, File.ReadAllBytes(Path.Combine(shared, names[1])));
+    }
 }

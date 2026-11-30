@@ -1278,6 +1278,8 @@ public sealed class HostServer : IDisposable
         {
             var auth = AuthOf(ctx);
             if (auth.IsGuest) return Error(403, "공유받은 세션에서는 보낼 수 없습니다");
+            var limit = ctx.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>();
+            if (limit is { IsReadOnly: false }) limit.MaxRequestBodySize = Feedback.MaxRequestBytes;
             var req = await ReadBody<FeedbackRequest>(ctx) ?? new FeedbackRequest();
             var invalid = Feedback.Validate(req);
             if (invalid != null) return Error(400, invalid);
@@ -1285,7 +1287,7 @@ public sealed class HostServer : IDisposable
             try
             {
                 var (file, shared) = Feedback.Save(_home, req, Version, auth.DeviceId, deviceName);
-                Log.Info($"feedback: {req.Category} from {deviceName ?? auth.DeviceId ?? "local"} -> {file}");
+                Log.Info($"feedback: {req.Category} ({req.Images?.Count ?? 0} images) from {deviceName ?? auth.DeviceId ?? "local"} -> {file}");
                 return Json(new { saved = true, shared, file = Path.GetFileName(file) });
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
