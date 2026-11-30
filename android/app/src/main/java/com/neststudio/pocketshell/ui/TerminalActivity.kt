@@ -245,9 +245,9 @@ class TerminalActivity : AppCompatActivity() {
         }
     }
 
-    /** The key bar's '원래 크기로 맞춤' button, per [UiPrefs.hideFitButton] (changed in settings or the ⋮ menu). */
+    /** The key bar's '원래 크기로 맞춤' button, per [UiPrefs.showFitButton] (changed in settings or the ⋮ menu). */
     private fun applyFitButton() {
-        findViewById<View>(R.id.fitButton).visibility = if (uiPrefs.hideFitButton) View.GONE else View.VISIBLE
+        findViewById<View>(R.id.fitButton).visibility = if (uiPrefs.showFitButton) View.VISIBLE else View.GONE
     }
 
     override fun onResume() {
@@ -499,10 +499,8 @@ class TerminalActivity : AppCompatActivity() {
                 }
             }
             cards.section(getString(R.string.term_options_screen)) {
-                // The key bar button is hidden by default: the reset stays here.
-                if (uiPrefs.hideFitButton) row(getString(R.string.fit_screen), null) { go { resetSize() } }
-                switchRow(getString(R.string.hide_fit_button), null, uiPrefs.hideFitButton) {
-                    uiPrefs.hideFitButton = !uiPrefs.hideFitButton
+                switchRow(getString(R.string.fit_screen), null, uiPrefs.showFitButton) {
+                    uiPrefs.showFitButton = !uiPrefs.showFitButton
                     applyFitButton()
                     render()
                 }

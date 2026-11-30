@@ -1840,7 +1840,24 @@ public sealed class HostServer : IDisposable
         {
             s.Detach(a);
             Log.Info($"ws detach {s.Id}: client={clientType}/{a.Client.Id}");
+            // The PC window (psh attach) went away without Ctrl+] d: the PC decides, the session ends shortly unless
+            // a window comes back (attach reconnecting through a host update, a new tab).
+            if (clientType == "cli" && conn.Ws.CloseStatusDescription != "detach" && s.IsRunning && !s.HasClientOfType("cli"))
+                _ = EndWithoutPcWindowAsync(s.Id);
         }
+    }
+
+    /// <summary>How long a host session may run without its PC window before it ends (moves to 최근).</summary>
+    internal static readonly TimeSpan PcWindowGrace = TimeSpan.FromSeconds(20);
+
+    private async Task EndWithoutPcWindowAsync(string id)
+    {
+        await Task.Delay(PcWindowGrace);
+        if (_stopRequested || _app?.Lifetime.ApplicationStopping.IsCancellationRequested == true) return; // host update: pty-hold keeps it
+        var s = _sessions.Get(id);
+        if (s == null || !s.IsRunning || s.HasClientOfType("cli") || _wt.IsPending(id)) return;
+        var ended = await Task.Run(() => _sessions.End(id));
+        Log.Info($"session {id} ended: its PC window closed ({PcWindowGrace.TotalSeconds:0} s without one), ended={ended}");
     }
 
     private static async Task RunExternalWs(WsConn conn, ExternalBridge b, SessionDto info, string clientType, int cols, int rows, int historyLines, CancellationTokenSource cts)
