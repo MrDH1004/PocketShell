@@ -2,9 +2,12 @@ package com.neststudio.pocketshell.ui
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.pdf.PdfRenderer
 import android.graphics.Typeface
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -17,6 +20,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.appbar.MaterialToolbar
 import com.neststudio.pocketshell.PkshellApp
 import com.neststudio.pocketshell.R
@@ -27,9 +32,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.IOException
 
-/** Read-only preview of a PC file: text (UTF-8 / CP949) or image; anything else offers a download. */
+/** Read-only preview of a PC file: text (UTF-8 / CP949), image or PDF; anything else offers a download. */
 class FileViewerActivity : AppCompatActivity() {
 
     private lateinit var api: ApiClient
@@ -37,6 +43,12 @@ class FileViewerActivity : AppCompatActivity() {
     private lateinit var name: String
     private lateinit var body: FrameLayout
     private lateinit var toolbar: MaterialToolbar
+
+    /** Open PDF (Android's built-in PdfRenderer: one page open at a time, so every use holds [pdfLock]). */
+    private var pdf: PdfRenderer? = null
+    private var pdfFd: ParcelFileDescriptor? = null
+    private val pdfLock = Any()
+    private val pdfFile by lazy { File(cacheDir, "preview.pdf") }
 
     private val save = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if (uri != null) FileTransfers.download(this, api, path, uri, name)
@@ -74,7 +86,104 @@ class FileViewerActivity : AppCompatActivity() {
         root.applySystemInsets(includeIme = false)
 
         val kind = FilePreview.kind(name, if (size >= 0) size else 0)
-        if (kind == PreviewKind.NONE) message(getString(R.string.files_no_preview)) else load(kind)
+        when (kind) {
+            PreviewKind.NONE -> message(getString(R.string.files_no_preview))
+            PreviewKind.PDF -> loadPdf()
+            else -> load(kind)
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        synchronized(pdfLock) {
+            pdf?.close()
+            pdf = null
+            pdfFd?.close()
+            pdfFd = null
+        }
+        if (isFinishing) pdfFile.delete()
+    }
+
+    /** PDF: saved to a cache file (PdfRenderer reads a file descriptor), pages listed top to bottom, pinch to zoom. */
+    private fun loadPdf() {
+        message(getString(R.string.files_loading))
+        lifecycleScope.launch {
+            try {
+                withContext(Dispatchers.IO) { pdfFile.outputStream().use { api.download(path, it) } }
+                // Page sizes up front, so each page keeps its height while it renders (no jumping while scrolling).
+                val sizes = withContext(Dispatchers.IO) {
+                    val fd = ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY)
+                    val r = try {
+                        PdfRenderer(fd)
+                    } catch (e: Exception) {
+                        fd.close()
+                        throw e
+                    }
+                    synchronized(pdfLock) {
+                        pdf = r
+                        pdfFd = fd
+                        (0 until r.pageCount).map { i -> r.openPage(i).use { it.width to it.height } }
+                    }
+                }
+                showPdf(sizes)
+            } catch (e: SecurityException) {
+                message(getString(R.string.files_pdf_locked)) // password protected
+            } catch (e: IOException) {
+                message(getString(R.string.files_load_failed, "${e.javaClass.simpleName}: ${e.message}"))
+            }
+        }
+    }
+
+    private fun showPdf(sizes: List<Pair<Int, Int>>) {
+        val width = resources.displayMetrics.widthPixels
+        val gap = (resources.displayMetrics.density * 8).toInt()
+        toolbarSubtitle(getString(R.string.files_pages, sizes.size))
+        val list = RecyclerView(this).apply {
+            layoutManager = LinearLayoutManager(this@FileViewerActivity)
+            setBackgroundColor(android.graphics.Color.DKGRAY)
+            adapter = object : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+                override fun getItemCount() = sizes.size
+                override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = object : RecyclerView.ViewHolder(
+                    ImageView(parent.context).apply { scaleType = ImageView.ScaleType.FIT_XY }) {}
+
+                override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+                    val (pw, ph) = sizes[position]
+                    val h = (width.toLong() * ph / pw.coerceAtLeast(1)).toInt().coerceAtLeast(1)
+                    val iv = holder.itemView as ImageView
+                    iv.layoutParams = RecyclerView.LayoutParams(width, h).apply { bottomMargin = gap }
+                    iv.setImageBitmap(null)
+                    iv.setBackgroundColor(android.graphics.Color.WHITE)
+                    lifecycleScope.launch {
+                        val bmp = withContext(Dispatchers.IO) { renderPage(position, width, h) }
+                        if (bmp != null && holder.bindingAdapterPosition == position) iv.setImageBitmap(bmp)
+                    }
+                }
+
+                override fun onViewRecycled(holder: RecyclerView.ViewHolder) = (holder.itemView as ImageView).setImageBitmap(null)
+            }
+        }
+        // Pinch to zoom, one finger to pan while zoomed; at 1x the list scrolls.
+        val zoomBox = ZoomPanLayout(this).apply {
+            setBackgroundColor(android.graphics.Color.DKGRAY)
+            addView(list, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        }
+        body.removeAllViews()
+        body.addView(zoomBox, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+    }
+
+    /** One page at the screen width (white paper); null once the viewer closed. */
+    private fun renderPage(index: Int, w: Int, h: Int): Bitmap? = synchronized(pdfLock) {
+        val r = pdf ?: return null
+        try {
+            r.openPage(index).use { page ->
+                Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also {
+                    it.eraseColor(android.graphics.Color.WHITE)
+                    page.render(it, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                }
+            }
+        } catch (e: OutOfMemoryError) {
+            null
+        }
     }
 
     private fun load(kind: PreviewKind) {

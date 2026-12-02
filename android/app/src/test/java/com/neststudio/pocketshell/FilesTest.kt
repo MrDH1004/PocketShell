@@ -46,6 +46,8 @@ class FilesTest {
         assertEquals(PreviewKind.TEXT, FilePreview.kind("Makefile", 100))
         assertEquals(PreviewKind.IMAGE, FilePreview.kind("shot.PNG", 5_000_000))
         assertEquals(PreviewKind.NONE, FilePreview.kind("app.exe", 100))
+        assertEquals(PreviewKind.PDF, FilePreview.kind("manual.PDF", 5_000_000))
+        assertEquals(PreviewKind.NONE, FilePreview.kind("scan.pdf", FilePreview.MAX_PDF_BYTES + 1))
         assertEquals(PreviewKind.NONE, FilePreview.kind("huge.log", FilePreview.MAX_TEXT_BYTES + 1))
         assertTrue(FilePreview.looksBinary(byteArrayOf(65, 0, 66)))
         assertFalse(FilePreview.looksBinary("abc".toByteArray()))
