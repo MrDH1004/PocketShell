@@ -145,13 +145,15 @@ class SessionListActivity : AppCompatActivity() {
         }
         adapter.guest = guest != null
         list.adapter = adapter
-        // Scrolling down to the end of 최근 (or pulling up while already there) loads its next 20.
+        // Scrolling down to (nearly) the end of 최근, or pulling up there, loads its next 5.
+        fun nearEnd(rv: RecyclerView) = !rv.canScrollVertically(1) ||
+            (rv.layoutManager as GridLayoutManager).findLastVisibleItemPosition() >= adapter.itemCount - NEAR_END_ROWS
         list.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
-                if (dy > 0 && !rv.canScrollVertically(1)) adapter.onReachedEnd(rv)
+                if (dy > 0 && nearEnd(rv)) adapter.onReachedEnd(rv)
             }
             override fun onScrollStateChanged(rv: RecyclerView, newState: Int) {
-                if (newState == RecyclerView.SCROLL_STATE_DRAGGING && !rv.canScrollVertically(1)) adapter.onReachedEnd(rv)
+                if (newState == RecyclerView.SCROLL_STATE_DRAGGING && nearEnd(rv)) adapter.onReachedEnd(rv)
             }
         })
         findViewById<FloatingActionButton>(R.id.fab).apply {
@@ -776,7 +778,7 @@ private class SessionAdapter(
 
     private var last: (() -> Unit)? = null
 
-    /** 최근 shows this many rows; scrolling down to the 더보기 line (or tapping it) adds as many again. */
+    /** 최근 shows this many rows; scrolling down to the 더보기 line (or tapping it) adds [RECENT_MORE]. */
     private var recentShown = RECENT_PAGE
 
     /** The 더보기 line reads 불러오는 중 for a moment before the next page comes in, so the line is seen. */
@@ -811,7 +813,7 @@ private class SessionAdapter(
 
     private fun showMore() {
         loadingMore = false
-        recentShown += RECENT_PAGE
+        recentShown += RECENT_MORE
         last?.invoke()
     }
 
@@ -942,8 +944,12 @@ private class SessionAdapter(
     }
 }
 
-/** 최근 rows per page in the session list. */
+/** 최근 rows shown first in the session list, then added per 더보기. */
 private const val RECENT_PAGE = 20
+private const val RECENT_MORE = 5
+
+/** Last visible row this close to the end counts as the end (the 더보기 line is nearly on screen). */
+private const val NEAR_END_ROWS = 3
 private const val MORE_DELAY_MS = 400L
 
 /** Sessions listed in the update confirmation before "and n more". */
