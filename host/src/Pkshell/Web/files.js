@@ -1,5 +1,5 @@
 /* PocketShell browser client: PC file explorer (the phone app's FileBrowserActivity).
-   List / search / sort, open folders, preview text and images, download, upload, new folder / file,
+   List / search / sort, open folders, preview text, images and PDFs, download, upload, new folder / file,
    rename, duplicate, copy / cut / paste, delete (to the PC's Recycle Bin), multi-select.
    Uses /api/drives, /api/files, /api/files/content, /api/files/upload, /api/files/op.
    window.PsFiles.init(deps) once; window.PsFiles.open(path, title) shows it. */
@@ -9,9 +9,9 @@
   var d = null; // deps from app.js: { api, rawPost, toast, token, show, back, el, button, ApiError }
   var $ = function (id) { return document.getElementById(id); };
   var SORT_KEY = "pocketshell.fileSort", REV_KEY = "pocketshell.fileSortReverse";
-  var MAX_TEXT_BYTES = 2 * 1024 * 1024, MAX_IMAGE_BYTES = 30 * 1024 * 1024;
+  var MAX_TEXT_BYTES = 2 * 1024 * 1024, MAX_IMAGE_BYTES = 30 * 1024 * 1024, MAX_PDF_BYTES = 100 * 1024 * 1024;
   var IMAGE = { png: 1, jpg: 1, jpeg: 1, gif: 1, webp: 1, bmp: 1, svg: 0, heic: 1, heif: 1 };
-  var BINARY = ("exe dll pdb obj o a lib so class jar zip 7z rar gz tar apk aab pdf doc docx xls xlsx ppt pptx hwp mp3 mp4 " +
+  var BINARY = ("exe dll pdb obj o a lib so class jar zip 7z rar gz tar apk aab doc docx xls xlsx ppt pptx hwp mp3 mp4 " +
     "mov avi wav ttf otf woff woff2 ico db sqlite bin iso msi").split(" ").reduce(function (m, e) { m[e] = 1; return m; }, {});
 
   var state = { path: "", title: "", entries: [], query: "", selected: {}, clip: null };
@@ -68,6 +68,7 @@
   function previewKind(e) {
     var ext = extension(e.name);
     if (IMAGE[ext]) return e.size <= MAX_IMAGE_BYTES ? "image" : "none";
+    if (ext === "pdf") return e.size <= MAX_PDF_BYTES ? "pdf" : "none";
     if (BINARY[ext]) return "none";
     return e.size <= MAX_TEXT_BYTES ? "text" : "none";
   }
@@ -375,11 +376,32 @@
     $("files-preview-sub").textContent = sizeText(e.size) + " · " + timeText(e.modified);
     var box = $("files-preview-body");
     box.textContent = "불러오는 중…";
+    box.classList.remove("pdf");
     $("files-preview-download").onclick = function () { download(path, e.name); };
     dlg.showModal();
     fetchBlob(path).then(function (blob) {
       if (previewUrl) { URL.revokeObjectURL(previewUrl); previewUrl = null; }
       box.textContent = "";
+      if (kind === "pdf") {
+        // The browser's own PDF viewer. Touch screens (iPhone Safari shows only the first page in a frame, Android
+        // Chrome has no viewer): a link to open it in a new tab instead.
+        previewUrl = URL.createObjectURL(new Blob([blob], { type: "application/pdf" }));
+        if (window.matchMedia && matchMedia("(pointer: coarse)").matches) {
+          var a = d.el("a", "pdf-open", "PDF 열기 (새 탭)");
+          a.href = previewUrl;
+          a.target = "_blank";
+          a.rel = "noopener";
+          box.appendChild(a);
+        } else {
+          var frame = document.createElement("iframe");
+          frame.className = "pdf-frame";
+          frame.title = e.name;
+          frame.src = previewUrl;
+          box.classList.add("pdf");
+          box.appendChild(frame);
+        }
+        return;
+      }
       if (kind === "image") {
         previewUrl = URL.createObjectURL(blob);
         var img = new Image();
