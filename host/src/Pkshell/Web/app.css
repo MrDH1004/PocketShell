@@ -233,6 +233,9 @@ dialog.preview[open] { display: flex; flex-direction: column; }
 .preview-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--border); }
 .preview-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 12px; }
 .preview-body img { max-width: 100%; height: auto; display: block; margin: 0 auto; }
+.preview-body.pdf { padding: 0; overflow: hidden; }
+.pdf-frame { width: 100%; height: 100%; border: 0; display: block; }
+.pdf-open { display: block; margin: 24px auto; padding: 12px 20px; width: fit-content; border-radius: 10px; background: var(--accent); color: var(--accent-text); font-weight: 600; text-decoration: none; }
 .ftextview { margin: 0; font: 13px/1.5 ui-monospace, Menlo, Consolas, "D2Coding", monospace; white-space: pre-wrap; word-break: break-all; tab-size: 4; }
 
 /* Connection state on narrow screens: the subtitle line says it when not connected */
