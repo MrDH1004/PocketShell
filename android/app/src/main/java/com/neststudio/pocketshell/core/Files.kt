@@ -122,17 +122,18 @@ object PcPath {
 }
 
 /** How a file is previewed. */
-enum class PreviewKind { TEXT, IMAGE, NONE }
+enum class PreviewKind { TEXT, IMAGE, PDF, NONE }
 
 object FilePreview {
     /** Text previews are capped (bigger files: download instead). */
     const val MAX_TEXT_BYTES = 2L * 1024 * 1024
     const val MAX_IMAGE_BYTES = 30L * 1024 * 1024
+    const val MAX_PDF_BYTES = 100L * 1024 * 1024
 
     private val IMAGE = setOf("png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "heif")
     private val BINARY = setOf(
         "exe", "dll", "pdb", "obj", "o", "a", "lib", "so", "class", "jar", "zip", "7z", "rar", "gz", "tar",
-        "apk", "aab", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "hwp", "mp3", "mp4", "mov", "avi",
+        "apk", "aab", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "hwp", "mp3", "mp4", "mov", "avi",
         "wav", "ttf", "otf", "woff", "woff2", "ico", "db", "sqlite", "bin", "iso", "msi",
     )
 
@@ -142,6 +143,7 @@ object FilePreview {
         val ext = extension(name)
         return when {
             ext in IMAGE -> if (size <= MAX_IMAGE_BYTES) PreviewKind.IMAGE else PreviewKind.NONE
+            ext == "pdf" -> if (size <= MAX_PDF_BYTES) PreviewKind.PDF else PreviewKind.NONE
             ext in BINARY -> PreviewKind.NONE
             size <= MAX_TEXT_BYTES -> PreviewKind.TEXT
             else -> PreviewKind.NONE

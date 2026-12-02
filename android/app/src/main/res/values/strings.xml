@@ -177,6 +177,8 @@
     <string name="files_copy_name">이름 복사</string>
     <string name="files_copied">복사함</string>
     <string name="files_lines">%1$d줄</string>
+    <string name="files_pages">%1$d쪽</string>
+    <string name="files_pdf_locked">암호가 걸린 PDF는 미리볼 수 없습니다. 오른쪽 위 다운로드 버튼으로 폰에 저장하세요.</string>
     <string name="files_selected">%1$d개 선택</string>
     <string name="files_select_done">선택 끝내기</string>
     <string name="files_select_all">모두 선택</string>
