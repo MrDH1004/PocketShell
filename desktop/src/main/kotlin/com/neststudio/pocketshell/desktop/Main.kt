@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
@@ -237,6 +238,7 @@ private fun Sessions(pc: Pairing, fontSize: Int, onNew: () -> Unit, onSeen: (Lis
     var tick by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
     val focused = LocalWindowInfo.current.isWindowFocused
+    var filesAt by remember(pc.id) { mutableStateOf<String?>(null) } // open file browser: start folder ("" = 내 PC)
 
     suspend fun load() {
         try {
@@ -289,9 +291,11 @@ private fun Sessions(pc: Pairing, fontSize: Int, onNew: () -> Unit, onSeen: (Lis
                 Text(pc.displayName, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
                 Text(pc.hosts.joinToString(", ") + " · 포트 ${pc.port}", color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            if (pc.share == null) IconButton(onClick = { filesAt = "" }) { Icon(Icons.Default.Folder, "파일", tint = Muted) }
             IconButton(onClick = { tick++ }) { Icon(Icons.Default.Refresh, "새로 고침", tint = Muted) }
             Button(onClick = onNew, enabled = pc.share == null, colors = ButtonDefaults.buttonColors(containerColor = Gold)) { Text("새 세션") }
         }
+        filesAt?.let { FilesDialog(pc, it, onClose = { filesAt = null }) }
         error?.let { Text(it, color = Danger, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) }
         val sec = sections
         if (sec == null) {
@@ -300,9 +304,10 @@ private fun Sessions(pc: Pairing, fontSize: Int, onNew: () -> Unit, onSeen: (Lis
         }
         LazyColumn(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
             val running = sec.running + sec.external
-            section("실행 중", running, favorites, ::open, ::act, api)
-            section("즐겨찾기", sec.favorites, favorites, ::open, ::act, api)
-            section("최근", sec.recent, favorites, ::open, ::act, api)
+            val files: ((String) -> Unit)? = if (pc.share == null) { cwd -> filesAt = cwd } else null
+            section("실행 중", running, favorites, ::open, ::act, api, files)
+            section("즐겨찾기", sec.favorites, favorites, ::open, ::act, api, files)
+            section("최근", sec.recent, favorites, ::open, ::act, api, files)
             if (running.isEmpty() && sec.favorites.isEmpty() && sec.recent.isEmpty()) item { Text("세션 없음. '새 세션'으로 시작", color = Muted, modifier = Modifier.padding(12.dp)) }
         }
     }
@@ -310,14 +315,15 @@ private fun Sessions(pc: Pairing, fontSize: Int, onNew: () -> Unit, onSeen: (Lis
 
 private fun androidx.compose.foundation.lazy.LazyListScope.section(
     title: String, list: List<SessionInfo>, favorites: List<String>, open: (SessionInfo) -> Unit, act: (suspend () -> Unit) -> Unit, api: ApiClient,
+    files: ((String) -> Unit)?,
 ) {
     if (list.isEmpty()) return
     item(key = "h-$title") { Text(title, color = Muted, fontSize = 12.sp, modifier = Modifier.padding(start = 8.dp, top = 14.dp, bottom = 4.dp)) }
-    items(list, key = { "$title-${it.id}" }) { s -> SessionRow(s, SessionSections.isFavorite(favorites, s.cwd), { open(s) }, act, api) }
+    items(list, key = { "$title-${it.id}" }) { s -> SessionRow(s, SessionSections.isFavorite(favorites, s.cwd), { open(s) }, act, api, files) }
 }
 
 @Composable
-private fun SessionRow(s: SessionInfo, starred: Boolean, onOpen: () -> Unit, act: (suspend () -> Unit) -> Unit, api: ApiClient) {
+private fun SessionRow(s: SessionInfo, starred: Boolean, onOpen: () -> Unit, act: (suspend () -> Unit) -> Unit, api: ApiClient, files: ((String) -> Unit)?) {
     var menu by remember { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(RoundedCornerShape(10.dp)).background(Panel).clickable(onClick = onOpen)
@@ -337,6 +343,7 @@ private fun SessionRow(s: SessionInfo, starred: Boolean, onOpen: () -> Unit, act
             IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "메뉴", tint = Muted) }
             DropdownMenu(menu, onDismissRequest = { menu = false }) {
                 DropdownMenuItem(text = { Text("열기") }, onClick = { menu = false; onOpen() })
+                if (files != null && s.cwd.isNotBlank()) DropdownMenuItem(text = { Text("파일 보기") }, onClick = { menu = false; files(s.cwd) })
                 if (s.cwd.isNotBlank()) DropdownMenuItem(text = { Text(if (starred) "즐겨찾기 해제" else "즐겨찾기") }, onClick = {
                     menu = false
                     act { api.setFavorite(s.cwd, !starred) }

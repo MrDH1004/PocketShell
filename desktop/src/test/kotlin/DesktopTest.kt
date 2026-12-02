@@ -2,6 +2,7 @@ import com.neststudio.pocketshell.core.HostAddress
 import com.neststudio.pocketshell.core.ServerMessage
 import com.neststudio.pocketshell.desktop.Apis
 import com.neststudio.pocketshell.desktop.FeedbackSender
+import com.neststudio.pocketshell.desktop.FileOpener
 import com.neststudio.pocketshell.desktop.PinPair
 import com.neststudio.pocketshell.desktop.RemoteTty
 import com.neststudio.pocketshell.desktop.Store
@@ -79,6 +80,47 @@ class DesktopTest {
             assertTrue(FeedbackSender.send(listOf(p), FeedbackSender.body("improve", "맥 앱 의견 테스트", listOf(jpeg, jpeg))))
         } finally {
             f.delete()
+        }
+    }
+
+    @Test
+    fun savedFilesGetAFreeName() {
+        val dir = Files.createTempDirectory("dl").toFile()
+        try {
+            assertEquals("a.pdf", FileOpener.freeName(dir, "a.pdf").name)
+            File(dir, "a.pdf").writeText("x")
+            File(dir, "a (2).pdf").writeText("x")
+            assertEquals("a (3).pdf", FileOpener.freeName(dir, "a.pdf").name)
+            File(dir, "Makefile").writeText("x")
+            assertEquals("Makefile (2)", FileOpener.freeName(dir, "Makefile").name)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    /** File browser against a test host: the folder lists the PDF and the copy matches byte for byte. */
+    @Test
+    fun filesAgainstTestHost() = runBlocking {
+        val port = System.getenv("PKSHELL_IT_PORT")?.toIntOrNull() ?: return@runBlocking
+        val home = File(System.getenv("PKSHELL_IT_HOME") ?: return@runBlocking)
+        val fp = File(home, "cert.sha256").readText().trim()
+        val local = ApiClient(listOf("127.0.0.1"), port, File(home, "local.token").readText().trim(), PinnedHttp.client(fp))
+        val pin = JSONObject(local.request("POST", "/api/pair/start", JSONObject().put("mode", "pin"))).getString("pin")
+        val api = Apis.of(PinPair.pair(HostAddress("127.0.0.1", port), null, pin, "desktop-files") { true })
+        val dir = Files.createTempDirectory("pcfiles").toFile()
+        val out = Files.createTempDirectory("copy").toFile()
+        try {
+            val pdf = ByteArray(300_000) { (it * 31).toByte() }
+            File(dir, "doc.pdf").writeBytes(pdf)
+            assertTrue(api.places().isNotEmpty())
+            val entry = api.listFiles(dir.absolutePath).entries.single { it.name == "doc.pdf" }
+            assertEquals(pdf.size.toLong(), entry.size)
+            val copy = File(out, "doc.pdf")
+            FileOpener.fetch(api, File(dir, "doc.pdf").absolutePath, copy)
+            assertTrue(pdf.contentEquals(copy.readBytes()))
+        } finally {
+            dir.deleteRecursively()
+            out.deleteRecursively()
         }
     }
 
