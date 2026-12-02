@@ -35,6 +35,11 @@ public class StartWhenSizedTests
             // The phone leaves: the PC tab's size.
             s.Detach(phone);
             Assert.Equal((48, 70), s.CurrentSize);
+            // PC tab typed last, then the phone opens the session: the phone's size at once, no typing needed.
+            s.WriteInputFrom(pc.Client, " "u8);
+            var phone2 = s.Attach("android", 60, 40);
+            Assert.Equal((60, 40), s.CurrentSize);
+            s.Detach(phone2);
             s.Detach(pc);
         }
         finally
