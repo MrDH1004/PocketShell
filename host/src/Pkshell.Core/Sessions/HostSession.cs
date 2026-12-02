@@ -185,6 +185,9 @@ public sealed class HostSession : IDisposable
             if (running)
             {
                 _clients.Add(client);
+                // A phone opening the session is the window in use: the PTY takes its size at once, so a session last
+                // typed in on the PC (its wide tab active) is redrawn for the phone instead of showing PC-width rows.
+                if (clientType == SizePolicy.PhoneClient && cols > 0 && rows > 0) _active = client;
                 ApplySizePolicyLocked();
                 ArmStartLocked();
             }
