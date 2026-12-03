@@ -42,6 +42,7 @@ internal sealed class ServerControl
             CreateNoWindow = true,
             WorkingDirectory = AppContext.BaseDirectory,
         };
+        ServeGc.Set(psi);
         try
         {
             using var p = Process.Start(psi);

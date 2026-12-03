@@ -159,6 +159,7 @@ public static class Program
 
     private static async Task<int> Serve(List<string> args)
     {
+        ServeGc.DropInherited();
         var opts = Options.Parse(args);
         var home = opts.Home ?? PkshellPaths.Home;
         if (opts.Home != null) Environment.SetEnvironmentVariable("PKSHELL_HOME", home);

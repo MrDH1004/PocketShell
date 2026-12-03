@@ -4,6 +4,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <!-- Memory over peak throughput (the host idles most of the time): no background GC thread, no dynamic PGO data. -->
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <TieredPGO>false</TieredPGO>
   </PropertyGroup>
 
   <!-- Single version source (DESIGN.md §11.1): repo-root version.properties (versionName=..., versionCode=N).

@@ -137,7 +137,8 @@ public sealed class ExternalConsoles : IDisposable
             if (parent != null && ShellExes.Contains(parent.Exe)) continue;
             if (IsDescendantOf(p, selfPid, byPid)) continue;
             // A host session's shell held by `psh pty-hold` (after an update its holder is not under this process).
-            if (parent != null && string.Equals(parent.Exe, Brand.CliExe, StringComparison.OrdinalIgnoreCase)) continue;
+            if (parent != null && (string.Equals(parent.Exe, Brand.CliExe, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(parent.Exe, Brand.HelperExe, StringComparison.OrdinalIgnoreCase))) continue;
             var agent = FindAgent(p.Pid, children);
             bool launchedByPerson = parent != null && TerminalLaunchers.Contains(parent.Exe);
             if (includeAll || launchedByPerson || agent != null) result.Add(new Candidate(p, agent));

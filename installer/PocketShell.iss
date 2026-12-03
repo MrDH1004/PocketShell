@@ -187,7 +187,7 @@ end;
 { PowerShell arguments that stop the tray and server (and psh attach windows) started from this install folder only. }
 function StopAppParams(Param: String): String;
 begin
-  Result := '-NoProfile -ExecutionPolicy Bypass -Command "Get-Process PocketShell,psh -ErrorAction SilentlyContinue | ' +
+  Result := '-NoProfile -ExecutionPolicy Bypass -Command "Get-Process PocketShell,psh,psh-helper -ErrorAction SilentlyContinue | ' +
     'Where-Object { $_.Path -like ''' + ExpandConstant('{app}') + '\*'' } | Stop-Process -Force -ErrorAction SilentlyContinue"';
 end;
 
@@ -199,7 +199,7 @@ begin
   Result := '';
   { Exit code = number of PocketShell processes running from the install folder. }
   Running := 0;
-  Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -Command "exit @(Get-Process PocketShell,psh -ErrorAction SilentlyContinue | ' +
+  Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -Command "exit @(Get-Process PocketShell,psh,psh-helper -ErrorAction SilentlyContinue | ' +
     'Where-Object { $_.Path -like ''' + ExpandConstant('{app}') + '\*'' }).Count"', '', SW_HIDE, ewWaitUntilTerminated, Running);
   if (Running > 0) and not WizardSilent then
     if MsgBox(CustomMessage('ConfirmStop'), mbConfirmation, MB_OKCANCEL) <> IDOK then
