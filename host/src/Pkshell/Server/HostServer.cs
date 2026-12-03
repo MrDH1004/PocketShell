@@ -148,7 +148,7 @@ public sealed class HostServer : IDisposable
     /// <summary>Running sessions an update would end (shells held by a holder process keep running through it).</summary>
     private int RunningSessions() => _sessions.BlockingUpdate;
 
-    private SessionManager NewSessionManager() => new(_home, new Pkshell.Core.Pty.HolderPtyLauncher(_exe));
+    private SessionManager NewSessionManager() => new(_home, new Pkshell.Core.Pty.HolderPtyLauncher(Brand.HelperNextTo(_exe)));
 
     public async Task<int> RunAsync()
     {
@@ -167,7 +167,7 @@ public sealed class HostServer : IDisposable
         _exe = Environment.ProcessPath ?? throw new InvalidOperationException("cannot determine psh.exe path");
         _installDir = Path.GetDirectoryName(_exe)!;
         _sessions = NewSessionManager();
-        _externals = new ExternalConsoles(_exe, Path.Combine(_home, "external-scrollback")) { TabNames = TerminalTabs.Read };
+        _externals = new ExternalConsoles(Brand.HelperNextTo(_exe), Path.Combine(_home, "external-scrollback")) { TabNames = TerminalTabs.Read };
         _recent = new RecentExternals(RecentExternals.FileIn(_home));
         _ = Task.Run(() => WatchRecentAsync(_bgCts.Token));
         _ = Task.Run(() => WatchAgentsAsync(_bgCts.Token));
@@ -807,6 +807,7 @@ public sealed class HostServer : IDisposable
                 var psi = new ProcessStartInfo(_exe) { UseShellExecute = false, WorkingDirectory = Environment.CurrentDirectory };
                 psi.ArgumentList.Add("serve");
                 foreach (var a in _serveArgs) psi.ArgumentList.Add(a);
+                ServeGc.Set(psi);
                 psi.Environment[UpdateParentPidEnv] = Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture);
                 child = Process.Start(psi);
                 err = child == null ? "Process.Start returned null" : await WaitForNewHost(child, expected, TimeSpan.FromSeconds(30));

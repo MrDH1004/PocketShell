@@ -34,7 +34,7 @@ public sealed class PtySpec
     {
         try
         {
-            var s = JsonSerializer.Deserialize<PtySpec>(File.ReadAllText(path, Encoding.UTF8), Json.Options);
+            var s = JsonSerializer.Deserialize(File.ReadAllText(path, Encoding.UTF8), HelperJson.Default.PtySpec);
             return s == null || string.IsNullOrEmpty(s.Pipe) ? null : s;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { return null; }

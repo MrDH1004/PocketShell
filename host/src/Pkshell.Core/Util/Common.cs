@@ -21,12 +21,39 @@ public static class Brand
     public const string CliExe = "psh.exe";
     /// <summary>Tray app the user starts; it starts/stops `psh serve`.</summary>
     public const string TrayExe = "PocketShell.exe";
+    /// <summary>Native AOT helper (`psh-helper pty-hold` / `console-reader` / `console-info`): a few MB per process instead of a .NET runtime.</summary>
+    public const string HelperExe = "psh-helper.exe";
+
+    /// <summary>psh-helper.exe next to <paramref name="cliExe"/> when present (installs), else psh.exe itself (dev builds, tests).</summary>
+    public static string HelperNextTo(string cliExe)
+    {
+        var helper = Path.Combine(Path.GetDirectoryName(cliExe) ?? ".", HelperExe);
+        return File.Exists(helper) ? helper : cliExe;
+    }
 
     /// <summary>Named objects shared by `psh serve` and the tray (per port, so QA hosts on other ports are separate).</summary>
     public static string ServeMutexName(int port) => $@"Local\PocketShell.Serve.{port}";
     public static string StopEventName(int port) => $@"Local\PocketShell.Stop.{port}";
     /// <summary>Created by the tray; set by a new `psh serve` once its update is committed so the tray restarts on the new files.</summary>
     public static string TrayRestartEventName(int port) => $@"Local\PocketShell.TrayRestart.{port}";
+}
+
+/// <summary>
+/// Smaller GC gen0 budget for `psh serve` (default follows the CPU cache size: tens of MB of garbage kept). The runtime
+/// reads it from the environment only, so whoever starts serve sets it, and serve drops it at once so the shells, AI CLIs
+/// and Windows Terminal tabs it starts do not inherit it.
+/// </summary>
+public static class ServeGc
+{
+    public const string Var = "DOTNET_GCgen0size";
+    public const string Value = "400000"; // hex: 4 MB
+
+    public static void Set(System.Diagnostics.ProcessStartInfo psi) => psi.Environment[Var] = Value;
+
+    public static void DropInherited()
+    {
+        if (Environment.GetEnvironmentVariable(Var) == Value) Environment.SetEnvironmentVariable(Var, null);
+    }
 }
 
 public static class PkshellPaths

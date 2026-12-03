@@ -63,7 +63,7 @@ public static class ConsoleHelpers
             }
             finally { Win32.FreeConsole(); }
         }
-        var bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(results, Json.Options));
+        var bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(results, HelperJson.Default.ListConsoleInfo));
         stdout.Write(bytes);
         stdout.Flush();
         return 0;

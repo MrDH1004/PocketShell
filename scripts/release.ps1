@@ -4,7 +4,8 @@
 
 .DESCRIPTION
   1. version.properties: versionName=<Version>, versionCode=<previous + 1>
-  2. host: dotnet publish psh (server/CLI) + PocketShell (tray) into one folder (win-x64, framework-dependent);
+  2. host: dotnet publish psh (server/CLI) + PocketShell (tray) into one folder (win-x64, framework-dependent), plus
+     psh-helper.exe (Native AOT; needs the Visual Studio C++ build tools);
      zipped after step 3 with the APK under android\ (phone updates over the LAN)
   3. Android: gradlew assembleRelease (release is signed with the same key as v0.1.0, the default debug
      keystore %USERPROFILE%\.android\debug.keystore) -> pocketshell-android-v<Version>.apk; signer certificate is
@@ -147,6 +148,14 @@ try {
         '--self-contained', 'false', '-o', $pub, '--artifacts-path', (Join-Path $Work 'artifacts'), '-nologo')
     Invoke-Checked 'dotnet' @('publish', (Join-Path $Root 'host\src\PocketShell.Tray\PocketShell.Tray.csproj'), '-c', 'Release', '-r', 'win-x64',
         '--self-contained', 'false', '-o', $pub, '--artifacts-path', (Join-Path $Work 'artifacts'), '-nologo')
+    # psh-helper.exe (Native AOT: pty-hold / console-reader at a few MB each). The AOT linker step finds MSVC through vswhere.exe.
+    $vsInstaller = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer'
+    if (-not (Test-Path (Join-Path $vsInstaller 'vswhere.exe'))) { throw "vswhere.exe not found in $vsInstaller (Native AOT needs Visual Studio C++ build tools)" }
+    if (($env:PATH -split ';') -notcontains $vsInstaller) { $env:PATH = "$env:PATH;$vsInstaller" }
+    Invoke-Checked 'dotnet' @('publish', (Join-Path $Root 'host\src\Pkshell.Helper\Pkshell.Helper.csproj'), '-c', 'Release',
+        '-o', $pub, '--artifacts-path', (Join-Path $Work 'artifacts'), '-nologo')
+    $helperVer = [System.Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $pub 'psh-helper.exe')).ProductVersion
+    if (-not $helperVer -or $helperVer.Split('+')[0] -ne $Version) { throw "published psh-helper.exe reports version '$helperVer', expected $Version" }
     foreach ($exe in 'psh', 'PocketShell') {
         if (-not (Test-Path (Join-Path $pub "$exe.exe"))) { throw "publish output has no $exe.exe" }
         $pv = [System.Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $pub "$exe.dll")).ProductVersion

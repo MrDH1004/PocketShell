@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- psh-helper.exe: the long-lived per-session/per-console helpers of `psh serve` (pty-hold, console-reader) as a
+       Native AOT exe, a few MB each instead of a whole .NET runtime per process. psh.exe still accepts the same verbs. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <AssemblyName>psh-helper</AssemblyName>
+    <RootNamespace>Pkshell.Helper</RootNamespace>
+    <ApplicationIcon>..\..\..\assets\pocketshell.ico</ApplicationIcon>
+    <Product>PocketShell</Product>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <PublishAot>true</PublishAot>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <UseSystemResourceKeys>true</UseSystemResourceKeys>
+    <OptimizationPreference>Size</OptimizationPreference>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Smallest gen0 budget 4 MB (default follows the CPU cache size, tens of MB): console-reader polls the screen and would
+         otherwise sit on ~15 MB of garbage. Embedded in the exe, read like DOTNET_GCgen0size (hex); psh.exe has no such setting. -->
+    <IlcArg Include="--runtimeopt:GCgen0size=400000" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Pkshell.Core\Pkshell.Core.csproj" />
+  </ItemGroup>
+</Project>
