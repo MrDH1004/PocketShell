@@ -10,6 +10,7 @@ import com.neststudio.pocketshell.core.ProjectOptions
 import com.neststudio.pocketshell.core.SessionInfo
 import com.neststudio.pocketshell.core.serverErrorText
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -20,6 +21,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.IOException
 import java.io.OutputStream
+import java.net.ConnectException
 import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLContext
@@ -91,25 +93,38 @@ class ApiClient(
         client: OkHttpClient,
         handle: (Response) -> T,
     ): T = withContext(Dispatchers.IO) {
-        val failures = ArrayList<String>()
-        var lastError: IOException? = null
-        for (host in hosts.ordered()) {
-            val builder = Request.Builder().url(ClientProtocol.baseUrl(host, port) + path)
-            if (auth && token != null) builder.header("Authorization", "Bearer $token")
-            builder.method(method, reqBody)
-            val resp = try {
-                client.newCall(builder.build()).execute()
-            } catch (e: IOException) {
-                lastError = e
-                failures.add("$host: ${e.message ?: e.javaClass.simpleName}")
-                warn("$method $path via $host failed", e)
+        var attempt = 0
+        while (true) {
+            val failures = ArrayList<String>()
+            var lastError: IOException? = null
+            var allRefused = true
+            for (host in hosts.ordered()) {
+                val builder = Request.Builder().url(ClientProtocol.baseUrl(host, port) + path)
+                if (auth && token != null) builder.header("Authorization", "Bearer $token")
+                builder.method(method, reqBody)
+                val resp = try {
+                    client.newCall(builder.build()).execute()
+                } catch (e: IOException) {
+                    lastError = e
+                    if (e !is ConnectException) allRefused = false
+                    failures.add("$host: ${e.message ?: e.javaClass.simpleName}")
+                    warn("$method $path via $host failed", e)
+                    continue
+                }
+                hosts.reportSuccess(host)
+                return@withContext resp.use(handle)
+            }
+            // Every address refused at once: the phone's network is mid-change (Tailscale coming back on after the
+            // app was left, Wi-Fi handover). Drop pooled connections and try again shortly instead of failing.
+            if (failures.isNotEmpty() && allRefused && attempt < RETRY_DELAYS_MS.size) {
+                client.connectionPool.evictAll()
+                delay(RETRY_DELAYS_MS[attempt++])
                 continue
             }
-            hosts.reportSuccess(host)
-            return@withContext resp.use(handle)
+            if (failures.size <= 1) throw lastError ?: IOException("접속할 호스트가 없습니다")
+            throw IOException(failures.joinToString("\n"), lastError)
         }
-        if (failures.size <= 1) throw lastError ?: IOException("접속할 호스트가 없습니다")
-        throw IOException(failures.joinToString("\n"), lastError)
+        @Suppress("UNREACHABLE_CODE") error("unreachable")
     }
 
     private fun q(v: String): String = java.net.URLEncoder.encode(v, "UTF-8")
@@ -318,5 +333,8 @@ class ApiClient(
         val JSON = "application/json; charset=utf-8".toMediaType()
         val PNG = "image/png".toMediaType()
         val JPEG = "image/jpeg".toMediaType()
+
+        /** Waits before the retries of a request every address refused (network switching), ~3 s in all. */
+        private val RETRY_DELAYS_MS = longArrayOf(1_000, 2_000)
     }
 }
