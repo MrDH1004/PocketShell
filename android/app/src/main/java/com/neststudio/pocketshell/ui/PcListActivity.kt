@@ -62,10 +62,12 @@ class PcListActivity : AppCompatActivity() {
 
         prefs = com.neststudio.pocketshell.data.UiPrefs(this)
         val toolbar = findViewById<MaterialToolbar>(R.id.toolbar)
-        // Everything else (알림, 보기, 업데이트, 도움말) lives in 설정.
+        // Everything else (알림, 보기, 업데이트 확인, 도움말) lives in 설정.
         toolbar.menu.add(0, MENU_REFRESH, 0, R.string.refresh)
         toolbar.menu.add(0, MENU_SETTINGS, 1, R.string.settings_title)
+        appUpdate.addMenuItems(toolbar.menu, 1)
         toolbar.setOnMenuItemClickListener {
+            if (appUpdate.onMenuItem(it)) return@setOnMenuItemClickListener true
             when (it.itemId) {
                 MENU_REFRESH -> refresh()
                 MENU_SETTINGS -> startActivity(SettingsActivity.intent(this))

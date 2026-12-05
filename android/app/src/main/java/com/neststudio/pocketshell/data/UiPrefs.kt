@@ -147,6 +147,11 @@ class UiPrefs(context: Context) {
         get() = com.neststudio.pocketshell.core.TerminalHistory.of(prefs.getString(K_TERMINAL_HISTORY, null))
         set(value) = prefs.edit().putString(K_TERMINAL_HISTORY, value.id).apply()
 
+    /** New app version found → download and open the installer by itself (⋮ 자동 업데이트, on by default). */
+    var autoUpdate: Boolean
+        get() = prefs.getBoolean(K_AUTO_UPDATE, true)
+        set(value) = prefs.edit().putBoolean(K_AUTO_UPDATE, value).apply()
+
     /** App version whose patch notes were shown last (empty until the first time). */
     var patchNotesSeen: String
         get() = prefs.getString(K_PATCH_NOTES_SEEN, null).orEmpty()
@@ -156,6 +161,7 @@ class UiPrefs(context: Context) {
         private const val PREFS = "ui"
         private const val K_TERMINAL_HISTORY = "terminal_history"
         private const val K_PATCH_NOTES_SEEN = "patch_notes_seen"
+        private const val K_AUTO_UPDATE = "auto_update"
         private const val K_PC_LOAD = "pc_load"
         private const val K_SHOW_FIT_BUTTON = "show_fit_button"
         private const val K_QUICK_REPLIES = "quick_replies"
