@@ -30,7 +30,8 @@ class TailscaleControl(private val app: Application, private val enabled: () -> 
 
     override fun onActivityStopped(activity: Activity) {
         if (started > 0) started--
-        // Rotation restarts the activity; a short delay also covers pickers/share sheets the app opens itself.
+        // Rotation restarts the activity; the delay also covers pickers/share sheets the app opens itself (picking a
+        // file from Downloads easily takes longer than a few seconds, and the upload starts right after).
         if (started == 0 && !activity.isChangingConfigurations && enabled()) main.postDelayed(disconnect, OFF_DELAY_MS)
     }
 
@@ -46,7 +47,7 @@ class TailscaleControl(private val app: Application, private val enabled: () -> 
         private const val RECEIVER = "com.tailscale.ipn.IPNReceiver"
         private const val ACTION_CONNECT = "com.tailscale.ipn.CONNECT_VPN"
         private const val ACTION_DISCONNECT = "com.tailscale.ipn.DISCONNECT_VPN"
-        private const val OFF_DELAY_MS = 5_000L
+        private const val OFF_DELAY_MS = 30_000L
 
         fun installed(context: Context): Boolean = try {
             context.packageManager.getPackageInfo(PACKAGE, 0)
