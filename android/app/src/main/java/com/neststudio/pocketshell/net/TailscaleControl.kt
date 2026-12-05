@@ -36,7 +36,15 @@ class TailscaleControl(private val app: Application, private val enabled: () -> 
     }
 
     override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
-    override fun onActivityResumed(activity: Activity) {}
+    /**
+     * Back from the lock screen the activity may only be resumed (no start), and the VPN may have dropped while the
+     * phone slept: whenever an activity comes to the front and Tailscale is not up, turn it on again.
+     */
+    override fun onActivityResumed(activity: Activity) {
+        if (!enabled()) return
+        main.removeCallbacks(disconnect)
+        if (!NetworkState.snapshot(app).tailscaleOn) send(app, connect = true)
+    }
     override fun onActivityPaused(activity: Activity) {}
     override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
     override fun onActivityDestroyed(activity: Activity) {}
