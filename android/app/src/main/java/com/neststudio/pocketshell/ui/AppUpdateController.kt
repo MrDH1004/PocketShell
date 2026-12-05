@@ -4,6 +4,8 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import android.view.Menu
+import android.view.MenuItem
 import android.widget.EditText
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -34,6 +36,7 @@ class AppUpdateController(private val activity: AppCompatActivity, private val p
 
     // Lazy: this controller is created as an activity field, before the activity has a base context.
     private val updater by lazy { AppUpdater(activity) }
+    private val prefs by lazy { com.neststudio.pocketshell.data.UiPrefs(activity) }
     private var pendingApk: File? = null
     private var job: Job? = null
     private var pill: UpdatePill? = null
@@ -56,6 +59,25 @@ class AppUpdateController(private val activity: AppCompatActivity, private val p
     fun autoCheck() {
         found?.let { showPill(it) }
         if (updater.shouldAutoCheck()) check(manual = false)
+    }
+
+    /** ⋮ items shared by the PC list and the session list: 업데이트 내역, 자동 업데이트 (checkbox). */
+    fun addMenuItems(menu: Menu, order: Int) {
+        menu.add(0, MENU_PATCH_NOTES, order, R.string.update_history_menu)
+        menu.add(0, MENU_AUTO_UPDATE, order, R.string.auto_update_menu).setCheckable(true).isChecked = prefs.autoUpdate
+    }
+
+    /** True when [item] was one of [addMenuItems]'s. */
+    fun onMenuItem(item: MenuItem): Boolean = when (item.itemId) {
+        MENU_PATCH_NOTES -> { PatchNotesController.showAll(activity); true }
+        MENU_AUTO_UPDATE -> {
+            prefs.autoUpdate = !prefs.autoUpdate
+            item.isChecked = prefs.autoUpdate
+            toast(if (prefs.autoUpdate) R.string.auto_update_on else R.string.auto_update_off)
+            if (prefs.autoUpdate) autoCheck()
+            true
+        }
+        else -> false
     }
 
     /** Menu "업데이트 확인". */
@@ -129,6 +151,17 @@ class AppUpdateController(private val activity: AppCompatActivity, private val p
                 dismissedVersion = version
                 pill = null
             })
+        // 자동 업데이트: download right away and open the installer (Android still asks for the 설치 tap).
+        // Once per version per run, so backing out of the installer does not bring it straight back.
+        if (prefs.autoUpdate && autoStartedVersion != version) {
+            autoStartedVersion = version
+            // Usually called from inside the check job: wait for it to end, or pillDownload sees a busy job.
+            val checking = job
+            activity.lifecycleScope.launch {
+                checking?.join()
+                pill?.takeIf { it.version == version }?.let { pillDownload(update, it) }
+            }
+        }
     }
 
     /** One tap: download with the progress in the pill, then straight to the installer. */
@@ -258,6 +291,9 @@ class AppUpdateController(private val activity: AppCompatActivity, private val p
 
         /** Newest release found this run (shared by every screen's controller, so each shows the pill at once). */
         @Volatile var found: VerifiedUpdate? = null
+        @Volatile var autoStartedVersion: String? = null
+        const val MENU_PATCH_NOTES = 101
+        const val MENU_AUTO_UPDATE = 102
 
         /** Version whose pill the user closed this run. */
         @Volatile var dismissedVersion: String? = null

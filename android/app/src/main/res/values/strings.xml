@@ -259,6 +259,10 @@
     <!-- App self-update (DESIGN.md §11.4) -->
     <string name="update_title">앱 업데이트</string>
     <string name="update_check">업데이트 확인</string>
+    <string name="update_history_menu">업데이트 내역</string>
+    <string name="auto_update_menu">자동 업데이트</string>
+    <string name="auto_update_on">자동 업데이트 켬: 새 버전이 나오면 받아서 설치 화면을 엽니다</string>
+    <string name="auto_update_off">자동 업데이트 끔: 새 버전은 알림 버튼으로만 표시합니다</string>
     <string name="update_latest">최신 버전 사용 중 (%1$s)</string>
     <string name="update_check_failed">업데이트를 확인하지 못했습니다. 인터넷 연결을 확인하고 다시 시도하세요.\n(%1$s)</string>
     <string name="update_available_title">앱 업데이트 있음</string>

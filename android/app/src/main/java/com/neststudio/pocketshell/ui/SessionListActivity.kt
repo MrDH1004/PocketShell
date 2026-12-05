@@ -111,10 +111,12 @@ class SessionListActivity : AppCompatActivity() {
         // Everything else (알림, 보기, 세션 목록, 업데이트, 도움말) lives in 설정.
         toolbar.menu.add(0, MENU_REFRESH, 0, R.string.refresh)
         toolbar.menu.add(0, MENU_SETTINGS, 1, R.string.settings_title)
+        appUpdate.addMenuItems(toolbar.menu, 1)
         toolbar.menu.add(0, MENU_UNPAIR, 2, R.string.unpair)
         if (BuildConfig.DEBUG) toolbar.menu.add(0, MENU_DEBUG_UPDATE_URL, 5, R.string.update_debug_url)
         if (guest != null) listOf(MENU_PC_BROWSER, MENU_WEB).forEach { toolbar.menu.removeItem(it) }
         toolbar.setOnMenuItemClickListener {
+            if (appUpdate.onMenuItem(it)) return@setOnMenuItemClickListener true
             when (it.itemId) {
                 MENU_PC_BROWSER -> pcBrowser.launch(FileBrowserActivity.pcIntent(this, app.pairing()?.displayName.orEmpty()))
                 MENU_WEB -> startActivity(WebActivity.intent(this))
