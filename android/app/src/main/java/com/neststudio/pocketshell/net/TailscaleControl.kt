@@ -19,17 +19,21 @@ import android.util.Log
 class TailscaleControl(private val app: Application, private val enabled: () -> Boolean) : Application.ActivityLifecycleCallbacks {
     private val main = Handler(Looper.getMainLooper())
     private var started = 0
-    private val disconnect = Runnable { send(app, connect = false) }
+    private val disconnect = Runnable { log("off after leaving: sent=${send(app, connect = false)}") }
+
+    private fun log(what: String) = com.neststudio.pocketshell.DiagLog.add("tailscale: $what")
 
     override fun onActivityStarted(activity: Activity) {
+        log("started ${activity.javaClass.simpleName} (count $started, auto=${enabled()})")
         if (started++ == 0) {
             main.removeCallbacks(disconnect)
-            if (enabled()) send(app, connect = true)
+            if (enabled()) log("on (app opened): sent=${send(app, connect = true)}")
         }
     }
 
     override fun onActivityStopped(activity: Activity) {
         if (started > 0) started--
+        log("stopped ${activity.javaClass.simpleName} (count $started)")
         // Rotation restarts the activity; the delay also covers pickers/share sheets the app opens itself (picking a
         // file from Downloads easily takes longer than a few seconds, and the upload starts right after).
         if (started == 0 && !activity.isChangingConfigurations && enabled()) main.postDelayed(disconnect, OFF_DELAY_MS)
@@ -41,9 +45,11 @@ class TailscaleControl(private val app: Application, private val enabled: () -> 
      * phone slept: whenever an activity comes to the front and Tailscale is not up, turn it on again.
      */
     override fun onActivityResumed(activity: Activity) {
+        val on = NetworkState.snapshot(app).tailscaleOn
+        log("resumed ${activity.javaClass.simpleName} (tailscale=$on, auto=${enabled()})")
         if (!enabled()) return
         main.removeCallbacks(disconnect)
-        if (!NetworkState.snapshot(app).tailscaleOn) send(app, connect = true)
+        if (!on) log("on (resumed, was off): sent=${send(app, connect = true)}")
     }
     override fun onActivityPaused(activity: Activity) {}
     override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}

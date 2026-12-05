@@ -90,6 +90,10 @@ object FeedbackController {
             gravity = Gravity.TOP or Gravity.START
             filters = arrayOf(android.text.InputFilter.LengthFilter(MAX_LENGTH))
         }
+        val withLog = android.widget.CheckBox(activity).apply {
+            text = activity.getString(R.string.feedback_with_log)
+            isChecked = true
+        }
         val note = TextView(activity).apply {
             text = activity.getString(R.string.feedback_note)
             alpha = 0.7f
@@ -151,6 +155,7 @@ object FeedbackController {
             addView(input)
             addView(photoLabel)
             addView(HorizontalScrollView(activity).apply { addView(strip) })
+            addView(withLog)
             addView(note)
         }
         val dialog = AlertDialog.Builder(activity)
@@ -171,7 +176,7 @@ object FeedbackController {
                 val kind = buttons.first { it.isChecked }.tag as String
                 send.isEnabled = false
                 activity.lifecycleScope.launch {
-                    val error = submit(activity, kind, message, picked.map { it.jpeg })
+                    val error = submit(activity, kind, message, picked.map { it.jpeg }, withLog.isChecked)
                     send.isEnabled = true
                     if (error == null) {
                         dialog.dismiss() // the toast is shown by submit
@@ -188,7 +193,7 @@ object FeedbackController {
      * Null when a PC took it, else the last error. Own PCs only (not shared-session ones); all are checked at once and
      * the report goes to the first one that answers, preferring the current PC, so one offline PC does not hold it up.
      */
-    private suspend fun submit(activity: AppCompatActivity, kind: String, message: String, images: List<ByteArray>): String? {
+    private suspend fun submit(activity: AppCompatActivity, kind: String, message: String, images: List<ByteArray>, withLog: Boolean): String? {
         val app = activity.application as PkshellApp
         val active = app.pairing()
         val pcs = (listOfNotNull(active) + app.pcs().filter { it.id != active?.id }).filter { it.share == null }
@@ -204,6 +209,10 @@ object FeedbackController {
             .put("source", "android")
             .put("appVersion", BuildConfig.VERSION_NAME)
             .put("device", "${Build.MANUFACTURER} ${Build.MODEL} / Android ${Build.VERSION.RELEASE}")
+        if (withLog) {
+            val log = withContext(Dispatchers.IO) { com.neststudio.pocketshell.DiagLog.read() }
+            if (log.isNotBlank()) body.put("log", log)
+        }
         if (images.isNotEmpty()) {
             val arr = JSONArray()
             withContext(Dispatchers.Default) { images.forEach { arr.put(Base64.encodeToString(it, Base64.NO_WRAP)) } }

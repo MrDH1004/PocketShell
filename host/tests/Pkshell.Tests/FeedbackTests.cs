@@ -109,4 +109,18 @@ public class FeedbackTests : IDisposable
         Assert.Equal(Jpeg, File.ReadAllBytes(Path.Combine(shared, names[0])));
         Assert.Equal(Png, File.ReadAllBytes(Path.Combine(shared, names[1])));
     }
+
+    [Fact]
+    public void SaveWritesTheDiagnosticLogNextToTheReport()
+    {
+        var shared = Path.Combine(_root, "shared");
+        var req = new FeedbackRequest { Category = "bug", Message = "잠금 해제 후 VPN", Log = "12:00:01 resumed tailscaleOn=false" + "\n" };
+        Assert.Null(Feedback.Validate(req));
+        Assert.NotNull(Feedback.Validate(new FeedbackRequest { Category = "bug", Message = "x", Log = new string('a', Feedback.MaxLogLength + 1) }));
+        var (path, _) = Feedback.Save(Path.Combine(_root, "home"), req, "0.2.162", sharedDir: shared);
+        using var doc = JsonDocument.Parse(File.ReadAllText(path));
+        var log = doc.RootElement.GetProperty("log").GetString();
+        Assert.Equal(Path.GetFileNameWithoutExtension(path) + ".log", log);
+        Assert.Equal(req.Log, File.ReadAllText(Path.Combine(shared, log!)));
+    }
 }

@@ -277,6 +277,34 @@ class FileBrowserActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         if (::pasteBar.isInitialized) updatePasteBar() // copied or cut in another browser screen
+        // Back from the lock screen or another app the listing may have failed while the network (Tailscale) was off:
+        // load again now, and once more whenever the phone's network changes while this screen is shown.
+        if (loadFailed) load()
+        watchNetwork(true)
+    }
+
+    override fun onPause() {
+        watchNetwork(false)
+        super.onPause()
+    }
+
+    private var loadFailed = false
+    private var networkWatch: android.net.ConnectivityManager.NetworkCallback? = null
+
+    private fun watchNetwork(on: Boolean) {
+        val cm = getSystemService(android.net.ConnectivityManager::class.java) ?: return
+        networkWatch?.let { cm.unregisterNetworkCallback(it) }
+        networkWatch = null
+        if (!on) return
+        val cb = object : android.net.ConnectivityManager.NetworkCallback() {
+            private var first = true // registering reports the current network once: not a change
+            override fun onAvailable(network: android.net.Network) {
+                if (first) { first = false; return }
+                runOnUiThread { if (loadFailed && !isFinishing) load() }
+            }
+        }
+        cm.registerDefaultNetworkCallback(cb)
+        networkWatch = cb
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -430,11 +458,14 @@ class FileBrowserActivity : AppCompatActivity() {
                 } else {
                     all = api.listFiles(current).entries
                 }
+                loadFailed = false
                 render()
             } catch (e: ApiException) {
                 val old = if (atTop) R.string.pc_host_old else R.string.files_host_old
                 showMessage(if (e.code == 404 && e.body.isEmpty()) getString(old) else e.message.orEmpty())
             } catch (e: IOException) {
+                loadFailed = true
+                com.neststudio.pocketshell.DiagLog.add("files: load failed: ${e.javaClass.simpleName}: ${e.message}")
                 showMessage(getString(R.string.files_load_failed, e.message.orEmpty()))
             } catch (e: JSONException) {
                 showMessage(getString(R.string.files_load_failed, e.message.orEmpty()))

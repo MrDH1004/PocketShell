@@ -18,9 +18,36 @@ class PkshellApp : Application() {
     override fun onCreate() {
         super.onCreate()
         store = PairingStore(this)
-        ApiClient.warn = { msg, e -> android.util.Log.w(ApiClient.TAG, msg, e) }
+        DiagLog.init(this)
+        DiagLog.add("app: process start, version ${BuildConfig.VERSION_NAME}")
+        ApiClient.warn = { msg, e ->
+            android.util.Log.w(ApiClient.TAG, msg, e)
+            DiagLog.add("api: $msg: ${DiagLog.causes(e)}")
+        }
+        logNetworkAndScreen()
         val prefs = com.neststudio.pocketshell.data.UiPrefs(this)
         registerActivityLifecycleCallbacks(com.neststudio.pocketshell.net.TailscaleControl(this) { prefs.tailscaleAuto })
+    }
+
+    /** Default-network changes and screen off / on / unlock go to [DiagLog]. */
+    private fun logNetworkAndScreen() {
+        getSystemService(android.net.ConnectivityManager::class.java)?.registerDefaultNetworkCallback(
+            object : android.net.ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: android.net.Network) =
+                    DiagLog.add("net: default network $network, tailscale=${NetworkState.snapshot(this@PkshellApp).tailscaleOn}")
+                override fun onLost(network: android.net.Network) = DiagLog.add("net: lost $network")
+            },
+        )
+        val filter = android.content.IntentFilter().apply {
+            addAction(android.content.Intent.ACTION_SCREEN_OFF)
+            addAction(android.content.Intent.ACTION_SCREEN_ON)
+            addAction(android.content.Intent.ACTION_USER_PRESENT)
+        }
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(context: android.content.Context, intent: android.content.Intent) =
+                DiagLog.add("screen: ${intent.action?.substringAfterLast('.')}")
+        }
+        androidx.core.content.ContextCompat.registerReceiver(this, receiver, filter, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
     }
 
     /** Every paired PC, in the order they were added. */

@@ -17,6 +17,8 @@ public sealed class FeedbackRequest
     public string? Device { get; set; }
     /// <summary>Attached pictures, base64 (a <c>data:image/...;base64,</c> prefix is allowed), up to <see cref="Feedback.MaxImages"/>.</summary>
     public List<string>? Images { get; set; }
+    /// <summary>The phone app's diagnostic log (0.2.162+), saved next to the report as <c>&lt;name&gt;.log</c>.</summary>
+    public string? Log { get; set; }
 }
 
 /// <summary>
@@ -28,6 +30,8 @@ public static class Feedback
 {
     public const int MaxMessageLength = 5000;
     public const int MaxImages = 10;
+    /// <summary>Diagnostic log text attached to a report (the phone keeps about this much).</summary>
+    public const int MaxLogLength = 512 * 1024;
     /// <summary>Per picture after decoding; clients shrink photos first (longest side 1920 px, JPEG).</summary>
     public const int MaxImageBytes = 8 * 1024 * 1024;
     /// <summary>Request body limit for <c>POST /api/feedback</c>: all pictures as base64 plus the text.</summary>
@@ -55,6 +59,7 @@ public static class Feedback
         var msg = req.Message?.Trim() ?? "";
         if (msg.Length == 0) return "내용을 적어 주세요";
         if (msg.Length > MaxMessageLength) return $"내용은 {MaxMessageLength}자까지입니다";
+        if (req.Log?.Length > MaxLogLength) return $"진단 로그가 너무 깁니다 ({MaxLogLength / 1024}KB까지)";
         var images = req.Images ?? new List<string>();
         if (images.Count > MaxImages) return $"사진은 {MaxImages}장까지입니다";
         for (var i = 0; i < images.Count; i++)
@@ -139,6 +144,12 @@ public static class Feedback
             File.WriteAllBytes(Path.Combine(dir, name), bytes);
             imageFiles.Add(name);
         }
+        string? logFile = null;
+        if (!string.IsNullOrWhiteSpace(req.Log))
+        {
+            logFile = baseName + ".log";
+            File.WriteAllText(Path.Combine(dir, logFile), req.Log, new System.Text.UTF8Encoding(false));
+        }
         var item = new
         {
             id,
@@ -155,6 +166,7 @@ public static class Feedback
             user = Environment.UserName,
             hostVersion,
             images = imageFiles,
+            log = logFile,
         };
         var path = Path.Combine(dir, baseName + ".json");
         File.WriteAllText(path, JsonSerializer.Serialize(item, FileJson), new System.Text.UTF8Encoding(false));
