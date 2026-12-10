@@ -1148,10 +1148,49 @@ class TerminalActivity : AppCompatActivity() {
                     val icon = ContextCompat.getDrawable(context, R.drawable.ic_key_enter)
                     setCompoundDrawablesRelativeWithIntrinsicBounds(icon, null, null, null)
                 }
-                else -> specialOf(id)?.let { k -> keyButton(k.label, spokenName(k), id) { sendSpecial(k) } }
+                else -> specialOf(id)?.let { k ->
+                    val key = keyButton(k.label, spokenName(k), id) { sendSpecial(k) }
+                    if (k in ARROWS) key.setOnTouchListener(arrowRepeat(k))
+                }
             }
         }
         refreshToggles()
+    }
+
+    /**
+     * Arrow keys in a full-screen program (vim, nano, less: alternate screen) repeat while held, like a keyboard.
+     * In the normal screen (shell, AI CLI choice lists) the touch is left alone: one press = one step, and a long
+     * press still moves the key on the bar.
+     */
+    private fun arrowRepeat(k: SpecialKey): View.OnTouchListener {
+        val repeat = object : Runnable {
+            override fun run() {
+                sendSpecial(k)
+                keyBarView.postDelayed(this, ARROW_REPEAT_MS)
+            }
+        }
+        var holding = false
+        return View.OnTouchListener { v, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    if (session.emulator?.isAlternateBufferActive != true) return@OnTouchListener false
+                    holding = true
+                    v.isPressed = true
+                    v.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+                    sendSpecial(k)
+                    keyBarView.postDelayed(repeat, ARROW_REPEAT_DELAY_MS)
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (!holding) return@OnTouchListener false
+                    holding = false
+                    v.isPressed = false
+                    keyBarView.removeCallbacks(repeat)
+                    true
+                }
+                else -> holding
+            }
+        }
     }
 
     private fun keyParams(): LinearLayout.LayoutParams {
@@ -1348,6 +1387,9 @@ class TerminalActivity : AppCompatActivity() {
     }
 
     companion object {
+        private val ARROWS = setOf(SpecialKey.LEFT, SpecialKey.UP, SpecialKey.DOWN, SpecialKey.RIGHT)
+        private const val ARROW_REPEAT_DELAY_MS = 400L
+        private const val ARROW_REPEAT_MS = 50L
         private const val MIN_TEXT_PX = 8
         private const val TAG = "pkshell"
         private const val TRANSCRIPT_ROWS = 5000
