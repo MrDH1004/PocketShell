@@ -77,6 +77,8 @@ class TerminalActivity : AppCompatActivity() {
 
     private var sessionId = ""
     private var sessionKind = SessionInfo.KIND_HOST
+    /** Between connect and replay-end: old output, whose clipboard copies (OSC 52) must not reach the phone clipboard. */
+    private var replaying = false
     private var externalPid: Int? = null
 
     /** Size in cells reported by the view; null until the first layout. */
@@ -688,6 +690,7 @@ class TerminalActivity : AppCompatActivity() {
         override fun onConnected(host: String) {
             // The server replays the whole output.vt after hello: start from a blank emulator.
             session.resetForReplay() // external history survives reconnects (same console)
+            replaying = true
             terminalView.onScreenUpdated()
             setStatus("연결됨 · $host · 재생 중…")
             // The size in the URL may be stale if the view changed while connecting.
@@ -728,7 +731,10 @@ class TerminalActivity : AppCompatActivity() {
                     drawnRows = -1
                     redrawIfRowsChanged()
                 }
-                is ServerMessage.ReplayEnd -> setStatus("연결됨 · 화면 ${viewCols}×${viewRows}")
+                is ServerMessage.ReplayEnd -> {
+                    replaying = false
+                    setStatus("연결됨 · 화면 ${viewCols}×${viewRows}")
+                }
                 is ServerMessage.Exit -> {
                     connection?.autoReconnect = false
                     session.markExited(message.code, "\r\n\u001b[0m[세션 종료 (코드 ${message.code})]\r\n")
@@ -1262,6 +1268,12 @@ class TerminalActivity : AppCompatActivity() {
         override fun onSessionFinished(finishedSession: RemoteTerminalSession) {}
         override fun onCopyTextToClipboard(session: RemoteTerminalSession, text: String?) {
             if (text == null) return
+            // A copy made at the PC earlier (Claude Code copies a selection with OSC 52) sits in the replayed output:
+            // applying it put that old PC text on the phone clipboard each time this session was opened.
+            if (replaying) {
+                Log.i(TAG, "replayed clipboard copy ignored (${text.length} chars)")
+                return
+            }
             getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("terminal", text))
         }
 
