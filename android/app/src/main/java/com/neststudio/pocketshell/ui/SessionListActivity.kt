@@ -1040,7 +1040,7 @@ private class SessionAdapter(
 
 /** 최근 rows shown first in the session list, then added per 더보기. */
 private const val RECENT_PAGE = 20
-private const val RECENT_MORE = 5
+private const val RECENT_MORE = 10
 
 /** How long the spinner turns before the next page of 최근 comes in. */
 private const val MORE_DELAY_MS = 750L
