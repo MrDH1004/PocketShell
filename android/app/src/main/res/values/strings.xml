@@ -15,7 +15,7 @@
     <string name="favorite_removed">즐겨찾기에서 뺐습니다</string>
     <string name="err_favorite">즐겨찾기를 바꾸지 못했습니다</string>
     <string name="favorite_no_record">기록 없음 · 누르면 새 세션</string>
-    <string name="recent_more">세션 더보기 (%1$d개 더)</string>
+    <string name="recent_more">↑ 위로 쓸어 올려 더보기 (%1$d개 더)</string>
     <string name="recent_loading">불러오는 중…</string>
     <string name="sessions_empty">세션이 없습니다. 오른쪽 아래 + 로 새 세션을 만드세요.</string>
     <string name="new_session">새 세션</string>

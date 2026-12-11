@@ -147,7 +147,7 @@ class SessionListActivity : AppCompatActivity() {
         }
         adapter.guest = guest != null
         list.adapter = adapter
-        // At the very bottom (세션 더보기 button in view), pulling up once more loads the next page of 최근.
+        // At the very bottom (the 더보기 hint in view), pulling up once more loads the next page of 최근.
         list.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrollStateChanged(rv: RecyclerView, newState: Int) {
                 if (newState == RecyclerView.SCROLL_STATE_DRAGGING && !rv.canScrollVertically(1)) adapter.onReachedEnd(rv)
@@ -290,7 +290,7 @@ class SessionListActivity : AppCompatActivity() {
     private var favorites: List<String> = emptyList()
 
     /**
-     * 최근 목록 개수 is the first page, not a cap: the rest stays behind 세션 더보기 (button / pull up at the bottom).
+     * 최근 목록 개수 is the first page, not a cap: the rest comes in by pulling up at the bottom.
      * 0 hides 최근; 전체 starts with [RECENT_PAGE] rows.
      */
     private fun sectionsOf(list: List<SessionInfo>, favs: List<String>): SessionSections {
@@ -844,19 +844,17 @@ private class SessionAdapter(
         val inflater = LayoutInflater.from(parent.context)
         if (viewType == 2) {
             val d = parent.resources.displayMetrics.density
-            // 세션 더보기 (n개 더): a button at the very end; pulling up at the bottom does the same.
-            val b = com.google.android.material.button.MaterialButton(parent.context, null,
-                com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
-                layoutParams = android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                minHeight = (48 * d).toInt()
-            }
-            val box = android.widget.FrameLayout(parent.context).apply {
+            // Hint line at the very end: "↑ 위로 쓸어 올려 더보기 (n개 더)"; pulling up there loads the next page.
+            val t = TextView(parent.context).apply {
                 layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                gravity = android.view.Gravity.CENTER
+                minHeight = (48 * d).toInt()
                 // Bottom room so the + button does not cover it.
-                setPadding((16 * d).toInt(), (8 * d).toInt(), (16 * d).toInt(), (88 * d).toInt())
-                addView(b)
+                setPadding((16 * d).toInt(), (12 * d).toInt(), (16 * d).toInt(), (88 * d).toInt())
+                textSize = 13f
+                setTextColor(androidx.core.content.ContextCompat.getColor(parent.context, R.color.text_muted))
             }
-            return object : RecyclerView.ViewHolder(box) {}
+            return object : RecyclerView.ViewHolder(t) {}
         }
         val layout = if (viewType == 0) R.layout.item_section else R.layout.item_session
         val view = inflater.inflate(layout, parent, false)
@@ -876,9 +874,8 @@ private class SessionAdapter(
 
     override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
         when (val row = rows[position]) {
-            is Row.More -> ((holder.itemView as ViewGroup).getChildAt(0) as com.google.android.material.button.MaterialButton).apply {
+            is Row.More -> (holder.itemView as TextView).apply {
                 text = if (loadingMore) context.getString(R.string.recent_loading) else context.getString(R.string.recent_more, row.left)
-                isEnabled = !loadingMore
                 setOnClickListener { showMore() }
             }
             is Row.Header -> (holder.itemView as TextView).apply {
