@@ -3,7 +3,7 @@ package com.neststudio.pocketshell.core
 import org.json.JSONException
 import org.json.JSONObject
 
-/** An AI CLI found on the PC (`claude` | `codex`). */
+/** An AI CLI found on the PC (`claude` | `codex` | `qwen`). */
 data class ProjectAgent(val id: String, val name: String)
 
 /** `GET /api/projects`: folders set in the PC tray app and AI CLIs installed on the PC. */

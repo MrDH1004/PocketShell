@@ -23,7 +23,7 @@ public sealed class CreateProjectRequest
     /// <summary>One of <see cref="ProjectSettings.Roots"/>; may be omitted when only one root is configured.</summary>
     public string? Root { get; set; }
     public string? Name { get; set; }
-    /// <summary><see cref="ProjectAgent.Id"/>: "claude" | "codex".</summary>
+    /// <summary><see cref="ProjectAgent.Id"/>: "claude" | "codex" | "qwen".</summary>
     public string? Agent { get; set; }
     public int? Cols { get; set; }
     public int? Rows { get; set; }
@@ -76,12 +76,13 @@ public static class ProjectStore
         System.IO.File.Move(tmp, File(home), overwrite: true);
     }
 
-    /// <summary>Claude Code and Codex (GPT), when their CLI is on PATH.</summary>
+    /// <summary>Claude Code, Codex (GPT) and Qwen Code, when their CLI is on PATH.</summary>
     public static List<ProjectAgent> DetectAgents()
     {
         var list = new List<ProjectAgent>();
         if (OnPath("claude")) list.Add(new ProjectAgent("claude", "Claude", "claude"));
         if (OnPath("codex")) list.Add(new ProjectAgent("codex", "GPT (Codex)", "codex"));
+        if (OnPath("qwen")) list.Add(new ProjectAgent("qwen", "Qwen", "qwen"));
         return list;
     }
 

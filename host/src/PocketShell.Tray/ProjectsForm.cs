@@ -35,7 +35,7 @@ internal sealed class ProjectsForm : Form
             Location = new Point(12, 10),
             Size = new Size(536, 58),
             Text = "휴대폰에서 프로젝트 이름과 AI를 고르면 아래 폴더 안에 새 폴더를 만들고 그 폴더에서 세션을 시작합니다.\n" +
-                   "이 PC에서 찾은 AI CLI: " + (agents.Count == 0 ? "없음 (claude 또는 codex를 설치하세요)" : string.Join(", ", agents.Select(a => a.Name))),
+                   "이 PC에서 찾은 AI CLI: " + (agents.Count == 0 ? "없음 (claude, codex 또는 qwen을 설치하세요)" : string.Join(", ", agents.Select(a => a.Name))),
         };
         _list = new ListBox { Location = new Point(12, 74), Size = new Size(430, 200), IntegralHeight = false, HorizontalScrollbar = true };
         _list.SelectedIndexChanged += (_, _) => UpdateButtons();

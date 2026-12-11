@@ -398,6 +398,12 @@ public static class Win32
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool Process32Next(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
 
+    /// <summary>ProcessCommandLineInformation (Windows 8.1+): a UNICODE_STRING followed by its text.</summary>
+    public const int ProcessCommandLineInformation = 60;
+
+    [DllImport("ntdll.dll", EntryPoint = "NtQueryInformationProcess")]
+    public static extern int NtQueryInformationProcessBuffer(IntPtr processHandle, int processInformationClass, byte[] processInformation, int processInformationLength, out int returnLength);
+
     // ---- PEB reading (best-effort cwd of external process) ----
     [DllImport("ntdll.dll")]
     public static extern int NtQueryInformationProcess(IntPtr processHandle, int processInformationClass, ref PROCESS_BASIC_INFORMATION processInformation, int processInformationLength, out int returnLength);

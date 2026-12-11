@@ -128,6 +128,7 @@ public sealed class RecentExternalsTests : IDisposable
     {
         Assert.Equal("claude --continue", RecentExternals.ResumeCommand("claude"));
         Assert.Equal("codex resume --last", RecentExternals.ResumeCommand("gpt"));
+        Assert.Equal("qwen --continue", RecentExternals.ResumeCommand("qwen"));
         Assert.Null(RecentExternals.ResumeCommand(null));
     }
 }

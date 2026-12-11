@@ -112,6 +112,50 @@ public sealed class ExternalConsoles : IDisposable
         ["codex.exe"] = "gpt",
     };
 
+    /// <summary>
+    /// AI CLIs that run as a Node script (node.exe), told apart by the script path in the command line.
+    /// Qwen Code: npm's qwen.cmd runs `node …\node_modules\@qwen-code\qwen-code\cli-entry.js`.
+    /// </summary>
+    private static readonly (string Marker, string Agent)[] NodeAgents = { ("@qwen-code", "qwen") };
+
+    /// <summary>Command line of a process, or null (no access / gone). Replaceable for tests.</summary>
+    public static Func<int, string?> CommandLineOf { get; set; } = ReadCommandLine;
+
+    private static string? AgentOf(ProcEntry p)
+    {
+        if (AgentExes.TryGetValue(p.Exe, out var agent)) return agent;
+        if (!p.Exe.Equals("node.exe", StringComparison.OrdinalIgnoreCase)) return null;
+        var cmd = CommandLineOf(p.Pid);
+        if (cmd == null) return null;
+        foreach (var (marker, a) in NodeAgents)
+            if (cmd.Contains(marker, StringComparison.OrdinalIgnoreCase)) return a;
+        return null;
+    }
+
+    private static string? ReadCommandLine(int pid)
+    {
+        IntPtr h = Win32.OpenProcess(Win32.PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (h == IntPtr.Zero) return null;
+        try
+        {
+            var buf = new byte[4096];
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                int status = Win32.NtQueryInformationProcessBuffer(h, Win32.ProcessCommandLineInformation, buf, buf.Length, out int needed);
+                if (status == 0)
+                {
+                    int len = BinaryPrimitives.ReadUInt16LittleEndian(buf); // UNICODE_STRING.Length (bytes)
+                    int off = IntPtr.Size == 8 ? 16 : 8;                     // text follows the struct
+                    return len > 0 && off + len <= buf.Length ? Encoding.Unicode.GetString(buf, off, len) : null;
+                }
+                if (needed <= buf.Length) return null;
+                buf = new byte[needed];
+            }
+            return null;
+        }
+        finally { Win32.CloseHandle(h); }
+    }
+
     public sealed record Candidate(ProcEntry Proc, string? Agent);
 
     /// <summary>
@@ -146,7 +190,7 @@ public sealed class ExternalConsoles : IDisposable
         return result;
     }
 
-    /// <summary>AI CLI ("claude" | "gpt") running under <paramref name="pid"/> in <paramref name="procs"/>, else null.</summary>
+    /// <summary>AI CLI ("claude" | "gpt" | "qwen") running under <paramref name="pid"/> in <paramref name="procs"/>, else null.</summary>
     public static string? AgentUnder(int pid, IReadOnlyList<ProcEntry> procs)
     {
         var children = new Dictionary<int, List<ProcEntry>>();
@@ -169,7 +213,7 @@ public sealed class ExternalConsoles : IDisposable
             if (!children.TryGetValue(queue.Dequeue(), out var kids)) continue;
             foreach (var k in kids)
             {
-                if (AgentExes.TryGetValue(k.Exe, out var agent)) return agent;
+                if (AgentOf(k) is { } agent) return agent;
                 if (seen.Add(k.Pid)) queue.Enqueue(k.Pid);
             }
         }

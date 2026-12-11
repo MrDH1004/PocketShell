@@ -346,6 +346,33 @@ public class VtFrameTests
         Assert.Null(ExternalConsoles.AgentUnder(700, procs));
     }
 
+    [Fact]
+    public void AgentUnderTellsQwenByTheNodeScript()
+    {
+        var procs = new List<ProcEntry>
+        {
+            new(100, 1, "psh.exe"), new(200, 100, "cmd.exe"), new(300, 200, "node.exe"),
+            new(500, 100, "cmd.exe"), new(600, 500, "node.exe"),
+        };
+        var saved = ExternalConsoles.CommandLineOf;
+        ExternalConsoles.CommandLineOf = pid => pid switch
+        {
+            300 => @"node  ""C:\Users\u\AppData\Roaming\npm\node_modules\@qwen-code\qwen-code\cli-entry.js""",
+            600 => @"node C:\tools\server.js",
+            _ => null,
+        };
+        try
+        {
+            Assert.Equal("qwen", ExternalConsoles.AgentUnder(200, procs));
+            Assert.Null(ExternalConsoles.AgentUnder(500, procs)); // other Node programs are not an AI CLI
+        }
+        finally { ExternalConsoles.CommandLineOf = saved; }
+    }
+
+    [Fact]
+    public void CommandLineOfReadsThisProcess() =>
+        Assert.Contains("testhost", ExternalConsoles.CommandLineOf(Environment.ProcessId) ?? "", StringComparison.OrdinalIgnoreCase);
+
     private static byte[] Frame(params string[] rows)
     {
         var chars = new char[10 * rows.Length];

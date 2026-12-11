@@ -18,7 +18,7 @@ data class SessionInfo(
     val rows: Int,
     val pid: Int?,
     val resumedFrom: String?,
-    /** External only: AI CLI running in the console ("claude" | "gpt"). */
+    /** External only: AI CLI running in the console ("claude" | "gpt" | "qwen"). */
     val agent: String? = null,
     /** Live AI sessions: [AgentState] value, null when the host does not know (or is older than 0.2.59). */
     val agentState: String? = null,

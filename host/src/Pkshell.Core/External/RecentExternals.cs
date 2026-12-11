@@ -72,6 +72,7 @@ public sealed class RecentExternals
     {
         "claude" => "claude --continue",
         "gpt" => "codex resume --last", // codex filters sessions by cwd unless --all
+        "qwen" => "qwen --continue", // most recent session of the current project
         _ => null,
     };
 

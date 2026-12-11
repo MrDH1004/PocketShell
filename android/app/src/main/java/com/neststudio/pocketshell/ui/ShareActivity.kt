@@ -154,6 +154,7 @@ class ShareActivity : AppCompatActivity() {
         val agent = when (s.agent) {
             "claude" -> "Claude"
             "gpt" -> "GPT"
+            "qwen" -> "Qwen"
             null -> null
             else -> s.agent
         }

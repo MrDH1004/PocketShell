@@ -975,6 +975,7 @@ private class SessionAdapter(
                 val markRes = when (s.agent) {
                     "claude" -> R.drawable.ic_agent_claude
                     "gpt" -> R.drawable.ic_agent_gpt
+                    "qwen" -> R.drawable.ic_agent_qwen
                     else -> 0
                 }
                 mark.visibility = if (markRes == 0) View.GONE else View.VISIBLE
@@ -983,7 +984,7 @@ private class SessionAdapter(
                 detail.text = if (s.isFavoriteStub) s.cwd + " · " + v.context.getString(R.string.favorite_no_record)
                     else s.cwd.ifBlank { if (s.isExternal) "" else s.shell }
                 detail.contentDescription = listOfNotNull(
-                    when (s.agent) { "claude" -> "Claude"; "gpt" -> "GPT"; else -> null }, detail.text.toString().ifBlank { null },
+                    when (s.agent) { "claude" -> "Claude"; "gpt" -> "GPT"; "qwen" -> "Qwen"; else -> null }, detail.text.toString().ifBlank { null },
                 ).joinToString(", ")
                 val state = v.findViewById<TextView>(R.id.agentState)
                 val (label, color) = when (s.agentState) {
