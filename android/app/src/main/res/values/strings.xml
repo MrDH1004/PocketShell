@@ -15,7 +15,7 @@
     <string name="favorite_removed">즐겨찾기에서 뺐습니다</string>
     <string name="err_favorite">즐겨찾기를 바꾸지 못했습니다</string>
     <string name="favorite_no_record">기록 없음 · 누르면 새 세션</string>
-    <string name="recent_more">아래로 내려 더보기 (%1$d개 더)</string>
+    <string name="recent_more">세션 더보기 (%1$d개 더)</string>
     <string name="recent_loading">불러오는 중…</string>
     <string name="sessions_empty">세션이 없습니다. 오른쪽 아래 + 로 새 세션을 만드세요.</string>
     <string name="new_session">새 세션</string>
@@ -70,7 +70,7 @@
     <string name="voice_not_connected">세션에 연결된 뒤 다시 시도하세요.</string>
     <string name="pc_load_menu">PC 사용량 표시</string>
     <string name="pc_load_ram_desc">RAM %1$s, %2$s 사용</string>
-    <string name="recent_limit_menu">최근 목록 개수</string>
+    <string name="recent_limit_menu">최근 목록 처음 표시 개수</string>
     <string name="terminal_history_menu">터미널 기록 양</string>
     <string name="terminal_history_small">적게 (빠름, 최근 256KB · 500줄)</string>
     <string name="terminal_history_normal">보통 (최근 1MB · 1500줄)</string>

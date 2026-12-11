@@ -147,15 +147,10 @@ class SessionListActivity : AppCompatActivity() {
         }
         adapter.guest = guest != null
         list.adapter = adapter
-        // Scrolling down to (nearly) the end of 최근, or pulling up there, loads its next 5.
-        fun nearEnd(rv: RecyclerView) = !rv.canScrollVertically(1) ||
-            (rv.layoutManager as GridLayoutManager).findLastVisibleItemPosition() >= adapter.itemCount - NEAR_END_ROWS
+        // At the very bottom (세션 더보기 button in view), pulling up once more loads the next page of 최근.
         list.addOnScrollListener(object : RecyclerView.OnScrollListener() {
-            override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
-                if (dy > 0 && nearEnd(rv)) adapter.onReachedEnd(rv)
-            }
             override fun onScrollStateChanged(rv: RecyclerView, newState: Int) {
-                if (newState == RecyclerView.SCROLL_STATE_DRAGGING && nearEnd(rv)) adapter.onReachedEnd(rv)
+                if (newState == RecyclerView.SCROLL_STATE_DRAGGING && !rv.canScrollVertically(1)) adapter.onReachedEnd(rv)
             }
         })
         findViewById<FloatingActionButton>(R.id.fab).apply {
@@ -257,7 +252,7 @@ class SessionListActivity : AppCompatActivity() {
                     try {
                         val (list, favs) = api.sessionList()
                         favorites = favs
-                        submit(SessionSections.of(list, UiPrefs(this@SessionListActivity).recentLimit, favs))
+                        submit(sectionsOf(list, favs))
                     } catch (e: IOException) {
                         // keep showing what we have
                     } catch (e: org.json.JSONException) {
@@ -267,7 +262,7 @@ class SessionListActivity : AppCompatActivity() {
 
                 val (all, favs) = api.sessionList()
                 favorites = favs
-                submit(SessionSections.of(all, UiPrefs(this@SessionListActivity).recentLimit, favs))
+                submit(sectionsOf(all, favs))
                 val empty = if (guest != null) R.string.guest_session_closed else R.string.sessions_empty
                 showMessage(if (adapter.itemCount == 0) getString(empty) else null)
                 // Shared session: open it right away the first time (the list only has it).
@@ -293,6 +288,16 @@ class SessionListActivity : AppCompatActivity() {
 
     /** Starred folders from the last list (host favorites.json). */
     private var favorites: List<String> = emptyList()
+
+    /**
+     * 최근 목록 개수 is the first page, not a cap: the rest stays behind 세션 더보기 (button / pull up at the bottom).
+     * 0 hides 최근; 전체 starts with [RECENT_PAGE] rows.
+     */
+    private fun sectionsOf(list: List<SessionInfo>, favs: List<String>): SessionSections {
+        val limit = UiPrefs(this).recentLimit
+        adapter.firstPage = if (limit == SessionSections.RECENT_ALL) RECENT_PAGE else limit
+        return SessionSections.of(list, if (limit == 0) 0 else SessionSections.RECENT_ALL, favs)
+    }
 
     private fun submit(sections: SessionSections) = adapter.submit(
         sections, getString(R.string.section_running),
@@ -783,6 +788,14 @@ private class SessionAdapter(
     /** 최근 shows this many rows; scrolling down to the 더보기 line (or tapping it) adds [RECENT_MORE]. */
     private var recentShown = RECENT_PAGE
 
+    /** Rows of 최근 before 더보기 (설정 > 최근 목록 개수); a change starts paging over. */
+    var firstPage = RECENT_PAGE
+        set(value) {
+            if (field == value) return
+            field = value
+            recentShown = value
+        }
+
     /** The 더보기 line reads 불러오는 중 for a moment before the next page comes in, so the line is seen. */
     private var loadingMore = false
 
@@ -831,16 +844,19 @@ private class SessionAdapter(
         val inflater = LayoutInflater.from(parent.context)
         if (viewType == 2) {
             val d = parent.resources.displayMetrics.density
-            // Plain text line, not a button: "아래로 내려 더보기 (n개 더)".
-            val t = TextView(parent.context).apply {
-                layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                gravity = android.view.Gravity.CENTER
+            // 세션 더보기 (n개 더): a button at the very end; pulling up at the bottom does the same.
+            val b = com.google.android.material.button.MaterialButton(parent.context, null,
+                com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                layoutParams = android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                 minHeight = (48 * d).toInt()
-                setPadding((16 * d).toInt(), (12 * d).toInt(), (16 * d).toInt(), (12 * d).toInt())
-                textSize = 13f
-                setTextColor(androidx.core.content.ContextCompat.getColor(parent.context, R.color.text_muted))
             }
-            return object : RecyclerView.ViewHolder(t) {}
+            val box = android.widget.FrameLayout(parent.context).apply {
+                layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                // Bottom room so the + button does not cover it.
+                setPadding((16 * d).toInt(), (8 * d).toInt(), (16 * d).toInt(), (88 * d).toInt())
+                addView(b)
+            }
+            return object : RecyclerView.ViewHolder(box) {}
         }
         val layout = if (viewType == 0) R.layout.item_section else R.layout.item_session
         val view = inflater.inflate(layout, parent, false)
@@ -860,8 +876,9 @@ private class SessionAdapter(
 
     override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
         when (val row = rows[position]) {
-            is Row.More -> (holder.itemView as TextView).apply {
+            is Row.More -> ((holder.itemView as ViewGroup).getChildAt(0) as com.google.android.material.button.MaterialButton).apply {
                 text = if (loadingMore) context.getString(R.string.recent_loading) else context.getString(R.string.recent_more, row.left)
+                isEnabled = !loadingMore
                 setOnClickListener { showMore() }
             }
             is Row.Header -> (holder.itemView as TextView).apply {
@@ -951,7 +968,6 @@ private const val RECENT_PAGE = 20
 private const val RECENT_MORE = 5
 
 /** Last visible row this close to the end counts as the end (the 더보기 line is nearly on screen). */
-private const val NEAR_END_ROWS = 3
 private const val MORE_DELAY_MS = 400L
 
 /** Sessions listed in the update confirmation before "and n more". */
