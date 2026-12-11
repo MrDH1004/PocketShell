@@ -847,18 +847,18 @@ class FileBrowserActivity : AppCompatActivity() {
     private fun upload(uris: List<Uri>) {
         val dir = current
         val many = uris.size > 1
-        Toast.makeText(this, if (many) getString(R.string.files_uploading_many, uris.size)
-            else getString(R.string.files_uploading, queryNameAndSize(uris[0]).first.orEmpty()), Toast.LENGTH_SHORT).show()
         lifecycleScope.launch {
             var done = 0
             val failed = mutableListOf<String>()
-            for (uri in uris) {
+            val progress = UploadProgress(uris.size)
+            for ((index, uri) in uris.withIndex()) {
                 val (name, size) = queryNameAndSize(uri)
                 if (name == null) { failed += getString(R.string.files_upload_no_name); continue }
+                progress.start(name, index, size)
                 var overwrite = false
                 while (true) {
                     try {
-                        api.upload(dir, name, uriBody(uri, size), overwrite)
+                        api.upload(dir, name, uriBody(uri, size, progress), overwrite)
                         done++
                         break
                     } catch (e: ApiException) {
@@ -874,6 +874,7 @@ class FileBrowserActivity : AppCompatActivity() {
                     }
                 }
             }
+            progress.finish()
             if (done > 0) {
                 val msg = if (many) getString(R.string.files_uploaded_many, done) else getString(R.string.files_uploaded, queryNameAndSize(uris[0]).first.orEmpty())
                 Toast.makeText(this@FileBrowserActivity, msg, Toast.LENGTH_SHORT).show()
@@ -895,12 +896,86 @@ class FileBrowserActivity : AppCompatActivity() {
     }
 
     /** Streams the picked document; reopened on each write so a retry on another host address works. */
-    private fun uriBody(uri: Uri, size: Long): RequestBody = object : RequestBody() {
+    private fun uriBody(uri: Uri, size: Long, progress: UploadProgress): RequestBody = object : RequestBody() {
         override fun contentType() = "application/octet-stream".toMediaType()
         override fun contentLength() = size
         override fun writeTo(sink: BufferedSink) {
             val input = contentResolver.openInputStream(uri) ?: throw IOException("파일을 열 수 없습니다")
-            input.source().use { sink.writeAll(it) }
+            progress.sent(0)
+            input.source().use { src ->
+                val buf = okio.Buffer()
+                var total = 0L
+                while (true) {
+                    val n = src.read(buf, UPLOAD_CHUNK)
+                    if (n < 0) break
+                    sink.write(buf, n)
+                    total += n
+                    progress.sent(total)
+                }
+            }
+        }
+    }
+
+    /**
+     * The upload panel above the list: file name, percent, bar and bytes sent (with "i/n개" for several files).
+     * [sent] comes from the network thread; the panel is redrawn on the main thread at most every [UPLOAD_TICK_MS].
+     */
+    private inner class UploadProgress(private val count: Int) {
+        private val bar = findViewById<View>(R.id.uploadBar)
+        private val nameView = findViewById<TextView>(R.id.uploadName)
+        private val percentView = findViewById<TextView>(R.id.uploadPercent)
+        private val indicator = findViewById<com.google.android.material.progressindicator.LinearProgressIndicator>(R.id.uploadProgress)
+        private val bytesView = findViewById<TextView>(R.id.uploadBytes)
+        private var index = 0
+        private var size = -1L
+        @Volatile private var bytes = 0L
+        private var lastDraw = 0L
+        private val draw = Runnable { render() }
+
+        fun start(name: String, index: Int, size: Long) {
+            this.index = index
+            this.size = size
+            bytes = 0
+            nameView.text = name
+            if (bar.visibility != View.VISIBLE) {
+                bar.visibility = View.VISIBLE
+                bar.alpha = 0f
+                bar.translationY = 24 * resources.displayMetrics.density
+                bar.animate().alpha(1f).translationY(0f).setDuration(240).start()
+            }
+            indicator.setProgressCompat(0, false)
+            render()
+        }
+
+        fun sent(total: Long) {
+            bytes = total
+            val now = android.os.SystemClock.uptimeMillis()
+            if (now - lastDraw < UPLOAD_TICK_MS && total != size) return
+            lastDraw = now
+            bar.removeCallbacks(draw)
+            bar.post(draw)
+        }
+
+        private fun render() {
+            val b = bytes
+            val known = size > 0
+            // Unknown size (some providers do not report it): a moving bar and the bytes sent so far.
+            indicator.isIndeterminate = !known
+            if (known) {
+                val permille = (b * 1000 / size).toInt().coerceIn(0, 1000)
+                indicator.setProgressCompat(permille, true)
+                percentView.text = "${permille / 10}%"
+            } else {
+                percentView.text = ""
+            }
+            val total = if (known) FilePreview.humanSize(size) else "?"
+            bytesView.text = if (count > 1) getString(R.string.files_upload_bytes_many, FilePreview.humanSize(b), total, index + 1, count)
+                else getString(R.string.files_upload_bytes, FilePreview.humanSize(b), total)
+        }
+
+        fun finish() {
+            bar.removeCallbacks(draw)
+            bar.animate().alpha(0f).setDuration(200).withEndAction { bar.visibility = View.GONE }.start()
         }
     }
 
@@ -930,6 +1005,8 @@ class FileBrowserActivity : AppCompatActivity() {
         private const val STATE_BACK = "back"
         private const val STATE_FORWARD = "forward"
         private const val MENU_UPLOAD = 1
+        private const val UPLOAD_CHUNK = 64 * 1024L
+        private const val UPLOAD_TICK_MS = 100L
         private const val MENU_REFRESH = 2
         private const val MENU_SEARCH = 3
         private const val MENU_SORT = 4
