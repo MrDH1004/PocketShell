@@ -813,9 +813,52 @@ private class SessionAdapter(
         section(recent, s.recent.take(recentShown), s.recent.size)
         if (s.recent.size > recentShown) out.add(Row.More(s.recent.size - recentShown))
         if (out == rows) return // periodic refresh with nothing new: leave the list (and any press in progress) alone
+        val old = rows
         rows = out
+        // 더보기 page: everything up to the 더보기 line is unchanged, the new rows go in where it stood.
+        val at = old.size - 1
+        if (old.lastOrNull() is Row.More && out.size > at && out.subList(0, at) == old.subList(0, at)) {
+            revealFrom = at
+            notifyItemRemoved(at)
+            notifyItemRangeInserted(at, out.size - at)
+            glideToReveal()
+            return
+        }
+        revealFrom = -1
         @Suppress("NotifyDataSetChanged")
         notifyDataSetChanged()
+    }
+
+    private var list: RecyclerView? = null
+
+    override fun onAttachedToRecyclerView(recyclerView: RecyclerView) {
+        list = recyclerView
+        // Rows animate themselves (see [reveal]); the stock fades would fight them.
+        recyclerView.itemAnimator = null
+    }
+
+    /** First row of the page just added by 더보기, or -1: those rows rise and fade in one after another. */
+    private var revealFrom = -1
+
+    private fun reveal(v: View, position: Int) {
+        if (revealFrom < 0 || position < revealFrom) return
+        val d = v.resources.displayMetrics.density
+        v.animate().cancel()
+        v.alpha = 0f
+        v.translationY = 28 * d
+        v.animate().alpha(1f).translationY(0f)
+            .setStartDelay((position - revealFrom) * REVEAL_STAGGER_MS)
+            .setDuration(REVEAL_MS).setInterpolator(EASE_OUT).start()
+    }
+
+    /** After a page comes in, the list glides up so the first new rows come into view. */
+    private fun glideToReveal() {
+        val rv = list ?: return
+        rv.post {
+            val d = rv.resources.displayMetrics.density
+            rv.smoothScrollBy(0, (GLIDE_DP * d).toInt(), EASE_OUT, GLIDE_MS)
+            rv.postDelayed({ revealFrom = -1 }, REVEAL_MS + RECENT_MORE * REVEAL_STAGGER_MS)
+        }
     }
 
     override fun getItemCount() = rows.size
@@ -832,10 +875,11 @@ private class SessionAdapter(
         last?.invoke()
     }
 
-    /** The user scrolled down to the end of the list: if it ends with 더보기, load the next page after a short pause. */
+    /** The user pulled up at the end of the list: if it ends with 더보기, the spinner turns a moment, then the next page. */
     fun onReachedEnd(list: RecyclerView) {
         if (loadingMore || rows.lastOrNull() !is Row.More) return
         loadingMore = true
+        list.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
         notifyItemChanged(rows.size - 1)
         list.postDelayed({ if (loadingMore) showMore() }, MORE_DELAY_MS)
     }
@@ -844,17 +888,34 @@ private class SessionAdapter(
         val inflater = LayoutInflater.from(parent.context)
         if (viewType == 2) {
             val d = parent.resources.displayMetrics.density
-            // Hint line at the very end: "↑ 위로 쓸어 올려 더보기 (n개 더)"; pulling up there loads the next page.
-            val t = TextView(parent.context).apply {
+            // Hint line at the very end: "↑ 위로 쓸어 올려 더보기 (n개 더)"; pulling up there spins and loads the next page.
+            val row = android.widget.LinearLayout(parent.context).apply {
                 layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                orientation = android.widget.LinearLayout.HORIZONTAL
                 gravity = android.view.Gravity.CENTER
-                minHeight = (48 * d).toInt()
-                // Bottom room so the + button does not cover it.
-                setPadding((16 * d).toInt(), (12 * d).toInt(), (16 * d).toInt(), (88 * d).toInt())
+                minimumHeight = (48 * d).toInt()
+                // The list's own bottom padding keeps it clear of the + button; extra room here would make the
+                // end look reached while the list can still scroll, so the first pull would only scroll.
+                setPadding((16 * d).toInt(), (12 * d).toInt(), (16 * d).toInt(), (12 * d).toInt())
+            }
+            val spin = com.google.android.material.progressindicator.CircularProgressIndicator(parent.context).apply {
+                isIndeterminate = true
+                indicatorSize = (18 * d).toInt()
+                trackThickness = (2 * d).toInt()
+                setIndicatorColor(androidx.core.content.ContextCompat.getColor(parent.context, R.color.text_muted))
+                layoutParams = android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                    .apply { marginEnd = (10 * d).toInt() }
+                visibility = View.GONE
+                tag = "spin"
+            }
+            val t = TextView(parent.context).apply {
                 textSize = 13f
                 setTextColor(androidx.core.content.ContextCompat.getColor(parent.context, R.color.text_muted))
+                tag = "text"
             }
-            return object : RecyclerView.ViewHolder(t) {}
+            row.addView(spin)
+            row.addView(t)
+            return object : RecyclerView.ViewHolder(row) {}
         }
         val layout = if (viewType == 0) R.layout.item_section else R.layout.item_session
         val view = inflater.inflate(layout, parent, false)
@@ -874,9 +935,25 @@ private class SessionAdapter(
 
     override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
         when (val row = rows[position]) {
-            is Row.More -> (holder.itemView as TextView).apply {
-                text = if (loadingMore) context.getString(R.string.recent_loading) else context.getString(R.string.recent_more, row.left)
-                setOnClickListener { showMore() }
+            is Row.More -> holder.itemView.apply {
+                val spin = findViewWithTag<View>("spin")
+                val t = findViewWithTag<TextView>("text")
+                t.text = if (loadingMore) context.getString(R.string.recent_loading) else context.getString(R.string.recent_more, row.left)
+                if (loadingMore && spin.visibility != View.VISIBLE) {
+                    // The line lifts a little and the spinner grows in, as the pull is answered.
+                    val d = resources.displayMetrics.density
+                    spin.visibility = View.VISIBLE
+                    spin.alpha = 0f
+                    spin.scaleX = 0.4f
+                    spin.scaleY = 0.4f
+                    spin.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(LIFT_MS).setInterpolator(EASE_OUT).start()
+                    translationY = 16 * d
+                    animate().translationY(0f).setDuration(LIFT_MS).setInterpolator(EASE_OUT).start()
+                } else if (!loadingMore) {
+                    spin.visibility = View.GONE
+                }
+                setOnClickListener { list?.let { onReachedEnd(it) } ?: showMore() }
+                reveal(this, position)
             }
             is Row.Header -> (holder.itemView as TextView).apply {
                 text = row.title
@@ -886,6 +963,7 @@ private class SessionAdapter(
             is Row.Item -> {
                 val s = row.session
                 val v = holder.itemView
+                reveal(v, position)
                 v.findViewById<TextView>(R.id.title).text = s.displayTitle
                 v.findViewById<View>(R.id.pcBadge).visibility = if (s.isExternal) View.VISIBLE else View.GONE
                 val live = s.isExternal || s.isRunningHost
@@ -964,8 +1042,16 @@ private class SessionAdapter(
 private const val RECENT_PAGE = 20
 private const val RECENT_MORE = 5
 
-/** Last visible row this close to the end counts as the end (the 더보기 line is nearly on screen). */
-private const val MORE_DELAY_MS = 400L
+/** How long the spinner turns before the next page of 최근 comes in. */
+private const val MORE_DELAY_MS = 750L
+
+/** 더보기 motion: one ease-out curve (fast start, long soft landing) for every part. */
+private val EASE_OUT = android.view.animation.PathInterpolator(0.16f, 1f, 0.3f, 1f)
+private const val LIFT_MS = 320L
+private const val REVEAL_MS = 520L
+private const val REVEAL_STAGGER_MS = 55L
+private const val GLIDE_MS = 700
+private const val GLIDE_DP = 160
 
 /** Sessions listed in the update confirmation before "and n more". */
 private const val UPDATE_SESSION_LINES = 8
