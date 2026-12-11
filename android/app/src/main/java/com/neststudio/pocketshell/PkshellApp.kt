@@ -24,6 +24,7 @@ class PkshellApp : Application() {
             android.util.Log.w(ApiClient.TAG, msg, e)
             DiagLog.add("api: $msg: ${DiagLog.causes(e)}")
         }
+        ApiClient.networkSettling = { com.neststudio.pocketshell.net.TailscaleControl.settling() }
         logNetworkAndScreen()
         val prefs = com.neststudio.pocketshell.data.UiPrefs(this)
         registerActivityLifecycleCallbacks(com.neststudio.pocketshell.net.TailscaleControl(this) { prefs.tailscaleAuto })

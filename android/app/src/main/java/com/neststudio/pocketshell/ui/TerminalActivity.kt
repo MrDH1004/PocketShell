@@ -206,7 +206,10 @@ class TerminalActivity : AppCompatActivity() {
         findViewById<View>(R.id.filesButton).setOnClickListener { openFiles() }
         findViewById<View>(R.id.voiceButton).setOnClickListener { startVoiceInput() }
         findViewById<View>(R.id.pasteImageButton).setOnClickListener {
-            if (!pastingImage) pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            if (!pastingImage) {
+                com.neststudio.pocketshell.net.TailscaleControl.holdForPicker()
+                pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            }
         }
         // A shared session on someone else's PC: their files stay theirs; watching only also means no input at all.
         if (guest != null) findViewById<View>(R.id.filesButton).visibility = View.GONE
@@ -939,7 +942,7 @@ class TerminalActivity : AppCompatActivity() {
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
             .putExtra(RecognizerIntent.EXTRA_PROMPT, getString(R.string.voice_prompt))
         try {
-            voiceInput.launch(intent)
+            com.neststudio.pocketshell.net.TailscaleControl.holdForPicker(); voiceInput.launch(intent)
         } catch (e: ActivityNotFoundException) {
             Toast.makeText(this, R.string.voice_unavailable, Toast.LENGTH_LONG).show()
         }

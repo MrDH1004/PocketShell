@@ -26,6 +26,7 @@ class TailscaleControl(private val app: Application, private val enabled: () -> 
     override fun onActivityStarted(activity: Activity) {
         log("started ${activity.javaClass.simpleName} (count $started, auto=${enabled()})")
         if (started++ == 0) {
+            holdUntil = 0
             main.removeCallbacks(disconnect)
             if (enabled()) log("on (app opened): sent=${send(app, connect = true)}")
         }
@@ -36,7 +37,13 @@ class TailscaleControl(private val app: Application, private val enabled: () -> 
         log("stopped ${activity.javaClass.simpleName} (count $started)")
         // Rotation restarts the activity; the delay also covers pickers/share sheets the app opens itself (picking a
         // file from Downloads easily takes longer than a few seconds, and the upload starts right after).
-        if (started == 0 && !activity.isChangingConfigurations && enabled()) main.postDelayed(disconnect, OFF_DELAY_MS)
+        if (started == 0 && !activity.isChangingConfigurations && enabled()) {
+            // A picker the app opened (file, photo, save location, voice) keeps the VPN for as long as it is up:
+            // turning it off there made the upload right after the pick fail while Tailscale was starting again.
+            val held = holdUntil - android.os.SystemClock.uptimeMillis()
+            if (held > 0) log("leaving for a picker: off in ${held / 1000}s at the latest")
+            main.postDelayed(disconnect, maxOf(OFF_DELAY_MS, held))
+        }
     }
 
     override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
@@ -63,6 +70,23 @@ class TailscaleControl(private val app: Application, private val enabled: () -> 
         private const val ACTION_DISCONNECT = "com.tailscale.ipn.DISCONNECT_VPN"
         private const val OFF_DELAY_MS = 30_000L
 
+        /** Longest a picker keeps the VPN on (a forgotten picker must not keep it on for ever). */
+        private const val PICKER_HOLD_MS = 10 * 60_000L
+
+        /** How long after turning Tailscale on failed requests are retried (the tunnel is still coming up). */
+        private const val SETTLE_MS = 15_000L
+
+        @Volatile private var holdUntil = 0L
+        @Volatile private var connectedAt = 0L
+
+        /** Call right before opening a system picker for a result: the VPN stays on while the user picks. */
+        fun holdForPicker() {
+            holdUntil = android.os.SystemClock.uptimeMillis() + PICKER_HOLD_MS
+        }
+
+        /** True for a short while after the app turned Tailscale on: connections may fail until the tunnel is up. */
+        fun settling(): Boolean = connectedAt != 0L && android.os.SystemClock.uptimeMillis() - connectedAt < SETTLE_MS
+
         fun installed(context: Context): Boolean = try {
             context.packageManager.getPackageInfo(PACKAGE, 0)
             true
@@ -78,6 +102,7 @@ class TailscaleControl(private val app: Application, private val enabled: () -> 
                 .addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES) // wake Tailscale even when it was force-stopped
             return try {
                 context.sendBroadcast(intent)
+                if (connect) connectedAt = android.os.SystemClock.uptimeMillis()
                 true
             } catch (e: SecurityException) {
                 Log.w(TAG, "Tailscale broadcast refused", e)

@@ -74,7 +74,7 @@ class FileViewerActivity : AppCompatActivity() {
             setNavigationOnClickListener { finish() }
             menu.add(0, 1, 0, R.string.files_download).setIcon(R.drawable.ic_download)
                 .setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS)
-            setOnMenuItemClickListener { save.launch(name); true }
+            setOnMenuItemClickListener { com.neststudio.pocketshell.net.TailscaleControl.holdForPicker(); save.launch(name); true }
         }
         body = FrameLayout(this)
         val root = LinearLayout(this).apply {

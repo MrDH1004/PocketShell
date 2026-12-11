@@ -190,7 +190,7 @@ class FileBrowserActivity : AppCompatActivity() {
             when (it.itemId) {
                 MENU_OPEN_HERE -> chooseLaunch(current)
                 MENU_SORT -> chooseSort()
-                MENU_UPLOAD -> pickUpload.launch(arrayOf("*/*"))
+                MENU_UPLOAD -> { com.neststudio.pocketshell.net.TailscaleControl.holdForPicker(); pickUpload.launch(arrayOf("*/*")) }
                 MENU_NEW_FOLDER -> newFolder()
                 MENU_NEW_FILE -> newFile()
                 MENU_REFRESH -> load()
@@ -825,7 +825,7 @@ class FileBrowserActivity : AppCompatActivity() {
                     FileTransfers.downloadAll(this@FileBrowserActivity, api, items, null)
                 } else {
                     pendingDownloads = items
-                    saveDownloadsTo.launch(null)
+                    com.neststudio.pocketshell.net.TailscaleControl.holdForPicker(); saveDownloadsTo.launch(null)
                 }
             }
             if (!hasDir) start()
@@ -840,7 +840,7 @@ class FileBrowserActivity : AppCompatActivity() {
 
     private fun startDownload(e: FileEntry) {
         pendingDownload = e
-        saveDownload.launch(e.name)
+        com.neststudio.pocketshell.net.TailscaleControl.holdForPicker(); saveDownload.launch(e.name)
     }
 
     /** Uploads the picked files one after another into the current folder; asks per file before overwriting. */

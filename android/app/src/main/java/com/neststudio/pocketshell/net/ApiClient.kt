@@ -114,9 +114,10 @@ class ApiClient(
                 hosts.reportSuccess(host)
                 return@withContext resp.use(handle)
             }
-            // Every address refused at once: the phone's network is mid-change (Tailscale coming back on after the
-            // app was left, Wi-Fi handover). Drop pooled connections and try again shortly instead of failing.
-            if (failures.isNotEmpty() && allRefused && attempt < RETRY_DELAYS_MS.size) {
+            // Every address refused at once: the phone's network is mid-change (Wi-Fi handover). Or the app has just
+            // turned Tailscale back on: until the tunnel is up, connects go out over mobile data and time out or are
+            // aborted (ECONNABORTED) when the VPN comes up. Drop pooled connections and try again shortly.
+            if (failures.isNotEmpty() && (allRefused || networkSettling()) && attempt < RETRY_DELAYS_MS.size) {
                 client.connectionPool.evictAll()
                 delay(RETRY_DELAYS_MS[attempt++])
                 continue
@@ -330,6 +331,9 @@ class ApiClient(
 
         /** Failed attempts (the next host is tried); the Android app sends them to logcat, the desktop app to its log. */
         @Volatile var warn: (String, Throwable) -> Unit = { _, _ -> }
+
+        /** True while the phone's VPN is coming back on (set by the Android app); failures then are retried. */
+        @Volatile var networkSettling: () -> Boolean = { false }
         val JSON = "application/json; charset=utf-8".toMediaType()
         val PNG = "image/png".toMediaType()
         val JPEG = "image/jpeg".toMediaType()

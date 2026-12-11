@@ -107,6 +107,7 @@ class SettingsActivity : AppCompatActivity() {
         section(R.string.settings_section_help) {
             row(getString(R.string.pcs_install_menu), null) { showInstallGuide() }
             row(getString(R.string.feedback_menu), null) { FeedbackController.show(this@SettingsActivity) {
+                com.neststudio.pocketshell.net.TailscaleControl.holdForPicker()
                 pickFeedbackImages.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
             } }
         }
