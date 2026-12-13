@@ -312,9 +312,11 @@ class ApiClient(
      * `POST /api/clipboard/image` (PNG/JPEG body): the PC puts it on its clipboard for an Alt+V paste. Images are
      * MBs, so the upload gets longer timeouts than the 15 s of the small REST calls (slow Tailscale relay / mobile).
      */
-    suspend fun postClipboardImage(image: ByteArray, jpeg: Boolean) {
+    suspend fun postClipboardImage(image: ByteArray, jpeg: Boolean): String? {
         val slow = http.newBuilder().writeTimeout(120, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build()
-        request("POST", "/api/clipboard/image", rawBody = image.toRequestBody(if (jpeg) JPEG else PNG), client = slow)
+        // fallback=1: when the PC clipboard is blocked the host saves a file and returns its path (hosts ≥ this version).
+        val text = request("POST", "/api/clipboard/image?fallback=1", rawBody = image.toRequestBody(if (jpeg) JPEG else PNG), client = slow)
+        return try { JSONObject(text).optString("path").ifEmpty { null } } catch (e: org.json.JSONException) { null }
     }
 
     private fun httpErrorMessage(code: Int, body: String): String = when (code) {

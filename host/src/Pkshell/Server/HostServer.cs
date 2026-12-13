@@ -1268,7 +1268,22 @@ public sealed class HostServer : IDisposable
             if (image == null) return Error(413, $"image larger than {ClipboardImage.MaxBytes >> 20} MB");
             if (image.Length == 0) return Error(400, "empty body");
             var err = await Task.Run(() => ClipboardImage.Set(image));
-            if (err != null) return Error(err.StartsWith("not a supported", StringComparison.Ordinal) ? 400 : 503, err);
+            if (err != null)
+            {
+                if (err.StartsWith("not a supported", StringComparison.Ordinal)) return Error(400, err);
+                if (ctx.Request.Query["fallback"] != "1") return Error(503, err);
+                // PC clipboard unusable: keep the image as a file; the phone types its path into the session.
+                try
+                {
+                    var saved = ClipboardImage.SaveTemp(image);
+                    Log.Info($"clipboard: unavailable, image saved as file {saved} ({image.Length} bytes) by {AuthOf(ctx).DeviceId ?? "local"}");
+                    return Json(new { ok = true, bytes = image.Length, path = saved, clipboard = false });
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    return Error(503, err + " / " + ex.Message);
+                }
+            }
             Log.Info($"clipboard: image set ({image.Length} bytes) by {AuthOf(ctx).DeviceId ?? "local"}");
             return Json(new { ok = true, bytes = image.Length });
         });

@@ -38,6 +38,27 @@ internal static class ClipboardImage
         return error;
     }
 
+    /// <summary>
+    /// Fallback when the PC clipboard cannot be opened (OS-level block): saves the image under the temp folder and
+    /// returns its path, which the phone types into the session (Claude Code attaches image file paths). Files older
+    /// than a day are removed.
+    /// </summary>
+    public static string SaveTemp(byte[] image)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "PocketShell", "images");
+        Directory.CreateDirectory(dir);
+        foreach (var old in Directory.EnumerateFiles(dir))
+        {
+            try { if (DateTime.UtcNow - File.GetLastWriteTimeUtc(old) > TimeSpan.FromDays(1)) File.Delete(old); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+        var jpeg = image.Length > 2 && image[0] == 0xFF && image[1] == 0xD8;
+        var path = Path.Combine(dir, $"img-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid().ToString("N")[..4]}{(jpeg ? ".jpg" : ".png")}");
+        File.WriteAllBytes(path, image);
+        return path;
+    }
+
     /// <summary>Reads the request body up to <see cref="MaxBytes"/>; null if it is larger.</summary>
     public static async Task<byte[]?> ReadBodyAsync(Stream body, CancellationToken ct)
     {

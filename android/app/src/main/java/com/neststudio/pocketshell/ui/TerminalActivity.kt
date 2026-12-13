@@ -826,10 +826,10 @@ class TerminalActivity : AppCompatActivity() {
                 for ((i, uri) in uris.withIndex()) {
                     Toast.makeText(this@TerminalActivity, getString(R.string.images_sending, i + 1, uris.size), Toast.LENGTH_SHORT).show()
                     val (png, jpeg) = withContext(Dispatchers.IO) { encodeImage(uri) }
-                    a.postClipboardImage(png, jpeg)
+                    val path = a.postClipboardImage(png, jpeg)
                     val before = imageMarks()
                     val c = connection ?: break
-                    c.sendInput(KeyMapper.encodeCodePoint('v'.code, ctrl = false, alt = true))
+                    c.sendInput(if (path != null) "$path ".toByteArray() else KeyMapper.encodeCodePoint('v'.code, ctrl = false, alt = true))
                     sent++
                     if (i < uris.size - 1) {
                         val end = System.currentTimeMillis() + NEXT_IMAGE_WAIT_MS
@@ -865,17 +865,18 @@ class TerminalActivity : AppCompatActivity() {
         lifecycleScope.launch {
             try {
                 val (png, jpeg) = withContext(Dispatchers.IO) { encodeImage(uri) }
-                a.postClipboardImage(png, jpeg)
+                val path = a.postClipboardImage(png, jpeg) // non-null: PC clipboard blocked, image saved as a file there
                 val c = connection
                 if (viaApi && sessionId.isNotEmpty()) {
                     // Shared from another app: the terminal may still be connecting, so Alt+V goes over HTTP.
-                    a.sendInput(sessionId, "v", false)
+                    a.sendInput(sessionId, if (path != null) "$path " else "v", false)
                     Toast.makeText(this@TerminalActivity, "이미지를 붙였습니다 (${png.size / 1024} KB)", Toast.LENGTH_SHORT).show()
                 } else if (c == null) {
                     Toast.makeText(this@TerminalActivity, "PC 클립보드에 넣었습니다 (세션 연결 없음: PC에서 Alt+V)", Toast.LENGTH_LONG).show()
                 } else {
-                    c.sendInput(KeyMapper.encodeCodePoint('v'.code, ctrl = false, alt = true))
-                    Toast.makeText(this@TerminalActivity, "이미지를 붙였습니다 (${png.size / 1024} KB)", Toast.LENGTH_SHORT).show()
+                    c.sendInput(if (path != null) "$path ".toByteArray() else KeyMapper.encodeCodePoint('v'.code, ctrl = false, alt = true))
+                    val note = if (path != null) " (PC 클립보드 사용 불가: 파일 경로로 전달)" else ""
+                    Toast.makeText(this@TerminalActivity, "이미지를 붙였습니다 (${png.size / 1024} KB)$note", Toast.LENGTH_SHORT).show()
                 }
             } catch (e: IOException) {
                 Log.w(TAG, "image paste failed", e)
