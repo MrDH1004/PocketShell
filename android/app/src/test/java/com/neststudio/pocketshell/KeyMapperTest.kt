@@ -17,10 +17,7 @@ class KeyMapperTest {
     fun escTabAndPlainCharacters() {
         assertArrayEquals(byteArrayOf(0x1b), key(SpecialKey.ESC))
         assertArrayEquals(byteArrayOf(0x09), key(SpecialKey.TAB))
-        assertArrayEquals(bytes("|"), key(SpecialKey.PIPE))
-        assertArrayEquals(bytes("~"), key(SpecialKey.TILDE))
         assertArrayEquals(bytes("/"), key(SpecialKey.SLASH))
-        assertArrayEquals(bytes("-"), key(SpecialKey.MINUS))
     }
 
     @Test
@@ -72,7 +69,6 @@ class KeyMapperTest {
         assertArrayEquals(byteArrayOf(0x04), KeyMapper.encodeCodePoint('d'.code, ctrl = true, alt = false))
         assertArrayEquals(byteArrayOf(0x00), KeyMapper.encodeCodePoint(' '.code, ctrl = true, alt = false))
         assertArrayEquals(byteArrayOf(0x1f), key(SpecialKey.SLASH, ctrl = true))
-        assertArrayEquals(byteArrayOf(0x1c), key(SpecialKey.PIPE, ctrl = true))
         assertEquals(27, KeyMapper.controlCodeFor('['.code))
         assertNull(KeyMapper.controlCodeFor('한'.code))
     }
@@ -83,7 +79,6 @@ class KeyMapperTest {
         assertArrayEquals(byteArrayOf(0x1b, 0x03), KeyMapper.encodeCodePoint('c'.code, ctrl = true, alt = true))
         assertArrayEquals(bytes("\u001b\u001b"), key(SpecialKey.ESC, alt = true))
         assertArrayEquals(bytes("\u001b\t"), key(SpecialKey.TAB, alt = true))
-        assertArrayEquals(bytes("\u001b-"), key(SpecialKey.MINUS, alt = true))
     }
 
     @Test

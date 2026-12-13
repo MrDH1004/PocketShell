@@ -384,10 +384,7 @@
     <string name="key_end">End</string>
     <string name="key_pgup">Page Up</string>
     <string name="key_pgdn">Page Down</string>
-    <string name="key_pipe">세로 막대</string>
-    <string name="key_tilde">물결표</string>
     <string name="key_slash">슬래시</string>
-    <string name="key_minus">빼기</string>
     <!-- PC list (start screen) -->
     <string name="pcs_subtitle">PC 선택</string>
     <string name="pcs_add">PC 추가</string>

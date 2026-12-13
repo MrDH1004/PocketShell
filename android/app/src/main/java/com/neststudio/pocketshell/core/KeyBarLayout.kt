@@ -8,7 +8,7 @@ object KeyBarLayout {
     /** Every key the bar can show. */
     val ALL = listOf(
         "esc", "tab", "enter", "snippets", "ctrl", "alt",
-        "left", "up", "down", "right", "slash", "pipe", "tilde", "minus", "home", "end", "pgup", "pgdn",
+        "left", "up", "down", "right", "slash", "home", "end", "pgup", "pgdn",
     )
 
     /** The bar as it was before it could be customised (CTRL and ALT hidden). */

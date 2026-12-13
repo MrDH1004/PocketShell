@@ -13,10 +13,7 @@ enum class SpecialKey(val label: String) {
     END("END"),
     PGUP("PGUP"),
     PGDN("PGDN"),
-    PIPE("|"),
-    TILDE("~"),
     SLASH("/"),
-    MINUS("-"),
 }
 
 /**
@@ -44,10 +41,7 @@ object KeyMapper {
             SpecialKey.END -> cursorKey('F', ctrl, alt, applicationCursor)
             SpecialKey.PGUP -> tildeKey(5, ctrl, alt)
             SpecialKey.PGDN -> tildeKey(6, ctrl, alt)
-            SpecialKey.PIPE -> return encodeCodePoint('|'.code, ctrl, alt)
-            SpecialKey.TILDE -> return encodeCodePoint('~'.code, ctrl, alt)
             SpecialKey.SLASH -> return encodeCodePoint('/'.code, ctrl, alt)
-            SpecialKey.MINUS -> return encodeCodePoint('-'.code, ctrl, alt)
         }
         return seq.toByteArray(Charsets.UTF_8)
     }

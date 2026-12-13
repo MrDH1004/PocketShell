@@ -1012,9 +1012,6 @@ class TerminalActivity : AppCompatActivity() {
         "down" -> SpecialKey.DOWN
         "right" -> SpecialKey.RIGHT
         "slash" -> SpecialKey.SLASH
-        "pipe" -> SpecialKey.PIPE
-        "tilde" -> SpecialKey.TILDE
-        "minus" -> SpecialKey.MINUS
         "home" -> SpecialKey.HOME
         "end" -> SpecialKey.END
         "pgup" -> SpecialKey.PGUP
@@ -1138,11 +1135,11 @@ class TerminalActivity : AppCompatActivity() {
             })
             tv.gravity = Gravity.CENTER
             tv.setTextColor(ContextCompat.getColor(this, R.color.keybar_text))
-            tv.textSize = 13f
+            tv.textSize = 14f
             tv.typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
             val d = resources.displayMetrics.density
             tv.setPadding((d * 4).toInt(), 0, (d * 4).toInt(), (d * 2).toInt()) // bottom = the keycap's lip
-            tv.minWidth = (d * 36).toInt()
+            tv.minWidth = (d * 38).toInt()
             tv.isClickable = true
             tv.setBackgroundResource(R.drawable.bg_keycap)
             tv.setOnClickListener { onClick() }
@@ -1240,10 +1237,7 @@ class TerminalActivity : AppCompatActivity() {
         SpecialKey.END -> R.string.key_end
         SpecialKey.PGUP -> R.string.key_pgup
         SpecialKey.PGDN -> R.string.key_pgdn
-        SpecialKey.PIPE -> R.string.key_pipe
-        SpecialKey.TILDE -> R.string.key_tilde
         SpecialKey.SLASH -> R.string.key_slash
-        SpecialKey.MINUS -> R.string.key_minus
     }
 
     private fun refreshToggles() {
