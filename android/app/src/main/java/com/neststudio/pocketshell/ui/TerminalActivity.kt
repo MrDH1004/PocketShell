@@ -839,6 +839,9 @@ class TerminalActivity : AppCompatActivity() {
                     }
                 }
                 Toast.makeText(this@TerminalActivity, getString(R.string.images_pasted, sent), Toast.LENGTH_SHORT).show()
+            } catch (e: com.neststudio.pocketshell.net.ApiException) {
+                Log.w(TAG, "image paste failed", e)
+                if (e.code == 423) showPcLocked() else showPasteError(getString(R.string.images_partial, sent, uris.size) + NL + "${e.javaClass.simpleName}: ${e.message}")
             } catch (e: IOException) {
                 Log.w(TAG, "image paste failed", e)
                 showPasteError(getString(R.string.images_partial, sent, uris.size) + NL + "${e.javaClass.simpleName}: ${e.message}")
@@ -878,6 +881,9 @@ class TerminalActivity : AppCompatActivity() {
                     val note = if (path != null) " (PC 클립보드 사용 불가: 파일 경로로 전달)" else ""
                     Toast.makeText(this@TerminalActivity, "이미지를 붙였습니다 (${png.size / 1024} KB)$note", Toast.LENGTH_SHORT).show()
                 }
+            } catch (e: com.neststudio.pocketshell.net.ApiException) {
+                Log.w(TAG, "image paste failed", e)
+                if (e.code == 423) showPcLocked() else showPasteError("${e.javaClass.simpleName}: ${e.message}")
             } catch (e: IOException) {
                 Log.w(TAG, "image paste failed", e)
                 showPasteError("${e.javaClass.simpleName}: ${e.message}")
@@ -894,6 +900,16 @@ class TerminalActivity : AppCompatActivity() {
             }
             then?.invoke()
         }
+    }
+
+    /** The PC session is locked (host answered 423): the clipboard cannot be used until someone unlocks it. */
+    private fun showPcLocked() {
+        if (isFinishing) return
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle(R.string.err_paste_title)
+            .setMessage(R.string.pc_locked_msg)
+            .setPositiveButton(R.string.confirm, null)
+            .show()
     }
 
     /** Shown in a dialog (not a toast) so the whole reason stays readable and can be reported. */

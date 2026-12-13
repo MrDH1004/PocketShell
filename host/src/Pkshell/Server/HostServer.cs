@@ -1271,6 +1271,11 @@ public sealed class HostServer : IDisposable
             if (err != null)
             {
                 if (err.StartsWith("not a supported", StringComparison.Ordinal)) return Error(400, err);
+                if (ClipboardImage.IsSessionLocked())
+                {
+                    Log.Warn("clipboard: pc locked");
+                    return Results.Json(new { error = "PC 화면이 잠겨 있음. PC에서 로그인(잠금 해제) 필요", code = "pc_locked" }, Pkshell.Core.Util.Json.Options, statusCode: 423);
+                }
                 if (ctx.Request.Query["fallback"] != "1") return Error(503, err);
                 // PC clipboard unusable: keep the image as a file; the phone types its path into the session.
                 try

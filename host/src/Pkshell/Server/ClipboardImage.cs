@@ -13,6 +13,39 @@ internal static class ClipboardImage
     public const int MaxBytes = 20 << 20;
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(15);
 
+    // wtsapi32.h: WTS_INFO_CLASS.WTSSessionInfoEx = 25 (26th enumerator); WTSINFOEXW = DWORD Level, 4 bytes padding (the union holds
+    // 8-byte-aligned LARGE_INTEGERs), then WTSINFOEX_LEVEL1_W { ULONG SessionId; int SessionState; LONG SessionFlags; ... }
+    // so SessionFlags is at byte offset 16 (checked on Windows 11: unlocked session reads 1, WinStationName starts at 20).
+    // WTS_SESSIONSTATE_LOCK = 0, UNLOCK = 1, UNKNOWN = 0xFFFFFFFF (Windows 7 / 2008 R2 have LOCK/UNLOCK reversed; not supported here).
+    private const int WTSSessionInfoEx = 25;
+    private const int WTS_SESSIONSTATE_LOCK = 0;
+    private const int SessionFlagsOffset = 16;
+
+    [DllImport("wtsapi32.dll", SetLastError = true)]
+    private static extern bool WTSQuerySessionInformationW(IntPtr hServer, int sessionId, int infoClass, out IntPtr buffer, out int bytes);
+
+    [DllImport("wtsapi32.dll")]
+    private static extern void WTSFreeMemory(IntPtr memory);
+
+    /// <summary>True when this process's interactive session is locked (the clipboard cannot be opened then).</summary>
+    public static bool IsSessionLocked()
+    {
+        try
+        {
+            if (!WTSQuerySessionInformationW(IntPtr.Zero, System.Diagnostics.Process.GetCurrentProcess().SessionId, WTSSessionInfoEx, out var buf, out var bytes))
+                return false;
+            try
+            {
+                return bytes >= SessionFlagsOffset + 4 && Marshal.ReadInt32(buf, SessionFlagsOffset) == WTS_SESSIONSTATE_LOCK;
+            }
+            finally { WTSFreeMemory(buf); }
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return false;
+        }
+    }
+
     /// <summary>Returns null on success, else an error message.</summary>
     public static string? Set(byte[] image)
     {
