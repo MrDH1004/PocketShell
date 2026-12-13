@@ -1141,8 +1141,8 @@ class TerminalActivity : AppCompatActivity() {
             tv.textSize = 13f
             tv.typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
             val d = resources.displayMetrics.density
-            tv.setPadding((d * 12).toInt(), 0, (d * 12).toInt(), (d * 2).toInt()) // bottom = the keycap's lip
-            tv.minWidth = (d * 44).toInt()
+            tv.setPadding((d * 4).toInt(), 0, (d * 4).toInt(), (d * 2).toInt()) // bottom = the keycap's lip
+            tv.minWidth = (d * 36).toInt()
             tv.isClickable = true
             tv.setBackgroundResource(R.drawable.bg_keycap)
             tv.setOnClickListener { onClick() }
@@ -1152,8 +1152,8 @@ class TerminalActivity : AppCompatActivity() {
                 tv.setOnDragListener(keyDragListener)
             }
             val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.MATCH_PARENT)
-            lp.marginStart = (d * 4).toInt()
-            lp.marginEnd = (d * 4).toInt()
+            lp.marginStart = (d * 2).toInt()
+            lp.marginEnd = (d * 2).toInt()
             if (add) bar.addView(tv, lp)
             return tv
         }
