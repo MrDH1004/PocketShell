@@ -29,6 +29,14 @@ public interface TerminalViewClient {
     void onSingleTapUp(MotionEvent e);
 
     /**
+     * PocketShell: a tap the client handles itself, asked before it is reported as a mouse click or reaches
+     * {@link #onSingleTapUp}. Return true when consumed.
+     */
+    default boolean onTapHandled(MotionEvent e) {
+        return false;
+    }
+
+    /**
      * PocketShell: finger/wheel scroll of {@code rowsDown} rows (negative = towards older lines). Return true when the
      * client scrolled its own content, so the emulator transcript is not scrolled.
      */

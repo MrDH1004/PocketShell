@@ -38,6 +38,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.neststudio.pocketshell.PkshellApp
 import com.neststudio.pocketshell.R
+import com.neststudio.pocketshell.core.AgentList
 import com.neststudio.pocketshell.core.ConsoleHistory
 import com.neststudio.pocketshell.core.ImageSizing
 import com.neststudio.pocketshell.core.KeyMapper
@@ -1323,6 +1324,63 @@ class TerminalActivity : AppCompatActivity() {
         return com.neststudio.pocketshell.core.TerminalLinks.at(text, column) { com.termux.terminal.WcWidth.width(it) }
     }
 
+    /** The on-screen lines (wrapped rows joined) and the line holding screen row [row]; null if [row] is off screen. */
+    private fun screenLines(row: Int): Pair<List<String>, Int>? {
+        val emu = terminalView.mEmulator ?: return null
+        if (row < 0 || row >= emu.mRows) return null
+        val screen = emu.screen
+        val lines = mutableListOf<String>()
+        var at = -1
+        var first = 0
+        while (first < emu.mRows) {
+            var last = first
+            while (last < emu.mRows - 1 && screen.getLineWrap(last)) last++
+            if (row in first..last) at = lines.size
+            lines += screen.getSelectedText(0, first, emu.mColumns - 1, last, true, false).orEmpty()
+            first = last + 1
+        }
+        return lines to at
+    }
+
+    private var agentListWait: Runnable? = null
+
+    /** A tap on a row of Claude Code's agent list moves its ↑/↓ cursor there; true when the tap was on that list. */
+    private fun tapAgentList(e: MotionEvent): Boolean {
+        if (sessionKind == SessionInfo.KIND_EXTERNAL && scroll > 0) return false // reading history, not the live screen
+        val (lines, line) = screenLines(terminalView.getColumnAndRow(e, true)[1]) ?: return false
+        val rows = AgentList.find(lines)?.takeIf { line in it } ?: return false
+        val target = line - rows.first
+        agentListWait?.let { main.removeCallbacks(it) }
+        agentListWait = null
+        AgentList.moves(rows, target)?.let { sendArrows(it); return true }
+        // Focus is in the prompt: ↓ moves it into the list; the rest once the cursor (">") shows.
+        sendArrows(1)
+        var tries = 0
+        val wait = object : Runnable {
+            override fun run() {
+                val now = screenLines(0)?.first?.let { AgentList.find(it) }
+                val n = now?.takeIf { it.count == rows.count }?.let { AgentList.moves(it, target) }
+                when {
+                    n != null -> { agentListWait = null; sendArrows(n) }
+                    ++tries < AGENT_LIST_TRIES -> main.postDelayed(this, AGENT_LIST_POLL_MS)
+                    else -> agentListWait = null // cursor never showed (↓ moved within a multi-line prompt): leave it
+                }
+            }
+        }
+        agentListWait = wait
+        main.postDelayed(wait, AGENT_LIST_POLL_MS)
+        return true
+    }
+
+    /** [n] ↓ presses ([n] < 0: ↑), without the CTRL/ALT toggles. */
+    private fun sendArrows(n: Int) {
+        if (n == 0) return
+        val appCursor = session.emulator?.isCursorKeysApplicationMode ?: false
+        val key = KeyMapper.bytesFor(if (n > 0) SpecialKey.DOWN else SpecialKey.UP, false, false, appCursor)
+        val bytes = ByteArray(key.size * kotlin.math.abs(n)) { key[it % key.size] }
+        session.write(bytes, 0, bytes.size)
+    }
+
     private fun showLinkActions(url: String) {
         val items = arrayOf(getString(R.string.term_link_open_local), getString(R.string.term_link_copy))
         androidx.appcompat.app.AlertDialog.Builder(this)
@@ -1365,6 +1423,8 @@ class TerminalActivity : AppCompatActivity() {
             terminalView.requestFocus()
             getSystemService(InputMethodManager::class.java)?.showSoftInput(terminalView, InputMethodManager.SHOW_IMPLICIT)
         }
+
+        override fun onTapHandled(e: MotionEvent?): Boolean = e != null && !readOnly && tapAgentList(e)
 
         override fun shouldBackButtonBeMappedToEscape() = false
         override fun shouldEnforceCharBasedInput() = false
@@ -1428,6 +1488,8 @@ class TerminalActivity : AppCompatActivity() {
         private const val SNIPPET_NONE = 10_001
         private const val STATE_POLL_MS = 2000L
         private const val ENTER_DELAY_MS = 150L
+        private const val AGENT_LIST_POLL_MS = 50L
+        private const val AGENT_LIST_TRIES = 30
         /** PC to select before opening (a notification may be for another PC than the open one). */
         const val EXTRA_PC_ID = "pcId"
         /** Text shared from another app, typed into the session once (no Enter). */

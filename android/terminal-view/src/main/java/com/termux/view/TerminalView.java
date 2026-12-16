@@ -175,6 +175,7 @@ public final class TerminalView extends View {
                 if (mEmulator != null && mEmulator.isMouseTrackingActive() && !event.isFromSource(InputDevice.SOURCE_MOUSE) && !isSelectingText() && !scrolledWithFinger) {
                     // Quick event processing when mouse tracking is active - do not wait for check of double tapping
                     // for zooming.
+                    if (mClient.onTapHandled(event)) return true;
                     sendMouseEventCode(event, TerminalEmulator.MOUSE_LEFT_BUTTON, true);
                     sendMouseEventCode(event, TerminalEmulator.MOUSE_LEFT_BUTTON, false);
                     return true;
@@ -191,6 +192,7 @@ public final class TerminalView extends View {
                     stopTextSelectionMode();
                     return true;
                 }
+                if (mClient.onTapHandled(event)) return true;
                 requestFocus();
                 mClient.onSingleTapUp(event);
                 return true;
