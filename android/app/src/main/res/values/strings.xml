@@ -151,10 +151,13 @@
     <string name="files_download_too_many">파일이 %1$d개를 넘어 받지 않았습니다. 더 작은 폴더를 고르세요.</string>
     <string name="files_download_empty">받을 파일이 없습니다 (빈 폴더)</string>
     <string name="files_download_cancelled">다운로드를 취소했습니다. 이미 받은 파일은 남아 있습니다.</string>
+    <string name="files_download_cancelled_one">다운로드를 취소했습니다</string>
     <string name="files_download_failed">다운로드하지 못했습니다</string>
     <string name="files_upload">업로드</string>
     <string name="files_uploaded">%1$s 업로드했습니다</string>
     <string name="files_uploaded_many">파일 %1$d개 업로드했습니다</string>
+    <string name="files_upload_cancelled">업로드를 취소했습니다</string>
+    <string name="files_upload_cancelled_many">업로드를 취소했습니다 (%1$d개는 이미 올라감)</string>
     <string name="files_upload_failed">업로드하지 못했습니다</string>
     <string name="files_upload_bytes">%1$s / %2$s</string>
     <string name="files_upload_bytes_many">%1$s / %2$s · %3$d/%4$d개</string>

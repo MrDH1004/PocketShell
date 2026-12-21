@@ -118,6 +118,7 @@
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:gravity="center_vertical"
             android:orientation="horizontal">
 
             <TextView
@@ -138,6 +139,19 @@
                 android:fontFeatureSettings="tnum"
                 android:textColor="@color/accent"
                 android:textSize="14sp" />
+
+            <!-- Stops the upload (and the files after it); the host drops the half-sent file. -->
+            <Button
+                android:id="@+id/uploadCancel"
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:layout_marginStart="4dp"
+                android:layout_marginEnd="-12dp"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:minHeight="0dp"
+                android:text="@string/cancel" />
         </LinearLayout>
 
         <com.google.android.material.progressindicator.LinearProgressIndicator

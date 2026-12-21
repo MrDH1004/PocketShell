@@ -9,8 +9,12 @@ import com.neststudio.pocketshell.core.FingerprintTrustManager
 import com.neststudio.pocketshell.core.ProjectOptions
 import com.neststudio.pocketshell.core.SessionInfo
 import com.neststudio.pocketshell.core.serverErrorText
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -102,17 +106,35 @@ class ApiClient(
                 val builder = Request.Builder().url(ClientProtocol.baseUrl(host, port) + path)
                 if (auth && token != null) builder.header("Authorization", "Bearer $token")
                 builder.method(method, reqBody)
-                val resp = try {
-                    client.newCall(builder.build()).execute()
-                } catch (e: IOException) {
-                    lastError = e
-                    if (e !is ConnectException) allRefused = false
-                    failures.add("$host: ${e.message ?: e.javaClass.simpleName}")
-                    warn("$method $path via $host failed", e)
-                    continue
+                // Cancelling the coroutine (the transfer's 취소 button, leaving the screen) cancels the call, so a blocked
+                // read or write stops at once and the network goes quiet.
+                val httpCall = client.newCall(builder.build())
+                val finished = java.util.concurrent.atomic.AtomicBoolean(false)
+                val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
+                    try { awaitCancellation() } finally { if (!finished.get()) httpCall.cancel() }
                 }
-                hosts.reportSuccess(host)
-                return@withContext resp.use(handle)
+                try {
+                    val resp = try {
+                        httpCall.execute()
+                    } catch (e: IOException) {
+                        ensureActive()
+                        lastError = e
+                        if (e !is ConnectException) allRefused = false
+                        failures.add("$host: ${e.message ?: e.javaClass.simpleName}")
+                        warn("$method $path via $host failed", e)
+                        continue
+                    }
+                    hosts.reportSuccess(host)
+                    return@withContext try {
+                        resp.use(handle)
+                    } catch (e: IOException) {
+                        ensureActive() // cut off by a cancel: a CancellationException, not an error to show
+                        throw e
+                    }
+                } finally {
+                    finished.set(true)
+                    watcher.cancel()
+                }
             }
             // Every address refused at once: the phone's network is mid-change (Wi-Fi handover). Or the app has just
             // turned Tailscale back on: until the tunnel is up, connects go out over mobile data and time out or are

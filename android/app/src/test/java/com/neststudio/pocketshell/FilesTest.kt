@@ -59,4 +59,11 @@ class FilesTest {
         assertEquals("한글", FilePreview.decodeText("한글".toByteArray(charset("x-windows-949"))))
         assertEquals("1.5 KB", FilePreview.humanSize(1536))
     }
+
+    @Test
+    fun progressTextShowsPercentOrBytes() {
+        assertEquals("40% · 2.0 MB / 5.0 MB", FilePreview.progressText(2L shl 20, 5L shl 20))
+        assertEquals("100% · 10 B / 10 B", FilePreview.progressText(10, 10))
+        assertEquals("1.5 KB", FilePreview.progressText(1536, -1))
+    }
 }

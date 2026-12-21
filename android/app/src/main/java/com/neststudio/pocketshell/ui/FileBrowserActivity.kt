@@ -843,44 +843,57 @@ class FileBrowserActivity : AppCompatActivity() {
         com.neststudio.pocketshell.net.TailscaleControl.holdForPicker(); saveDownload.launch(e.name)
     }
 
-    /** Uploads the picked files one after another into the current folder; asks per file before overwriting. */
+    /**
+     * Uploads the picked files one after another into the current folder; asks per file before overwriting. The bar's
+     * 취소 cancels the call (the host deletes the half-sent temp file) and skips the files after it.
+     */
     private fun upload(uris: List<Uri>) {
         val dir = current
         val many = uris.size > 1
-        lifecycleScope.launch {
-            var done = 0
+        var done = 0
+        val progress = UploadProgress(uris.size)
+        val job = lifecycleScope.launch {
             val failed = mutableListOf<String>()
-            val progress = UploadProgress(uris.size)
-            for ((index, uri) in uris.withIndex()) {
-                val (name, size) = queryNameAndSize(uri)
-                if (name == null) { failed += getString(R.string.files_upload_no_name); continue }
-                progress.start(name, index, size)
-                var overwrite = false
-                while (true) {
-                    try {
-                        api.upload(dir, name, uriBody(uri, size, progress), overwrite)
-                        done++
-                        break
-                    } catch (e: ApiException) {
-                        if (e.code == 409 && !overwrite && askOverwrite(name)) { overwrite = true; continue }
-                        if (e.code != 409) failed += "$name: ${e.message.orEmpty()}"
-                        break
-                    } catch (e: IOException) {
-                        failed += "$name: ${e.javaClass.simpleName}: ${e.message}"
-                        break
-                    } catch (e: SecurityException) {
-                        failed += "$name: ${e.message.orEmpty()}"
-                        break
+            try {
+                for ((index, uri) in uris.withIndex()) {
+                    val (name, size) = queryNameAndSize(uri)
+                    if (name == null) { failed += getString(R.string.files_upload_no_name); continue }
+                    progress.start(name, index, size)
+                    var overwrite = false
+                    while (true) {
+                        try {
+                            api.upload(dir, name, uriBody(uri, size, progress), overwrite)
+                            done++
+                            break
+                        } catch (e: ApiException) {
+                            if (e.code == 409 && !overwrite && askOverwrite(name)) { overwrite = true; continue }
+                            if (e.code != 409) failed += "$name: ${e.message.orEmpty()}"
+                            break
+                        } catch (e: IOException) {
+                            failed += "$name: ${e.javaClass.simpleName}: ${e.message}"
+                            break
+                        } catch (e: SecurityException) {
+                            failed += "$name: ${e.message.orEmpty()}"
+                            break
+                        }
                     }
                 }
+            } finally {
+                progress.finish() // also on 취소 or leaving the screen
             }
-            progress.finish()
             if (done > 0) {
                 val msg = if (many) getString(R.string.files_uploaded_many, done) else getString(R.string.files_uploaded, queryNameAndSize(uris[0]).first.orEmpty())
                 Toast.makeText(this@FileBrowserActivity, msg, Toast.LENGTH_SHORT).show()
                 if (dir == current) load()
             }
             if (failed.isNotEmpty()) showError(getString(R.string.files_upload_failed), failed.joinToString(NL))
+        }
+        findViewById<View>(R.id.uploadCancel).setOnClickListener {
+            if (!job.isActive) return@setOnClickListener
+            job.cancel()
+            val msg = if (done > 0) getString(R.string.files_upload_cancelled_many, done) else getString(R.string.files_upload_cancelled)
+            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+            if (done > 0 && dir == current) load()
         }
     }
 

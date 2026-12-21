@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
@@ -13,8 +14,10 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.neststudio.pocketshell.R
 import com.neststudio.pocketshell.core.FileEntry
+import com.neststudio.pocketshell.core.FilePreview
 import com.neststudio.pocketshell.core.PcPath
 import com.neststudio.pocketshell.net.ApiClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.io.IOException
 
@@ -22,20 +25,53 @@ import java.io.IOException
 object FileTransfers {
     const val MAX_FILES = 5000
     private const val MAX_DEPTH = 32
+    private const val PROGRESS_TICK_MS = 200L
 
+    /** One file into [target] with a progress dialog; 취소 stops the transfer and removes the half-written file. */
     fun download(activity: AppCompatActivity, api: ApiClient, pcPath: String, target: Uri, name: String) {
-        Toast.makeText(activity, activity.getString(R.string.files_downloading, name), Toast.LENGTH_SHORT).show()
-        activity.lifecycleScope.launch {
+        val progress = AlertDialog.Builder(activity)
+            .setTitle(R.string.files_download)
+            .setMessage(activity.getString(R.string.files_downloading, name))
+            .setCancelable(false)
+            .setNegativeButton(R.string.cancel, null)
+            .create()
+        val job = activity.lifecycleScope.launch {
+            var done = false
+            var lastDraw = 0L
             try {
                 val out = activity.contentResolver.openOutputStream(target, "wt") ?: throw IOException("저장할 파일을 열 수 없습니다")
-                out.use { api.download(pcPath, it) }
+                out.use {
+                    api.download(pcPath, it) { bytes, total ->
+                        val now = SystemClock.uptimeMillis()
+                        if (now - lastDraw >= PROGRESS_TICK_MS || bytes == total) {
+                            lastDraw = now
+                            val text = name + "\n" + FilePreview.progressText(bytes, total)
+                            activity.runOnUiThread { if (progress.isShowing) progress.setMessage(text) }
+                        }
+                    }
+                }
+                done = true
+                progress.dismiss()
                 Toast.makeText(activity, activity.getString(R.string.files_downloaded, name), Toast.LENGTH_SHORT).show()
             } catch (e: IOException) {
+                progress.dismiss()
                 fail(activity, "${e.javaClass.simpleName}: ${e.message}")
             } catch (e: SecurityException) {
+                progress.dismiss()
                 fail(activity, e.message.orEmpty())
+            } finally {
+                // Failed or cancelled: the half-written file the save picker created is not left behind.
+                if (!done) runCatching { DocumentsContract.deleteDocument(activity.contentResolver, target) }
             }
         }
+        progress.setOnShowListener {
+            progress.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
+                job.cancel()
+                progress.dismiss()
+                Toast.makeText(activity, R.string.files_download_cancelled_one, Toast.LENGTH_SHORT).show()
+            }
+        }
+        if (job.isActive) progress.show()
     }
 
     /** One file to save: [dir] is its folder under the target ("" = the target itself, "/" between levels). */
@@ -120,6 +156,8 @@ object FileTransfers {
                         resolver.update(doc, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
                     }
                     doc = null
+                } catch (e: CancellationException) {
+                    throw e // 취소: stop the whole batch (CancellationException is an IllegalStateException below)
                 } catch (e: IOException) {
                     failed += "${item.name}: ${e.javaClass.simpleName}: ${e.message}"
                 } catch (e: SecurityException) {

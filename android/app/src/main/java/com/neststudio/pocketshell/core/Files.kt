@@ -181,6 +181,10 @@ object FilePreview {
         bytes < 1024L * 1024 * 1024 -> String.format(Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024))
         else -> String.format(Locale.ROOT, "%.2f GB", bytes / (1024.0 * 1024 * 1024))
     }
+
+    /** A transfer's progress line: "40% · 2.0 MB / 5.0 MB", or just the bytes so far when [total] is unknown (-1). */
+    fun progressText(done: Long, total: Long): String =
+        if (total > 0) "${(done * 100 / total).coerceIn(0, 100)}% · ${humanSize(done)} / ${humanSize(total)}" else humanSize(done)
 }
 
 /** What a browser row shows for an entry (icon). */
