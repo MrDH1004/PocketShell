@@ -151,10 +151,27 @@ class ConsoleHistory(private val maxLines: Int = 3000) {
     /** First row of the logical line (joined PC rows) that row [idx] belongs to. */
     private fun groupStart(idx: Int): Int {
         if (pcCols <= 0) return idx
+        tableStart(idx).let { if (it >= 0) return it }
         diffHead(idx).let { if (it >= 0) return it }
         var s = idx
         while (s > 0 && idx - s < MAX_GROUP && Reflow.joins(info(line(s - 1)), info(line(s)), pcCols)) s--
         return s
+    }
+
+    /**
+     * First row of the box-drawn table that row [idx] belongs to (rows above it with the same indent and width, up to
+     * its top border), so the table is laid out as a whole (Reflow.layoutTable). -1 when [idx] is not a table row.
+     */
+    private fun tableStart(idx: Int): Int {
+        val row = info(line(idx))
+        if (!Reflow.isTableRow(row)) return -1
+        var s = idx
+        while (s > 0 && idx - s < MAX_TABLE && !Reflow.isTableTop(info(line(s)))) {
+            val above = info(line(s - 1))
+            if (!Reflow.isTableRow(above) || above.indent != row.indent || above.width != row.width) break
+            s--
+        }
+        return if (s < idx) s else -1
     }
 
     /**
@@ -248,6 +265,7 @@ class ConsoleHistory(private val maxLines: Int = 3000) {
     companion object {
         private const val START = "\u001b[?25l\u001b[H"
         private const val MAX_GROUP = 60
+        private const val MAX_TABLE = 200
         /**
          * A drawn phone row: position, clear, text. The clear comes first: after a row that fills the width the
          * cursor rests on the last column, and an erase there would take the row's last character with it.

@@ -77,6 +77,22 @@ object Reflow {
      */
     fun layoutGroup(bodies: List<String>, cols: Int, cursorRow: Int = -1, cursorCol: Int = 0): Result {
         if (cols <= 0) return Result(listOf(bodies.joinToString("")), if (cursorRow >= 0) 0 else -1, cursorCol)
+        if (bodies.size >= 2 && bodies.all { isTableRow(info(it)) }) {
+            if (cursorRow < 0) layoutTable(bodies, cols)?.let { return it }
+            // Not a table that needs (or can take) a new layout: each row on its own, as before.
+            val lines = ArrayList<String>()
+            var cl = -1
+            var cc = 0
+            bodies.forEachIndexed { r, b ->
+                val res = layoutGroup(listOf(b), cols, if (r == cursorRow) 0 else -1, if (r == cursorRow) cursorCol else 0)
+                if (res.cursorLine >= 0) {
+                    cl = lines.size + res.cursorLine
+                    cc = res.cursorCol
+                }
+                lines.addAll(res.lines)
+            }
+            return Result(lines, cl, cc)
+        }
         val first = parse(bodies[0])
         if (cursorRow == 0 && cursorCol > 0) markCursor(first, cursorCol - 1)
         if (bodies.size == 1) {
@@ -253,6 +269,148 @@ object Reflow {
     }
 
     private fun isBox(text: String): Boolean = text.isNotEmpty() && text[0] in '─'..'▟'
+
+    private const val TABLE_LEFT = "┌│├└"
+    private const val TABLE_VERT = "│┌┐└┘├┤┬┴┼"
+
+    /** A row of a box-drawn table (Claude Code markdown tables): starts with ┌ │ ├ └ and ends with a box char. */
+    fun isTableRow(i: RowInfo): Boolean = i.startsBlock && i.endsBlock && i.lead in TABLE_LEFT
+
+    /** A table's top border row. */
+    fun isTableTop(i: RowInfo): Boolean = i.lead == '┌'
+
+    /**
+     * Lays out the rows of a box-drawn table (every row [isTableRow], same column edges) again at [cols]: the PC
+     * program sized the columns for the PC width, and squeezing each row on its own shrinks the border's longest
+     * run but not the cells' inner padding, so the columns stop lining up and text rows wrap. The cell text of each
+     * table row (the PC rows between two borders) is joined, the columns are narrowed widest first, and the text is
+     * wrapped inside its column. Null when the table already fits, is not a table of 2+ columns, or cannot fit.
+     */
+    private fun layoutTable(bodies: List<String>, cols: Int): Result? {
+        val rows = bodies.map(::parse)
+        if (rows.all { r -> r.sumOf { it.width } <= cols }) return null
+        val edges = rows[0].filter { it.text.length == 1 && it.text[0] in TABLE_VERT }.map { it.pcCol }
+        if (edges.size < 3) return null
+        val byCol = rows.map { r -> r.associateBy { it.pcCol } }
+        if (byCol.any { m -> edges.any { e -> m[e]?.text?.let { it.length == 1 && it[0] in TABLE_VERT } != true } }) return null
+        val n = edges.size - 1
+        // Table rows: a border (its edge cells) or the joined text of each column; bar = the row's own edge cells.
+        class TRow(val border: Boolean, val bar: List<Cell>, val text: List<ArrayList<Cell>>)
+        val table = ArrayList<TRow>()
+        var open = false
+        for ((ri, r) in rows.withIndex()) {
+            val bar = edges.map { byCol[ri][it]!! }
+            val border = r.any { it.text == "─" } && r.all { it.space || isBox(it.text) }
+            if (border) {
+                table.add(TRow(true, bar, emptyList()))
+                open = false
+                continue
+            }
+            if (!open) table.add(TRow(false, bar, List(n) { ArrayList() }))
+            open = true
+            for (c in 0 until n) {
+                val part = r.filter { it.pcCol > edges[c] && it.pcCol < edges[c + 1] }.dropWhile { it.space }.dropLastWhile { it.space }
+                val text = table.last().text[c]
+                if (part.isNotEmpty() && text.isNotEmpty()) text.add(Cell(" ", 1, part[0].sgr, -1))
+                text.addAll(part)
+            }
+        }
+        val natural = IntArray(n) { c -> maxOf(1, table.filter { !it.border }.maxOfOrNull { t -> t.text[c].sumOf { it.width } } ?: 1) }
+        val fixed = 3 * n + 1 // edges and one space of padding on each side of a cell
+        var indent = edges[0]
+        if (indent + fixed + natural.sum() > cols) indent = 0
+        val avail = cols - indent - fixed
+        val w = natural.copyOf()
+        while (w.sum() > avail) {
+            val c = w.indices.maxByOrNull { w[it] }!!
+            if (w[c] <= 2) return null // too many columns for the phone
+            w[c]--
+        }
+        val lines = ArrayList<String>()
+        val pad = " ".repeat(indent)
+        for (t in table) {
+            if (t.border) {
+                val line = ArrayList<Cell>()
+                for (c in 0 until n) {
+                    line.add(t.bar[c])
+                    repeat(w[c] + 2) { line.add(Cell("─", 1, t.bar[c].sgr, -1)) }
+                }
+                line.add(t.bar[n])
+                lines.add(pad + emit(line))
+                continue
+            }
+            val wrapped = (0 until n).map { wrapCell(t.text[it], w[it]) }
+            for (k in 0 until wrapped.maxOf { it.size }) {
+                val line = ArrayList<Cell>()
+                for (c in 0 until n) {
+                    val sgr = t.bar[c].sgr
+                    line.add(Cell("│", 1, sgr, -1))
+                    line.add(Cell(" ", 1, sgr, -1))
+                    val part = wrapped[c].getOrElse(k) { emptyList() }
+                    line.addAll(part)
+                    repeat(w[c] - part.sumOf { it.width } + 1) { line.add(Cell(" ", 1, sgr, -1)) }
+                }
+                line.add(Cell("│", 1, t.bar[n].sgr, -1))
+                lines.add(pad + emit(line))
+            }
+        }
+        return Result(lines, -1, 0)
+    }
+
+    /** [cells] (one cell's text) word-wrapped at [width]; a word wider than that is cut. Always at least one line. */
+    private fun wrapCell(cells: List<Cell>, width: Int): List<List<Cell>> {
+        val out = ArrayList<List<Cell>>()
+        var line = ArrayList<Cell>()
+        var lw = 0
+        var i = 0
+        while (i < cells.size) {
+            var j = i
+            while (j < cells.size && !cells[j].space) j++
+            val word = cells.subList(i, j)
+            val ww = word.sumOf { it.width }
+            if (line.isNotEmpty() && lw + 1 + ww <= width) {
+                line.add(Cell(" ", 1, word[0].sgr, -1))
+                line.addAll(word)
+                lw += 1 + ww
+            } else {
+                if (line.isNotEmpty() && ww <= width) {
+                    out.add(line)
+                    line = ArrayList()
+                    lw = 0
+                } else if (line.isNotEmpty()) {
+                    line.add(Cell(" ", 1, word[0].sgr, -1))
+                    lw++
+                }
+                for (c in word) {
+                    if (lw + c.width > width && line.isNotEmpty()) {
+                        out.add(line)
+                        line = ArrayList()
+                        lw = 0
+                    }
+                    line.add(c)
+                    lw += c.width
+                }
+            }
+            i = j
+            while (i < cells.size && cells[i].space) i++
+        }
+        if (line.isNotEmpty() || out.isEmpty()) out.add(line)
+        return out
+    }
+
+    /** Cells as text with their SGR runs (like [wrap]). */
+    private fun emit(cells: List<Cell>): String {
+        val sb = StringBuilder()
+        var sgr = ""
+        for (c in cells) {
+            if (c.sgr != sgr) {
+                sb.append(c.sgr.ifEmpty { "\u001b[0m" })
+                sgr = c.sgr
+            }
+            sb.append(c.text)
+        }
+        return sb.toString()
+    }
 
     private fun hangOf(info: RowInfo, cols: Int): Int = if (info.blank) 0 else minOf(info.textStart, cols / 3)
 
