@@ -21,6 +21,7 @@ using Pkshell.Core.External;
 using Pkshell.Core.Files;
 using Pkshell.Core.Net;
 using Pkshell.Core.Projects;
+using Pkshell.Core.Screen;
 using Pkshell.Core.Sessions;
 using Pkshell.Core.Update;
 using Pkshell.Core.Util;
@@ -108,6 +109,8 @@ public sealed class HostServer : IDisposable
     private ClaimRateLimiter _claimLimiter = null!;
     private readonly ShareInvites _shareInvites = new();
     private WtTabLauncher _wt = null!;
+    /// <summary>PC 화면 (view only): holds nothing until a phone opens <c>/ws/screen</c>.</summary>
+    private readonly ScreenStreamer _screen = new(ClipboardImage.IsSessionLocked);
     private UpdateService _update = null!;
     private readonly Pkshell.Core.Native.SystemStats _stats = new();
     private DiscoveryResponder? _discovery;
@@ -286,6 +289,7 @@ public sealed class HostServer : IDisposable
         _stats.Dispose();
         _externals?.Dispose();
         _sessions?.Dispose();
+        _screen.Dispose();
     }
 
     private void OnNetworkAddressChanged(object? sender, EventArgs e)
@@ -587,6 +591,7 @@ public sealed class HostServer : IDisposable
         MapApi(app);
         app.Map("/ws/sessions/{id}", HandleWs);
         app.Map("/ws/tunnel", HandleTunnel);
+        app.Map("/ws/screen", HandleScreen);
         return app;
     }
 
@@ -1829,6 +1834,81 @@ public sealed class HostServer : IDisposable
             try { await conn.CloseAsync((int)WebSocketCloseStatus.NormalClosure, "done"); }
             catch (Exception ex) when (ex is WebSocketException or ObjectDisposedException) { }
             Log.Info($"web tunnel {target}:{port} closed ({up} B up, {down} B down)");
+        }
+    }
+
+    /// <summary>
+    /// PC 화면 (view only, no input of any kind): `/ws/screen?max=1920&amp;fps=30&amp;monitor=0` streams the desktop as
+    /// H.264 (see <see cref="ScreenProtocol"/> for the message format). Paired devices only (a share guest gets 403 from
+    /// AuthMiddleware). A locked PC answers 423 pc_locked before the upgrade, like the clipboard route; locking while
+    /// watching sends a <c>state</c> message instead. The phone may send <c>{"type":"keyframe"}</c>.
+    /// </summary>
+    private async Task HandleScreen(HttpContext ctx)
+    {
+        if (!ctx.WebSockets.IsWebSocketRequest) { ctx.Response.StatusCode = 400; return; }
+        if (ClipboardImage.IsSessionLocked())
+        {
+            Log.Warn("screen: pc locked");
+            ctx.Response.StatusCode = 423;
+            await ctx.Response.WriteAsJsonAsync(new { error = "PC 화면이 잠겨 있음. PC에서 로그인(잠금 해제) 필요", code = "pc_locked" });
+            return;
+        }
+        static int Q(HttpContext c, string key, int fallback) => int.TryParse(c.Request.Query[key].ToString(), out var v) ? v : fallback;
+        var options = new ScreenOptions(
+            Monitor: Q(ctx, "monitor", 0),
+            MaxSize: Q(ctx, "max", ScreenProtocol.DefaultMaxSize),
+            Fps: Q(ctx, "fps", ScreenProtocol.DefaultFps),
+            Bitrate: Q(ctx, "kbps", ScreenProtocol.DefaultBitrate / 1000) * 1000).Clamped();
+        var who = AuthOf(ctx).DeviceId ?? "local";
+        using var ws = await ctx.WebSockets.AcceptWebSocketAsync();
+        var conn = new WsConn(ws, AuthOf(ctx).DeviceId);
+        _conns[conn] = 0;
+        if (conn.DeviceId != null && !_auth.Devices.IsActive(conn.DeviceId))
+        {
+            _conns.TryRemove(conn, out _);
+            await conn.CloseAsync(4401, "device revoked");
+            return;
+        }
+        var viewer = _screen.Join(options);
+        Log.Info($"screen: viewer {who} joined ({options.MaxSize}px, {options.Fps} fps, monitor {options.Monitor}); {_screen.ViewerCount} watching");
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
+        long sent = 0, frames = 0;
+        try
+        {
+            var toPhone = Task.Run(async () =>
+            {
+                while (!cts.IsCancellationRequested)
+                {
+                    await viewer.Queue.WaitAsync(cts.Token);
+                    while (viewer.Queue.TryTake(out var p) && p != null)
+                    {
+                        await conn.SendAsync(p.Data, p.Text, cts.Token);
+                        if (!p.Text) { sent += p.Data.Length; frames++; }
+                    }
+                }
+            });
+            var fromPhone = Task.Run(async () =>
+            {
+                var buf = new byte[1024];
+                while (!cts.IsCancellationRequested)
+                {
+                    var res = await ws.ReceiveAsync(buf, cts.Token);
+                    if (res.MessageType == WebSocketMessageType.Close) break;
+                    if (res.MessageType == WebSocketMessageType.Text && res.EndOfMessage
+                        && Encoding.UTF8.GetString(buf, 0, res.Count).Contains("\"keyframe\"", StringComparison.Ordinal))
+                        _screen.RequestKeyFrame();
+                }
+            });
+            await Task.WhenAny(toPhone, fromPhone);
+        }
+        catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or IOException) { }
+        finally
+        {
+            cts.Cancel();
+            _screen.Leave(viewer);
+            _conns.TryRemove(conn, out _);
+            await conn.CloseAsync((int)WebSocketCloseStatus.NormalClosure, "done");
+            Log.Info($"screen: viewer {who} left ({frames} frames, {sent / 1024} KB); {_screen.ViewerCount} watching");
         }
     }
 

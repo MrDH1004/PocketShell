@@ -248,6 +248,10 @@ class ApiClient(
     /** A TCP connection from the PC to [target]:[targetPort] for the web view (blocking, host ≥ 0.2.81). */
     fun openTunnel(target: String, targetPort: Int): WebTunnel = WebTunnel.open(http, hosts, port, token, target, targetPort)
 
+    /** PC 화면 (`/ws/screen`): blocking, see [ScreenSocket.open]. */
+    fun openScreen(maxSize: Int, fps: Int, listener: ScreenSocket.Listener): ScreenSocket =
+        ScreenSocket.open(http, hosts, port, token, maxSize, fps, listener)
+
     suspend fun places(): List<com.neststudio.pocketshell.core.PcPlace> =
         com.neststudio.pocketshell.core.PcPlace.parseList(request("GET", "/api/drives"))
 

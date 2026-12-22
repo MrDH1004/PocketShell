@@ -71,6 +71,16 @@ Session { id: string(12 hex), kind: "host"|"external"|"history"|"recent",
   - 루프백 포트는 다른 앱도 닿을 수 있어, 실행마다 임의 Basic 비밀번호를 요구(없으면 407). WebView는 `onReceivedHttpAuthRequest`(realm "PocketShell")에서 그 값으로 응답. 사이트 자체 로그인(Basic 등)은 입력 창, 인증서 오류는 경고 후 사용자가 계속/취소.
   - 주소창(스킴 없으면 http://), 뒤로·앞으로·새로고침, 즐겨찾기(⋮ > 추가, 목록에서 길게 눌러 삭제), 마지막 주소 기억. 다운로드는 미지원.
   - 한계: PC가 꺼져 있거나 호스트가 안 돌면 안 열림. 사내 보안 정책 확인은 사용자 몫.
+- PC 화면(보기 전용, `Pkshell.Core/Screen/`, 폰 `ScreenActivity`): PC 바탕 화면을 실시간으로 본다. 입력 주입 없음(폰은 키 프레임 요청만 보냄).
+  - 호스트 `wss://…/ws/screen?max=1920&fps=30[&monitor=0&kbps=3000]`: 기기 토큰 인증, 공유 게스트는 403(ShareAccess). 잠긴 PC는 업그레이드 전에 423 `{error, code:"pc_locked"}`(클립보드와 같은 `ClipboardImage.IsSessionLocked`).
+  - 이진 메시지 = H.264 Annex-B 접근 단위 1개 + 16바이트 빅엔디언 헤더: 버전(1) u8, 플래그 u8(1=키 프레임, 2=SPS/PPS 포함), 폭 u16, 높이 u16, 예약 u16, 캡처 시각 µs i64. 키 프레임은 항상 SPS/PPS를 앞에 붙임(`AnnexB.WithParameterSets`). 텍스트 = JSON 제어: 호스트 → `{"type":"hello",encoder:"hw"|"sw",name,width,height,fps,monitor}`, `{"type":"state",state:"live"|"locked"|"screensaver"|"paused"|"error",message}`. 폰 → `{"type":"keyframe"}`.
+  - 지연 생성: 첫 시청자가 붙을 때 작업 스레드 1개가 D3D11 장치·DXGI 데스크톱 복제·비디오 프로세서(BGRA→NV12, 긴 변 ≤ max로 축소, BT.709 제한 범위)·MF H.264 인코더를 만들고, 마지막 시청자가 나가면 모두 해제(MFShutdown 포함). 대기 중에는 아무것도 없음.
+  - 인코더: 하드웨어 MFT(비동기, MF DXGI 장치 관리자로 텍스처 입력) 우선, 안 되면 Microsoft 소프트웨어 H.264 MFT(동기, 스테이징 복사). 저지연·CBR 3Mbps·Baseline·B 프레임 없음·GOP 4초, 시청자 합류·요청 시 강제 키 프레임(ICodecAPI). 30fps 상한, 화면 변화가 없으면 프레임 없음(1초마다 마지막 그림 다시 보냄).
+  - 시청자별 큐(최대 3프레임): 가득 차면 델타 프레임을 버리고 다음 키 프레임까지 델타는 모두 버린 뒤 키 프레임 요청. 새 시청자도 키 프레임부터.
+  - 정지 화면은 복제가 프레임을 안 줘서 첫 그림은 GDI(BitBlt)로 한 번 읽음. 모니터 절전 중에는 DWM이 합성을 멈춰 복제·GDI 모두 옛 그림이라, 보는 동안 30초마다 `SetThreadExecutionState(ES_DISPLAY_REQUIRED)`로 디스플레이를 켜 둠(ES_CONTINUOUS 없음, 끝나면 평소대로 꺼짐).
+  - ACCESS_LOST(해상도 변경·전체 화면 전환)는 바로 다시 만들고, 연속 실패(잠금·UAC·화면 보호기 = 보안/별도 데스크톱)면 state 알림 후 0.1초→최대 2초 간격으로 재시도. 로그: 시작(모니터·크기·인코더 hw/sw)·정지·HRESULT 오류.
+  - 폰: 세션 목록 ⋮ > PC 화면. TextureView + MediaCodec("video/avc", csd-0/1, API 30+ KEY_LOW_LATENCY), 크기가 바뀌면 키 프레임에서 다시 설정. 폰 쪽 큐도 같은 키 프레임 규칙(`FrameDropQueue`). 핀치 확대·끌기(`ZoomPanLayout`), 가로 회전, 화면 켜짐 유지. onPause에서 소켓을 닫아 PC 캡처가 멈춤. 423이면 잠금 안내 대화상자, 실패·끊김이면 다시 연결 버튼.
+  - 한계: 마우스 포인터는 그리지 않음. 회전된 모니터 미지원. 화면 보호기가 돌면 PC에서 입력이 있어야 다시 보임.
 - 브라우저 웹 보기(0.2.132+, `Server/WebForward.cs`): 브라우저 페이지는 frame에 프록시를 걸 수 없어 PC의 localhost 개발 서버만 지원.
   - `POST /api/web/open {port}` (기기 토큰): 그 포트용 HTTPS 리스너를 시작(재사용)하고 `{target, port}`. 포트 = 20000 + 대상 포트(쓰는 중이면 빈 포트). 주소·인증서는 호스트와 같음(SNI로 Tailscale/자체 서명 선택). HTTP/1.1·HTTP/2. 응답에 `pkshell_web` 쿠키(HttpOnly·Secure·SameSite=Lax, 기기별 임의 값, 호스트 실행 동안만). 쿠키는 포트와 무관해 같은 이름의 다른 포트(리스너)에도 감 → 쿠키 없거나 해지된 기기면 401 페이지.
   - `GET /api/web/ports`: PC에서 대기 중이고 `/`가 웹 페이지인 포트(`WebServers.PagesOnly`).

@@ -544,4 +544,18 @@
     <string name="qr_fp_mismatch">QR 코드의 인증서 지문과 PC의 지문이 다릅니다. 다른 PC가 응답했을 수 있어 연결하지 않았습니다.</string>
     <string name="qr_link_ready">%1$s 연결 정보를 채웠습니다. PIN으로 페어링을 누르세요.</string>
     <string name="feedback_with_log">진단 로그 포함 (연결·VPN 기록)</string>
+    <!-- PC 화면 (ScreenActivity): view only stream of the PC desktop. -->
+    <string name="pc_screen">PC 화면</string>
+    <string name="screen_connecting">PC 화면에 연결하는 중…</string>
+    <string name="screen_waiting">화면을 받는 중…</string>
+    <string name="screen_locked_msg">PC 화면이 잠겨 있습니다. PC에 로그인(잠금 해제) 후 다시 연결하세요</string>
+    <string name="screen_locked">PC가 잠겨 있습니다. 잠금을 해제하면 다시 보입니다</string>
+    <string name="screen_paused">PC에 보안 화면(사용자 계정 컨트롤 등)이 떠 있어 잠시 보이지 않습니다</string>
+    <string name="screen_saver">PC 화면 보호기가 실행 중이라 보이지 않습니다. PC에서 마우스나 키보드를 움직이면 다시 보입니다</string>
+    <string name="screen_host_error">PC에서 화면을 가져오지 못해 다시 시도하는 중입니다\n%1$s</string>
+    <string name="screen_failed">PC 화면에 연결하지 못했습니다</string>
+    <string name="screen_ended">PC 화면 연결이 끊겼습니다</string>
+    <string name="screen_decoder_failed">이 휴대폰에서 영상을 재생하지 못했습니다</string>
+    <string name="screen_retry">다시 연결</string>
+    <string name="screen_info">%1$d×%2$d · %3$s</string>
 </resources>

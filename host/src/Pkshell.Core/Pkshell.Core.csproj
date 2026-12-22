@@ -7,4 +7,9 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Pkshell.Tests" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- PC screen view (Screen/): DXGI desktop duplication, D3D11 video processor, Media Foundation H.264 encoder (MIT). -->
+    <PackageReference Include="Vortice.Direct3D11" Version="3.9.0" />
+    <PackageReference Include="Vortice.MediaFoundation" Version="3.9.0" />
+  </ItemGroup>
 </Project>

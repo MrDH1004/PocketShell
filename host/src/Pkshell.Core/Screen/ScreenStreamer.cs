@@ -1,0 +1,314 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using Pkshell.Core.Util;
+using SharpGen.Runtime;
+using Vortice.MediaFoundation;
+
+namespace Pkshell.Core.Screen;
+
+/// <summary>What a viewer asks for; the stream follows the most recent viewer's choice.</summary>
+public sealed record ScreenOptions(int Monitor = 0, int MaxSize = ScreenProtocol.DefaultMaxSize, int Fps = ScreenProtocol.DefaultFps,
+    int Bitrate = ScreenProtocol.DefaultBitrate, bool AllowHardware = true)
+{
+    public ScreenOptions Clamped() => this with
+    {
+        Monitor = Math.Clamp(Monitor, 0, 15),
+        MaxSize = Math.Clamp(MaxSize, ScreenProtocol.MinMaxSize, ScreenProtocol.MaxMaxSize),
+        Fps = Math.Clamp(Fps, 5, 30),
+        Bitrate = Math.Clamp(Bitrate, 500_000, 8_000_000),
+    };
+}
+
+public sealed class ScreenViewer
+{
+    public ScreenFrameQueue Queue { get; } = new();
+}
+
+/// <summary>
+/// The PC screen stream, shared by every viewer. Nothing is created until the first viewer joins: then one worker
+/// thread captures (DXGI desktop duplication), converts (D3D11 video processor) and encodes (Media Foundation H.264)
+/// and hands each access unit to every viewer's bounded queue. When the last viewer leaves the worker releases all
+/// of it (devices, encoder, Media Foundation) and ends. A viewer that joins gets a key frame right away.
+/// Lock screen / UAC prompt (secure desktop): the duplication is recreated (backing off to every 2 s) until it works again,
+/// meanwhile viewers get a <c>state</c> message (<c>locked</c>, <c>screensaver</c> or <c>paused</c>).
+/// </summary>
+public sealed class ScreenStreamer : IDisposable
+{
+    private readonly Func<bool> _isSessionLocked;
+    private readonly object _gate = new();
+    private readonly List<ScreenViewer> _viewers = new();
+    private readonly AutoResetEvent _wake = new(false);
+    private Thread? _worker;
+    /// <summary>The newest worker thread (possibly still releasing everything); the next one waits for it.</summary>
+    private Thread? _lastWorker;
+    private ScreenOptions _options = new();
+    private int _keyRequested;
+    private string? _hello;
+    private string? _state;
+    private bool _disposed;
+
+    public ScreenStreamer(Func<bool> isSessionLocked) => _isSessionLocked = isSessionLocked;
+
+    /// <summary>"hw: name" / "sw: name" of the encoder in use (or last used); null before the first start.</summary>
+    public string? Encoder { get; private set; }
+
+    /// <summary>Frames encoded since this streamer was created (all runs).</summary>
+    public long FramesEncoded => Interlocked.Read(ref _frames);
+    private long _frames;
+
+    public bool Running { get { lock (_gate) return _worker != null; } }
+
+    public int ViewerCount { get { lock (_gate) return _viewers.Count; } }
+
+    public ScreenViewer Join(ScreenOptions options)
+    {
+        var v = new ScreenViewer();
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            _options = options.Clamped();
+            if (_hello != null) v.Queue.Offer(ScreenPacket.Control(_hello));
+            if (_state != null) v.Queue.Offer(ScreenPacket.Control(_state));
+            _viewers.Add(v);
+            Interlocked.Exchange(ref _keyRequested, 1);
+            if (_worker == null)
+            {
+                var previous = _lastWorker;
+                _worker = new Thread(() => Run(previous)) { IsBackground = true, Name = "screen-stream" };
+                _lastWorker = _worker;
+                _worker.Start();
+            }
+        }
+        _wake.Set();
+        return v;
+    }
+
+    public void Leave(ScreenViewer v)
+    {
+        lock (_gate) _viewers.Remove(v);
+        _wake.Set();
+    }
+
+    public void RequestKeyFrame()
+    {
+        Interlocked.Exchange(ref _keyRequested, 1);
+        _wake.Set();
+    }
+
+    /// <summary>True when the worker should end (no viewer left); also hands it the options to use.</summary>
+    private bool ShouldEnd(out ScreenOptions options)
+    {
+        lock (_gate)
+        {
+            options = _options;
+            if (_viewers.Count > 0 && !_disposed) return false;
+            _worker = null;
+            _hello = null;
+            _state = null;
+            return true;
+        }
+    }
+
+    private bool OptionsChanged(ScreenOptions current)
+    {
+        lock (_gate) return _viewers.Count == 0 || _disposed || _options != current;
+    }
+
+    [DllImport("ole32.dll")]
+    private static extern int CoInitializeEx(IntPtr reserved, uint coInit);
+
+    [DllImport("ole32.dll")]
+    private static extern void CoUninitialize();
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+
+    private const uint EsDisplayRequired = 0x00000002;
+    private const uint SpiGetScreenSaverRunning = 0x0072;
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SystemParametersInfoW(uint action, uint param, out int value, uint winIni);
+
+    /// <summary>A screen saver runs on its own desktop, which cannot be duplicated (it ends with local input only).</summary>
+    private static bool ScreenSaverRunning() => SystemParametersInfoW(SpiGetScreenSaverRunning, 0, out var running, 0) && running != 0;
+
+    [DllImport("kernel32.dll")]
+    private static extern uint SetThreadExecutionState(uint flags);
+
+    private void Run(Thread? previous)
+    {
+        // A worker that is still releasing everything from the last viewer finishes first.
+        previous?.Join();
+        int coHr = CoInitializeEx(IntPtr.Zero, 0); // COINIT_MULTITHREADED
+        // Physical pixels for the GDI fallback, matching the duplication's desktop coordinates.
+        SetThreadDpiAwarenessContext(new IntPtr(-4)); // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+        bool mfStarted = false;
+        try
+        {
+            MediaFactory.MFStartup(useLightVersion: true).CheckError(); // MFSTARTUP_LITE: no network sources
+            mfStarted = true;
+            int failures = 0, unavailable = 0;
+            while (!ShouldEnd(out var options))
+            {
+                try
+                {
+                    RunPipeline(options);
+                    failures = unavailable = 0;
+                }
+                catch (DesktopUnavailableException ex)
+                {
+                    // ACCESS_LOST also comes with a display mode change or a full-screen switch: those work again at
+                    // once, so only a second failure in a row is reported to the viewers.
+                    if (++unavailable == 1) Log.Info($"screen: desktop duplication unavailable ({ex.Message}); retrying");
+                    else
+                    {
+                        var (state, text) = _isSessionLocked() ? ("locked", "PC가 잠겨 있음")
+                            : ScreenSaverRunning() ? ("screensaver", "PC 화면 보호기 실행 중")
+                            : ("paused", "PC 보안 화면(사용자 계정 컨트롤 등) 표시 중");
+                        SetState(state, text, $"desktop unavailable ({ex.Message})");
+                    }
+                    // Each try creates a D3D device: back off to every 2 s while the PC stays locked.
+                    _wake.WaitOne(unavailable == 1 ? 100 : Math.Min(2000, 250 * unavailable));
+                }
+                catch (Exception ex)
+                {
+                    // Worker thread boundary: anything escaping here would end the host process. D3D/MF errors
+                    // (SharpGenException with the HRESULT) are the expected ones; the stream retries with back-off.
+                    failures++;
+                    Log.Error($"screen: capture/encode failed ({ex.GetType().Name} 0x{ex.HResult:X8}): {ex.Message}");
+                    SetState("error", ex.Message, null);
+                    _wake.WaitOne(TimeSpan.FromSeconds(Math.Min(10, failures * 2)));
+                }
+            }
+        }
+        catch (SharpGenException ex)
+        {
+            Log.Error($"screen: Media Foundation start failed: 0x{ex.HResult:X8} {ex.Message}");
+            lock (_gate) _worker = null;
+            Broadcast(ScreenPacket.Control(StateJson("error", ex.Message)));
+        }
+        finally
+        {
+            if (mfStarted) MediaFactory.MFShutdown();
+            if (coHr >= 0) CoUninitialize();
+            Log.Info("screen: stopped (no viewers)");
+        }
+    }
+
+    private void RunPipeline(ScreenOptions options)
+    {
+        using var cap = new DesktopCapture(options.Monitor, options.MaxSize);
+        using var enc = H264Encoder.Create(cap.Device, cap.Context, cap.Width, cap.Height, options.Fps, options.Bitrate, options.AllowHardware,
+            Log.Warn);
+        Encoder = $"{(enc.Hardware ? "hw" : "sw")}: {enc.Name}";
+        Log.Info($"screen: started {cap.MonitorName} {cap.SourceWidth}x{cap.SourceHeight} -> {cap.Width}x{cap.Height} @{options.Fps} fps, "
+                 + $"{options.Bitrate / 1000} kbps, encoder {Encoder}");
+        var hello = JsonSerializer.Serialize(new
+        {
+            type = "hello",
+            encoder = enc.Hardware ? "hw" : "sw",
+            name = enc.Name,
+            width = cap.Width,
+            height = cap.Height,
+            fps = options.Fps,
+            monitor = cap.MonitorName,
+        });
+        lock (_gate) _hello = hello;
+        Broadcast(ScreenPacket.Control(hello));
+        SetState("live", null, null);
+
+        var output = new List<EncodedFrame>();
+        long freq = Stopwatch.Frequency, interval = freq / options.Fps, refresh = freq; // re-send the picture at least once a second
+        long start = Stopwatch.GetTimestamp(), next = start, lastEncode = long.MinValue / 2;
+        long lastGdi = long.MinValue / 2, lastWake = long.MinValue / 2;
+        bool dirty = false, key = true;
+        while (!OptionsChanged(options))
+        {
+            long now = Stopwatch.GetTimestamp();
+            // A monitor in power saving shows nothing new (DWM stops composing): turn it on and keep it on while
+            // someone watches (ES_DISPLAY_REQUIRED without ES_CONTINUOUS = reset the display idle timer, nothing stays set).
+            if (now - lastWake >= 30 * freq)
+            {
+                lastWake = now;
+                SetThreadExecutionState(EsDisplayRequired);
+            }
+            int waitMs = (int)Math.Clamp((next - now) * 1000 / freq, 0, 16);
+            if (cap.TryAcquire(waitMs)) dirty = true;
+            enc.Pump(output);
+            Dispatch(output, cap.Width, cap.Height);
+            now = Stopwatch.GetTimestamp();
+            if (now < next) continue;
+            next = now - next > interval ? now + interval : next + interval;
+            if (Interlocked.Exchange(ref _keyRequested, 0) == 1) key = true;
+            // A still screen sends no duplication frame: take the first picture with GDI.
+            if (!cap.HasImage && now - start >= freq / 5 && now - lastGdi >= freq)
+            {
+                lastGdi = now;
+                if (cap.CaptureGdi()) dirty = true;
+                else Log.Warn("screen: GDI read of the first picture failed");
+            }
+            if (!cap.HasImage || !(dirty || key || now - lastEncode >= refresh)) continue;
+            var nv12 = cap.ConvertToNv12();
+            long ts100 = (now - start) * 10_000_000 / freq;
+            if (enc.Encode(nv12, ts100, key, output))
+            {
+                dirty = false;
+                key = false;
+                lastEncode = now;
+                Interlocked.Increment(ref _frames);
+            }
+            Dispatch(output, cap.Width, cap.Height);
+        }
+    }
+
+    private void Dispatch(List<EncodedFrame> frames, int width, int height)
+    {
+        foreach (var f in frames)
+        {
+            var packet = new ScreenPacket(ScreenProtocol.Pack(
+                new ScreenProtocol.FrameHeader(f.Key, AnnexB.Contains(f.AnnexB, AnnexB.NalSps), width, height, f.TimestampUs), f.AnnexB), false, f.Key);
+            foreach (var v in Snapshot())
+                if (v.Queue.Offer(packet) == OfferResult.DroppedNeedKey) Interlocked.Exchange(ref _keyRequested, 1);
+        }
+        frames.Clear();
+    }
+
+    private void SetState(string state, string? message, string? log)
+    {
+        var json = StateJson(state, message);
+        lock (_gate)
+        {
+            if (_state == json) return;
+            _state = json;
+        }
+        if (log != null) Log.Warn($"screen: {state}: {log}");
+        Broadcast(ScreenPacket.Control(json));
+    }
+
+    private static string StateJson(string state, string? message) => JsonSerializer.Serialize(new { type = "state", state, message });
+
+    private void Broadcast(ScreenPacket p)
+    {
+        foreach (var v in Snapshot()) v.Queue.Offer(p);
+    }
+
+    private List<ScreenViewer> Snapshot()
+    {
+        lock (_gate) return _viewers.ToList();
+    }
+
+    /// <summary>Drops every viewer and waits (up to 5 s) for the worker to release everything.</summary>
+    public void Dispose()
+    {
+        Thread? t;
+        lock (_gate)
+        {
+            _disposed = true;
+            _viewers.Clear();
+            t = _lastWorker;
+        }
+        _wake.Set();
+        t?.Join(TimeSpan.FromSeconds(5));
+    }
+}

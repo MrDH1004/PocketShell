@@ -271,6 +271,10 @@ object ClientProtocol {
         return "wss://${authority(host, port)}/ws/tunnel?host=${urlEncode(target)}&port=$targetPort"
     }
 
+    /** PC 화면 (view only): H.264 frames of the PC desktop, see [ScreenProtocol]. */
+    fun screenUrl(host: String, port: Int, maxSize: Int, fps: Int): String =
+        "wss://${authority(host, port)}/ws/screen?${ScreenProtocol.query(maxSize, fps)}"
+
     fun baseUrl(host: String, port: Int): String = "https://${authority(host, port)}"
 
     /**

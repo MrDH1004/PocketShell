@@ -102,6 +102,12 @@
             android:name=".ui.FileViewerActivity"
             android:exported="false" />
 
+        <!-- PC 화면 (view only): rotates with the phone without restarting the stream. -->
+        <activity
+            android:name=".ui.ScreenActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode"
+            android:exported="false" />
+
         <activity
             android:name=".ui.WebActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden"
