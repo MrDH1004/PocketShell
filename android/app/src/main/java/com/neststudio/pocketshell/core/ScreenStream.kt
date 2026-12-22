@@ -1,12 +1,14 @@
 package com.neststudio.pocketshell.core
 
+import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
 /**
  * PC 화면 stream (`/ws/screen`, host ScreenProtocol.cs). Each binary message is one H.264 access unit (Annex-B)
  * behind a 16-byte big-endian header: version(1) u8, flags u8 (1 = key frame, 2 = has SPS/PPS), width u16,
- * height u16, reserved u16, capture time µs i64. Text messages are JSON control messages.
+ * height u16, reserved u16, capture time µs i64. Text messages are JSON control messages, both ways: the phone
+ * also sends monitor switches and remote control input (host RemoteControl.cs).
  */
 object ScreenProtocol {
     const val HEADER_SIZE = 16
@@ -40,25 +42,89 @@ object ScreenProtocol {
 
     private fun u16(b: ByteArray, off: Int) = ((b[off].toInt() and 0xFF) shl 8) or (b[off + 1].toInt() and 0xFF)
 
-    /** `/ws/screen` query: the long side the phone wants (host clamps to 320..3840) and the frame rate. */
-    fun query(maxSize: Int, fps: Int): String = "max=$maxSize&fps=$fps"
+    /** `/ws/screen` query: the long side the phone wants (host clamps to 320..3840), the frame rate, the monitor. */
+    fun query(maxSize: Int, fps: Int, monitor: Int = 0): String = "max=$maxSize&fps=$fps" + if (monitor > 0) "&monitor=$monitor" else ""
+
+    /** A PC monitor: [x]..[height] = its desktop rectangle in physical pixels. */
+    data class Monitor(val index: Int, val name: String, val x: Int, val y: Int, val width: Int, val height: Int, val primary: Boolean)
 
     sealed class Control {
-        data class Hello(val encoder: String, val name: String, val width: Int, val height: Int, val fps: Int) : Control()
+        /** [index] = the monitor streamed now, [monitors] = every attached one (empty from hosts before 0.2.188). */
+        data class Hello(
+            val encoder: String, val name: String, val width: Int, val height: Int, val fps: Int,
+            val index: Int = 0, val monitors: List<Monitor> = emptyList(),
+        ) : Control()
         /** live, locked (PC locked), screensaver, paused (secure desktop such as a UAC prompt), error. */
         data class State(val state: String, val message: String?) : Control()
+        /** Remote control: allowed by the PC's settings, active = this phone controls; [message] = why it was refused. */
+        data class Remote(val allowed: Boolean, val active: Boolean, val message: String?) : Control()
+        /** The PC's mouse pointer, 0..1 of the streamed monitor; not visible when on another monitor or hidden. */
+        data class Cursor(val x: Float, val y: Float, val visible: Boolean) : Control()
+        /** After a click: whether the PC's focused element takes text (the phone opens its keyboard). */
+        data class Focus(val editable: Boolean) : Control()
+        /** Something to show the user (e.g. an elevated window that cannot be controlled). */
+        data class Notice(val message: String) : Control()
     }
 
     fun parseControl(text: String): Control? = try {
         val o = JSONObject(text)
+        fun str(name: String) = if (o.isNull(name)) null else o.optString(name)
         when (o.optString("type")) {
-            "hello" -> Control.Hello(o.optString("encoder"), o.optString("name"), o.optInt("width"), o.optInt("height"), o.optInt("fps"))
-            "state" -> Control.State(o.optString("state"), if (o.isNull("message")) null else o.optString("message"))
+            "hello" -> Control.Hello(
+                o.optString("encoder"), o.optString("name"), o.optInt("width"), o.optInt("height"), o.optInt("fps"),
+                o.optInt("index", 0), monitors(o.optJSONArray("monitors")),
+            )
+            "state" -> Control.State(o.optString("state"), str("message"))
+            "control" -> Control.Remote(o.optBoolean("allowed"), o.optBoolean("active"), str("message"))
+            "cursor" -> Control.Cursor(o.optDouble("x", 0.0).toFloat(), o.optDouble("y", 0.0).toFloat(), o.optBoolean("visible"))
+            "focus" -> Control.Focus(o.optBoolean("editable"))
+            "notice" -> str("message")?.let { Control.Notice(it) }
             else -> null
         }
     } catch (e: JSONException) {
         null
     }
+
+    private fun monitors(a: JSONArray?): List<Monitor> {
+        if (a == null) return emptyList()
+        return (0 until a.length()).mapNotNull { i ->
+            val m = a.optJSONObject(i) ?: return@mapNotNull null
+            Monitor(m.optInt("index", i), m.optString("name"), m.optInt("x"), m.optInt("y"), m.optInt("width"), m.optInt("height"), m.optBoolean("primary"))
+        }
+    }
+
+    // ---- phone → PC
+
+    fun monitorMessage(index: Int): String = JSONObject().put("type", "monitor").put("index", index).toString()
+
+    fun controlMessage(on: Boolean): String = JSONObject().put("type", "control").put("on", on).toString()
+
+    /**
+     * [action] = move / down / up / click / wheel; [x], [y] = 0..1 of [monitor] (the one in the last hello, so a
+     * message sent across a monitor switch is dropped by the PC). Wheel deltas in WHEEL_DELTA units (120 = one notch,
+     * dy > 0 = up / away from the user, dx > 0 = right).
+     */
+    fun mouseMessage(action: String, x: Float, y: Float, monitor: Int, button: String = "left", count: Int = 1, dx: Int = 0, dy: Int = 0): String {
+        val o = JSONObject().put("type", "mouse").put("action", action)
+            .put("x", round4(x)).put("y", round4(y)).put("monitor", monitor)
+        if (button != "left") o.put("button", button)
+        if (count != 1) o.put("count", count)
+        if (dx != 0) o.put("dx", dx)
+        if (dy != 0) o.put("dy", dy)
+        return o.toString()
+    }
+
+    /** A complete key press on the PC with [mods] (ctrl / alt / shift / win) held around it. */
+    fun keyMessage(vk: Int, mods: Collection<String> = emptyList()): String {
+        val o = JSONObject().put("type", "key").put("vk", vk)
+        if (mods.isNotEmpty()) o.put("mods", JSONArray(mods.toList()))
+        return o.toString()
+    }
+
+    /** Typed text (any script: sent as Unicode, the PC's IME state does not matter); "\n" = Enter. */
+    fun textMessage(text: String): String = JSONObject().put("type", "text").put("text", text).toString()
+
+    private fun round4(v: Float): Double = Math.round(v.coerceIn(0f, 1f) * 10000.0) / 10000.0
 }
 
 /** H.264 Annex-B helpers (start codes 00 00 01 / 00 00 00 01). */

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The PC's mouse pointer over the PC 화면 video (the stream has none): white arrow, black outline, tip at (2,1). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="20dp"
+    android:height="20dp"
+    android:viewportWidth="20"
+    android:viewportHeight="20">
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M2,1L2,16L5.8,12.6L8.4,18.4L11,17.2L8.5,11.6L13.6,11.6Z"
+        android:strokeColor="#000000"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.2" />
+</vector>

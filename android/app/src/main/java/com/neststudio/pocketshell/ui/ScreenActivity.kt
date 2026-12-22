@@ -5,21 +5,41 @@ import android.content.Intent
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
+import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
 import com.neststudio.pocketshell.PkshellApp
 import com.neststudio.pocketshell.R
+import com.neststudio.pocketshell.core.ImeBridge
+import com.neststudio.pocketshell.core.RemoteKeys
+import com.neststudio.pocketshell.core.ScreenGeometry
 import com.neststudio.pocketshell.core.ScreenProtocol
+import com.neststudio.pocketshell.core.Throttle
+import com.neststudio.pocketshell.core.TouchGestures
+import com.neststudio.pocketshell.core.WheelAccumulator
 import com.neststudio.pocketshell.net.ApiClient
 import com.neststudio.pocketshell.net.ScreenRefusedException
 import com.neststudio.pocketshell.net.ScreenSocket
@@ -30,9 +50,12 @@ import kotlinx.coroutines.withContext
 import java.io.IOException
 
 /**
- * PC 화면: the PC desktop, live and view only (the phone sends nothing but key-frame requests). The PC captures and
- * encodes only while this screen is in front: the connection is closed in [onPause], which stops it there.
- * Pinch to zoom, one finger to pan while zoomed; follows the phone's rotation.
+ * PC 화면: the PC desktop, live. View only until 조작 is turned on (and the PC allows it): then one finger clicks /
+ * drags / scrolls on the PC ([TouchGestures]), two fingers zoom and move the picture, an extra key row and the
+ * phone keyboard type on the PC (opened by itself when a click lands in a text field). With several PC monitors,
+ * 모니터 switches between them. The PC captures and encodes only while this screen is in front: the connection is
+ * closed in [onPause], which stops it there (and ends control: held buttons are released on the PC).
+ * Not in control mode: pinch to zoom, one finger to pan while zoomed; follows the phone's rotation.
  */
 class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
     private lateinit var api: ApiClient
@@ -53,6 +76,41 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
     private var videoH = 0
     private var encoderLabel = ""
 
+    // ---- remote control
+    private lateinit var zoom: ZoomPanLayout
+    private lateinit var cursorView: ImageView
+    private lateinit var keyInput: RemoteKeyInput
+    private lateinit var controlBox: View
+    private lateinit var composingView: TextView
+    private lateinit var monitorButton: TextView
+    private lateinit var controlButton: TextView
+    private val handler = Handler(Looper.getMainLooper())
+    private lateinit var gestures: TouchGestures
+    private lateinit var wheel: WheelAccumulator
+    private lateinit var bridge: ImeBridge
+    private val dragThrottle = Throttle(20)
+    private val wheelThrottle = Throttle(33)
+    private var monitors: List<ScreenProtocol.Monitor> = emptyList()
+    /** Monitor index of the last hello (input coordinates are relative to it) and the one to ask for on reconnect. */
+    private var monitorIndex = 0
+    private var wantedMonitor = 0
+    private var remoteAllowed = false
+    private var remoteActive = false
+    /** The user turned 조작 on: asked again after a reconnect (onResume), until turned off. */
+    private var wantControl = false
+    private var askedControl = false
+    private var cursorX = 0f
+    private var cursorY = 0f
+    private var cursorVisible = false
+    private val mods = linkedSetOf<String>()
+    private val modButtons = HashMap<String, TextView>()
+    private var imeVisible = false
+    /** The keyboard was opened with the key button: a click outside a text field does not close it. */
+    private var keyboardManual = false
+    private var scrollAnchorX = 0f
+    private var scrollAnchorY = 0f
+    private val holdCheck = Runnable { gestures.holdElapsed(SystemClock.uptimeMillis()) }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
@@ -62,7 +120,6 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
             return
         }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        findViewById<View>(R.id.bar).applySystemInsets(includeIme = false)
         video = findViewById(R.id.video)
         statusBox = findViewById(R.id.status_box)
         progress = findViewById(R.id.progress)
@@ -73,6 +130,263 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         retry.setOnClickListener { start() }
         video.surfaceTextureListener = this
         video.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> fitVideo() }
+        setUpControl()
+    }
+
+    private fun setUpControl() {
+        zoom = findViewById(R.id.zoom)
+        cursorView = findViewById(R.id.cursor)
+        keyInput = findViewById(R.id.key_input)
+        controlBox = findViewById(R.id.control_box)
+        composingView = findViewById(R.id.composing)
+        monitorButton = findViewById(R.id.monitor)
+        controlButton = findViewById(R.id.control)
+        val d = resources.displayMetrics.density
+        val slop = ViewConfiguration.get(this).scaledTouchSlop.toFloat()
+        wheel = WheelAccumulator(pxPerNotch = 40 * d)
+        gestures = TouchGestures(slop, object : TouchGestures.Listener {
+            override fun tap(x: Float, y: Float) = click(x, y, "left")
+            override fun held() { zoom.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) }
+            override fun rightClick(x: Float, y: Float) = click(x, y, "right")
+            override fun dragStart(x: Float, y: Float) {
+                val p = geometry().toPc(x, y, clamp = true) ?: return
+                dragThrottle.reset()
+                send(ScreenProtocol.mouseMessage("down", p.first, p.second, monitorIndex))
+            }
+            override fun dragMove(x: Float, y: Float) {
+                if (!dragThrottle.ready(SystemClock.uptimeMillis())) return
+                val p = geometry().toPc(x, y, clamp = true) ?: return
+                send(ScreenProtocol.mouseMessage("move", p.first, p.second, monitorIndex))
+            }
+            override fun dragEnd(x: Float, y: Float) {
+                val p = geometry().toPc(x, y, clamp = true) ?: return
+                send(ScreenProtocol.mouseMessage("up", p.first, p.second, monitorIndex))
+            }
+            override fun scroll(dx: Float, dy: Float) {
+                wheel.add(dx, dy)
+                if (wheelThrottle.ready(SystemClock.uptimeMillis())) flushWheel()
+            }
+        })
+        bridge = ImeBridge(
+            send = { out ->
+                when (out) {
+                    is ImeBridge.Out.Text -> sendText(out.text)
+                    is ImeBridge.Out.Key -> sendKey(out.vk)
+                }
+            },
+            preview = { text ->
+                composingView.text = text
+                composingView.visibility = if (text.isEmpty()) View.GONE else View.VISIBLE
+            },
+        )
+        keyInput.bridge = bridge
+        monitorButton.setOnClickListener { pickMonitor() }
+        controlButton.setOnClickListener {
+            if (remoteActive) {
+                wantControl = false
+                send(ScreenProtocol.controlMessage(false))
+                setControlMode(false)
+            } else {
+                wantControl = true
+                send(ScreenProtocol.controlMessage(true))
+            }
+        }
+        zoom.onTransformChanged = { placeCursor() }
+        buildKeys()
+        val bar = findViewById<View>(R.id.bar)
+        // Top bar below the status bar; the key row above the navigation bar or the keyboard.
+        ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.root)) { _, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+            bar.setPadding(bars.left, bars.top, bars.right, 0)
+            controlBox.setPadding(bars.left, 0, bars.right, maxOf(bars.bottom, ime))
+            val visible = insets.isVisible(WindowInsetsCompat.Type.ime())
+            if (imeVisible && !visible) {
+                keyboardManual = false
+                bridge.finishComposing()
+            }
+            imeVisible = visible
+            WindowInsetsCompat.CONSUMED
+        }
+        ViewCompat.requestApplyInsets(findViewById(R.id.root))
+    }
+
+    private fun geometry() = ScreenGeometry(zoom.width.toFloat(), zoom.height.toFloat(), videoW, videoH, zoom.scale, zoom.panX, zoom.panY)
+
+    private fun send(json: String) {
+        socket?.send(json)
+    }
+
+    private fun click(x: Float, y: Float, button: String) {
+        val p = geometry().toPc(x, y) ?: return // on the black bars: nothing on the PC there
+        send(ScreenProtocol.mouseMessage("click", p.first, p.second, monitorIndex, button = button))
+    }
+
+    private fun flushWheel() {
+        val (h, v) = wheel.take()
+        if (h == 0 && v == 0) return
+        val p = geometry().toPc(scrollAnchorX, scrollAnchorY, clamp = true) ?: return
+        send(ScreenProtocol.mouseMessage("wheel", p.first, p.second, monitorIndex, dx = h, dy = v))
+    }
+
+    /** One finger in control mode (ZoomPanLayout hands it over; two fingers zoom / pan there). */
+    private val controlTouch = object : ZoomPanLayout.ControlTouch {
+        override fun onFinger(ev: MotionEvent) {
+            val now = SystemClock.uptimeMillis()
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    scrollAnchorX = ev.x
+                    scrollAnchorY = ev.y
+                    wheel.reset()
+                    gestures.down(ev.x, ev.y, now)
+                    handler.postDelayed(holdCheck, TouchGestures.HOLD_MS)
+                }
+                MotionEvent.ACTION_MOVE -> gestures.move(ev.x, ev.y)
+                MotionEvent.ACTION_UP -> {
+                    handler.removeCallbacks(holdCheck)
+                    val scrolling = gestures.state == TouchGestures.State.SCROLL
+                    gestures.up(ev.x, ev.y, now)
+                    if (scrolling) flushWheel()
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    handler.removeCallbacks(holdCheck)
+                    gestures.cancel()
+                }
+            }
+        }
+
+        override fun multiTouch() {
+            handler.removeCallbacks(holdCheck)
+            gestures.cancel()
+        }
+    }
+
+    private fun setControlMode(on: Boolean) {
+        remoteActive = on
+        zoom.controlTouch = if (on) controlTouch else null
+        controlBox.visibility = if (on) View.VISIBLE else View.GONE
+        controlButton.setBackgroundResource(if (on) R.drawable.bg_keycap_on else R.drawable.bg_keycap)
+        controlButton.setText(if (on) R.string.screen_control_on else R.string.screen_control)
+        if (!on) {
+            handler.removeCallbacks(holdCheck)
+            gestures.cancel()
+            hideKeyboard()
+            clearMods()
+        }
+    }
+
+    /** Esc Tab Ctrl Alt Shift Win ← ↑ ↓ → Del Home End, and the keyboard button first. */
+    private fun buildKeys() {
+        val bar = findViewById<LinearLayout>(R.id.keys)
+        val d = resources.displayMetrics.density
+        fun key(label: String, onClick: () -> Unit): TextView {
+            val tv = TextView(this)
+            tv.text = label
+            tv.gravity = Gravity.CENTER
+            tv.setTextColor(ContextCompat.getColor(this, R.color.keybar_text))
+            tv.textSize = 13f
+            tv.typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            tv.setPadding((d * 12).toInt(), 0, (d * 12).toInt(), (d * 2).toInt())
+            tv.minWidth = (d * 44).toInt()
+            tv.isClickable = true
+            tv.setBackgroundResource(R.drawable.bg_keycap)
+            tv.setOnClickListener { onClick() }
+            val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.MATCH_PARENT)
+            lp.marginStart = (d * 1).toInt()
+            lp.marginEnd = (d * 1).toInt()
+            bar.addView(tv, lp)
+            return tv
+        }
+        key("⌨") { toggleKeyboard() }.contentDescription = getString(R.string.screen_keyboard)
+        key("Esc") { sendKey(RemoteKeys.VK_ESCAPE) }
+        key("Tab") { sendKey(RemoteKeys.VK_TAB) }
+        for ((label, mod) in listOf("Ctrl" to "ctrl", "Alt" to "alt", "Shift" to "shift", "Win" to "win")) {
+            modButtons[mod] = key(label) { toggleMod(mod) }
+        }
+        key("←") { sendKey(RemoteKeys.VK_LEFT) }
+        key("↑") { sendKey(RemoteKeys.VK_UP) }
+        key("↓") { sendKey(RemoteKeys.VK_DOWN) }
+        key("→") { sendKey(RemoteKeys.VK_RIGHT) }
+        key("Del") { sendKey(RemoteKeys.VK_DELETE) }
+        key("Home") { sendKey(RemoteKeys.VK_HOME) }
+        key("End") { sendKey(RemoteKeys.VK_END) }
+    }
+
+    /** Sticky modifier for the next key / character. Win tapped again unused = the Win key alone (Start menu). */
+    private fun toggleMod(mod: String) {
+        if (mod in mods) {
+            mods.remove(mod)
+            if (mod == "win" && mods.isEmpty()) send(ScreenProtocol.keyMessage(RemoteKeys.VK_LWIN))
+        } else {
+            mods.add(mod)
+        }
+        refreshMods()
+    }
+
+    private fun clearMods() {
+        mods.clear()
+        refreshMods()
+    }
+
+    private fun refreshMods() {
+        for ((mod, tv) in modButtons) tv.setBackgroundResource(if (mod in mods) R.drawable.bg_keycap_on else R.drawable.bg_keycap)
+    }
+
+    private fun sendKey(vk: Int) {
+        send(ScreenProtocol.keyMessage(vk, RemoteKeys.ordered(mods)))
+        if (mods.isNotEmpty()) clearMods()
+    }
+
+    private fun sendText(text: String) {
+        send(RemoteKeys.forText(text, mods))
+        if (mods.isNotEmpty()) clearMods()
+    }
+
+    private fun toggleKeyboard() {
+        if (imeVisible) hideKeyboard() else showKeyboard(manual = true)
+    }
+
+    private fun showKeyboard(manual: Boolean) {
+        keyboardManual = manual
+        keyInput.requestFocus()
+        WindowCompat.getInsetsController(window, keyInput).show(WindowInsetsCompat.Type.ime())
+    }
+
+    private fun hideKeyboard() {
+        keyboardManual = false
+        bridge.finishComposing()
+        WindowCompat.getInsetsController(window, keyInput).hide(WindowInsetsCompat.Type.ime())
+    }
+
+    private fun pickMonitor() {
+        if (monitors.size < 2) return
+        val labels = monitors.map { m ->
+            val base = getString(R.string.screen_monitor_item, m.index + 1, m.width, m.height)
+            if (m.primary) getString(R.string.screen_monitor_primary, base) else base
+        }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle(R.string.screen_monitor_pick)
+            .setSingleChoiceItems(labels, monitors.indexOfFirst { it.index == monitorIndex }) { dialog, which ->
+                dialog.dismiss()
+                val index = monitors[which].index
+                if (index == monitorIndex) return@setSingleChoiceItems
+                wantedMonitor = index
+                send(ScreenProtocol.monitorMessage(index))
+            }
+            .show()
+    }
+
+    /** The PC pointer over the picture (the video has none), moving with zoom / pan. */
+    private fun placeCursor() {
+        val p = if (cursorVisible && statusBox.visibility != View.VISIBLE) geometry().toView(cursorX, cursorY) else null
+        if (p == null) {
+            cursorView.visibility = View.GONE
+            return
+        }
+        val tip = 2 * resources.displayMetrics.density // the arrow's tip in ic_cursor
+        cursorView.translationX = p.first - tip
+        cursorView.translationY = p.second - tip / 2
+        cursorView.visibility = View.VISIBLE
     }
 
     override fun onResume() {
@@ -134,7 +448,7 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
             // is kept here so that one opened for a screen already left is always closed (else the PC keeps streaming).
             var opened: ScreenSocket? = null
             try {
-                withContext(Dispatchers.IO) { opened = api.openScreen(maxSize, ScreenProtocol.DEFAULT_FPS, listener) }
+                withContext(Dispatchers.IO) { opened = api.openScreen(maxSize, ScreenProtocol.DEFAULT_FPS, wantedMonitor, listener) }
                 if (gen != generation) return@launch
                 socket = opened
                 opened = null
@@ -161,6 +475,12 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
     /** Closes the connection (the PC stops capturing when no one watches) and releases the decoder. */
     private fun stop() {
         generation++
+        askedControl = false
+        cursorVisible = false
+        if (::zoom.isInitialized) {
+            setControlMode(false)
+            placeCursor()
+        }
         connectJob?.cancel()
         connectJob = null
         socket?.close()
@@ -172,12 +492,45 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
     private fun handle(c: ScreenProtocol.Control) {
         when (c) {
             is ScreenProtocol.Control.Hello -> {
+                if (c.index != monitorIndex) zoom.reset() // another monitor: start from the whole picture
                 videoW = c.width
                 videoH = c.height
+                monitorIndex = c.index
+                wantedMonitor = c.index
+                monitors = c.monitors
+                monitorButton.visibility = if (monitors.size > 1) View.VISIBLE else View.GONE
                 encoderLabel = if (c.encoder == "hw") "GPU" else "CPU"
                 info.text = getString(R.string.screen_info, c.width, c.height, encoderLabel)
                 fitVideo()
+                placeCursor()
             }
+            is ScreenProtocol.Control.Remote -> {
+                remoteAllowed = c.allowed
+                controlButton.visibility = if (c.allowed) View.VISIBLE else View.GONE
+                if (c.message != null) Toast.makeText(this, c.message, Toast.LENGTH_SHORT).show()
+                if (c.active != remoteActive) {
+                    setControlMode(c.active)
+                    if (c.active) Toast.makeText(this, R.string.screen_control_started, Toast.LENGTH_LONG).show()
+                }
+                if (!c.active) {
+                    if (c.message != null) wantControl = false // refused: do not ask again on reconnect
+                    else if (wantControl && c.allowed && !askedControl) {
+                        askedControl = true // after a reconnect: control again, as the user left it
+                        send(ScreenProtocol.controlMessage(true))
+                    }
+                }
+            }
+            is ScreenProtocol.Control.Cursor -> {
+                cursorX = c.x
+                cursorY = c.y
+                cursorVisible = c.visible
+                placeCursor()
+            }
+            is ScreenProtocol.Control.Focus -> if (remoteActive) {
+                if (c.editable && !imeVisible) showKeyboard(manual = false)
+                else if (!c.editable && imeVisible && !keyboardManual) hideKeyboard()
+            }
+            is ScreenProtocol.Control.Notice -> Toast.makeText(this, c.message, Toast.LENGTH_LONG).show()
             is ScreenProtocol.Control.State -> when (c.state) {
                 "live" -> if (decoder?.hasPicture == true) hideStatus() else showStatus(getString(R.string.screen_waiting), busy = true)
                 "locked" -> showStatus(getString(R.string.screen_locked), busy = false)
@@ -198,6 +551,7 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         val m = Matrix()
         m.setScale(videoW * scale / vw, videoH * scale / vh, vw / 2f, vh / 2f)
         video.setTransform(m)
+        if (::zoom.isInitialized) placeCursor()
     }
 
     private fun showStatus(text: String, busy: Boolean) {
@@ -209,6 +563,7 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
 
     private fun hideStatus() {
         statusBox.visibility = View.GONE
+        placeCursor()
     }
 
     /** The connection or the decoder failed: stop and offer 다시 연결. */

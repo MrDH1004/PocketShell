@@ -17,7 +17,7 @@ import java.util.concurrent.TimeUnit
 class ScreenRefusedException(val code: Int, message: String) : IOException(message)
 
 /**
- * PC 화면 connection (`/ws/screen`, view only: nothing the phone sends reaches the PC's input). Frames and control
+ * PC 화면 connection (`/ws/screen`; input reaches the PC only after it granted remote control). Frames and control
  * messages arrive on OkHttp's reader thread through [Listener]. Same pinned TLS client and bearer token as the rest.
  */
 class ScreenSocket private constructor(private val listener: Listener) {
@@ -35,6 +35,11 @@ class ScreenSocket private constructor(private val listener: Listener) {
         socket?.send(ScreenProtocol.KEYFRAME_REQUEST)
     }
 
+    /** A JSON control message (monitor switch, remote control); dropped when not connected. */
+    fun send(json: String) {
+        socket?.send(json)
+    }
+
     fun close() {
         closed = true
         socket?.let { if (!it.close(1000, null)) it.cancel() }
@@ -45,13 +50,13 @@ class ScreenSocket private constructor(private val listener: Listener) {
          * Opens the stream through the first PC address that answers. Blocking (call off the main thread). Throws
          * [ScreenRefusedException] when the PC answers with an error (423 when it is locked), IOException otherwise.
          */
-        fun open(http: OkHttpClient, hosts: HostSelector, port: Int, token: String?, maxSize: Int, fps: Int, listener: Listener): ScreenSocket {
+        fun open(http: OkHttpClient, hosts: HostSelector, port: Int, token: String?, maxSize: Int, fps: Int, monitor: Int, listener: Listener): ScreenSocket {
             var last: IOException = IOException("PC에 연결하지 못했습니다")
             for (host in hosts.ordered()) {
                 val s = ScreenSocket(listener)
                 val opened = CountDownLatch(1)
                 var error: IOException? = null
-                val req = Request.Builder().url(ClientProtocol.screenUrl(host, port, maxSize, fps))
+                val req = Request.Builder().url(ClientProtocol.screenUrl(host, port, maxSize, fps, monitor))
                     .apply { if (token != null) header("Authorization", "Bearer $token") }
                     .build()
                 val ws = http.newWebSocket(req, object : WebSocketListener() {
