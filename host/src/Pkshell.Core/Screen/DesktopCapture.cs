@@ -16,6 +16,13 @@ public sealed class DesktopUnavailableException(string message, int hresult, boo
 }
 
 /// <summary>
+/// A monitor of the desktop as the screen stream numbers them (primary first, then adapter/output order).
+/// <see cref="Left"/>..<see cref="Height"/> = its desktop rectangle in physical pixels (rotation applied), read on a
+/// per-monitor DPI aware thread; <see cref="Rotation"/> = DXGI_MODE_ROTATION (1 = none).
+/// </summary>
+public sealed record MonitorInfo(int Index, string Name, int Left, int Top, int Width, int Height, bool Primary, int Rotation);
+
+/// <summary>
 /// One monitor through DXGI Desktop Duplication on its own D3D11 device. Each new desktop image is copied into a
 /// BGRA texture (so the duplication frame is released at once and the last image can be encoded again, e.g. as a
 /// key frame for a viewer who just joined), then the D3D11 video processor scales it and converts it to NV12 for the
@@ -52,6 +59,10 @@ public sealed unsafe class DesktopCapture : IDisposable
     public ID3D11Device Device { get; }
     public ID3D11DeviceContext Context { get; }
     public string MonitorName { get; }
+    /// <summary>The monitor being captured (its index after clamping to the attached monitors).</summary>
+    public MonitorInfo Monitor { get; }
+    /// <summary>Every attached monitor, in <see cref="MonitorInfo.Index"/> order.</summary>
+    public IReadOnlyList<MonitorInfo> Monitors { get; }
     /// <summary>The desktop's size as seen on the monitor (rotation applied).</summary>
     public int SourceWidth { get; }
     public int SourceHeight { get; }
@@ -66,11 +77,13 @@ public sealed unsafe class DesktopCapture : IDisposable
         try
         {
             using var factory = DXGI.CreateDXGIFactory1<IDXGIFactory1>();
-            var (adapter, output) = FindOutput(factory, monitor);
+            var (adapter, output, monitors, index) = FindOutput(factory, monitor);
             disposables.Add(adapter);
             disposables.Add(output);
             var od = output.Description;
             MonitorName = od.DeviceName;
+            Monitors = monitors;
+            Monitor = monitors[index];
             _desktopRect = od.DesktopCoordinates;
 
             var levels = new[] { FeatureLevel.Level_11_1, FeatureLevel.Level_11_0, FeatureLevel.Level_10_1, FeatureLevel.Level_10_0 };
@@ -319,7 +332,7 @@ public sealed unsafe class DesktopCapture : IDisposable
         return _nv12[i];
     }
 
-    private static (IDXGIAdapter1, IDXGIOutput) FindOutput(IDXGIFactory1 factory, int monitor)
+    private static (IDXGIAdapter1, IDXGIOutput, IReadOnlyList<MonitorInfo>, int) FindOutput(IDXGIFactory1 factory, int monitor)
     {
         // All attached outputs, primary (desktop origin 0,0) first, then in adapter/output order.
         var all = new List<(IDXGIAdapter1 Adapter, IDXGIOutput Output, bool Primary)>();
@@ -337,7 +350,9 @@ public sealed unsafe class DesktopCapture : IDisposable
         }
         var ordered = all.OrderByDescending(x => x.Primary).ToList();
         if (ordered.Count == 0) throw new DesktopUnavailableException("no monitor attached to the desktop", 0, noDisplay: true);
-        var pick = ordered[Math.Clamp(monitor, 0, ordered.Count - 1)];
+        int index = Math.Clamp(monitor, 0, ordered.Count - 1);
+        var pick = ordered[index];
+        var infos = ordered.Select((x, i) => Describe(i, x.Output.Description, x.Primary)).ToList();
         // The caller owns the picked pair; every other output and adapter is released here.
         var adapters = new HashSet<IDXGIAdapter1>(ReferenceEqualityComparer.Instance);
         foreach (var x in all)
@@ -346,8 +361,32 @@ public sealed unsafe class DesktopCapture : IDisposable
             if (!ReferenceEquals(x.Adapter, pick.Adapter)) adapters.Add(x.Adapter);
         }
         foreach (var a in adapters) a.Dispose();
-        return (pick.Adapter, pick.Output);
+        return (pick.Adapter, pick.Output, infos, index);
     }
+
+    /// <summary>
+    /// The monitor's rectangle from GetMonitorInfo: physical pixels on a per-monitor DPI aware thread (the capture
+    /// thread is one), the same space as SendInput's virtual desktop there. DXGI's own rectangle as a fallback.
+    /// </summary>
+    private static MonitorInfo Describe(int index, OutputDescription d, bool primary)
+    {
+        var r = d.DesktopCoordinates;
+        var mi = new MonitorInfoW { Size = (uint)sizeof(MonitorInfoW) };
+        if (d.Monitor != IntPtr.Zero && GetMonitorInfoW(d.Monitor, ref mi))
+            return new MonitorInfo(index, d.DeviceName, mi.Left, mi.Top, mi.Right - mi.Left, mi.Bottom - mi.Top, primary, (int)d.Rotation);
+        return new MonitorInfo(index, d.DeviceName, r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top, primary, (int)d.Rotation);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MonitorInfoW
+    {
+        public uint Size;
+        public int Left, Top, Right, Bottom;
+        public int WorkLeft, WorkTop, WorkRight, WorkBottom;
+        public uint Flags;
+    }
+
+    [DllImport("user32.dll")] private static extern bool GetMonitorInfoW(IntPtr monitor, ref MonitorInfoW info);
 
     public void Dispose() => DisposeResources();
 

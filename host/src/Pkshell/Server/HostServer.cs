@@ -109,8 +109,10 @@ public sealed class HostServer : IDisposable
     private ClaimRateLimiter _claimLimiter = null!;
     private readonly ShareInvites _shareInvites = new();
     private WtTabLauncher _wt = null!;
-    /// <summary>PC 화면 (view only): holds nothing until a phone opens <c>/ws/screen</c>.</summary>
+    /// <summary>PC 화면: holds nothing until a phone opens <c>/ws/screen</c>.</summary>
     private readonly ScreenStreamer _screen = new(ClipboardImage.IsSessionLocked);
+    /// <summary>PC 화면 remote control (one controlling phone at a time; config.json <c>remoteControl</c>).</summary>
+    private RemoteControl _remote = null!;
     private UpdateService _update = null!;
     private readonly Pkshell.Core.Native.SystemStats _stats = new();
     private DiscoveryResponder? _discovery;
@@ -195,6 +197,8 @@ public sealed class HostServer : IDisposable
             ? TimeSpan.FromSeconds(isec) : TimeSpan.FromHours(3);
         var current = SemVer.TryParse(Version, out var cv) ? cv : SemVer.Parse("0.0.0");
         _update = new UpdateService(_home, current, feed, cfg.AutoUpdate, interval, RunningSessions);
+        _remote = new RemoteControl(new Win32InputSink(ScreenFocus.Editable), () => _screen.CurrentMonitor, ClipboardImage.IsSessionLocked,
+            cfg.RemoteControl, (_, on) => { if (on) SignalTrayRemoteControl(); });
         _update.AutoApply = () => { TryBeginApply(force: false, killWorking: false); return Task.CompletedTask; };
 
         Log.Info($"{Brand.Name} {Version} data dir: {_home}");
@@ -694,6 +698,13 @@ public sealed class HostServer : IDisposable
             await Task.Delay(TimeSpan.FromSeconds(wait));
             if (CleanupOldInstallFiles("retry") == 0) return;
         }
+    }
+
+    /// <summary>The tray shows "폰에서 원격 조작 중" (no tray running: the log line is all there is).</summary>
+    private void SignalTrayRemoteControl()
+    {
+        if (!EventWaitHandle.TryOpenExisting(Brand.RemoteControlEventName(_port), out var ev)) return;
+        using (ev) ev.Set();
     }
 
     private void SignalTrayRestart()
@@ -1839,10 +1850,11 @@ public sealed class HostServer : IDisposable
     }
 
     /// <summary>
-    /// PC 화면 (view only, no input of any kind): `/ws/screen?max=1920&amp;fps=30&amp;monitor=0` streams the desktop as
-    /// H.264 (see <see cref="ScreenProtocol"/> for the message format). Paired devices only (a share guest gets 403 from
-    /// AuthMiddleware). A locked PC answers 423 pc_locked before the upgrade, like the clipboard route; locking while
-    /// watching sends a <c>state</c> message instead. The phone may send <c>{"type":"keyframe"}</c>.
+    /// PC 화면: `/ws/screen?max=1920&amp;fps=30&amp;monitor=0` streams the desktop as H.264 (see <see cref="ScreenProtocol"/>
+    /// for the message format). Paired devices only (a share guest gets 403 from AuthMiddleware). A locked PC answers
+    /// 423 pc_locked before the upgrade, like the clipboard route; locking while watching sends a <c>state</c> message
+    /// instead. The phone may send <c>{"type":"keyframe"}</c>, <c>{"type":"monitor","index":n}</c> and the remote
+    /// control messages (<see cref="RemoteControl"/>: control / mouse / key / text).
     /// </summary>
     private async Task HandleScreen(HttpContext ctx)
     {
@@ -1885,6 +1897,8 @@ public sealed class HostServer : IDisposable
             return;
         }
         Log.Info($"screen: viewer {who} joined ({options.MaxSize}px, {options.Fps} fps, monitor {options.Monitor}); {_screen.ViewerCount} watching");
+        var client = new RemoteClient(who, json => viewer.Queue.Offer(ScreenPacket.Control(json)));
+        client.Send(_remote.StateJson(client));
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
         long sent = 0, frames = 0;
         try
@@ -1904,19 +1918,45 @@ public sealed class HostServer : IDisposable
             });
             var fromPhone = Task.Run(async () =>
             {
-                var buf = new byte[1024];
+                var buf = new byte[4096];
+                var msg = new MemoryStream();
                 long lastKey = 0;
                 while (!cts.IsCancellationRequested)
                 {
                     var res = await ws.ReceiveAsync(buf, cts.Token);
                     if (res.MessageType == WebSocketMessageType.Close) break;
-                    // Key frames are large: one per viewer every 500 ms at most, whatever the phone sends.
-                    if (res.MessageType == WebSocketMessageType.Text && res.EndOfMessage
-                        && Encoding.UTF8.GetString(buf, 0, res.Count).Contains("\"keyframe\"", StringComparison.Ordinal)
-                        && Environment.TickCount64 - lastKey >= 500)
+                    if (res.MessageType != WebSocketMessageType.Text) continue;
+                    // Text up to 16 KB (a typed line of 500 characters); anything longer is dropped whole.
+                    if (msg.Length + res.Count <= 16 * 1024) msg.Write(buf, 0, res.Count);
+                    else msg.SetLength(16 * 1024 + 1);
+                    if (!res.EndOfMessage) continue;
+                    var text = msg.Length <= 16 * 1024 ? msg.ToArray() : null;
+                    msg.SetLength(0);
+                    if (text == null) continue;
+                    JsonDocument doc;
+                    try { doc = JsonDocument.Parse(text); }
+                    catch (JsonException) { continue; }
+                    using (doc)
                     {
-                        lastKey = Environment.TickCount64;
-                        _screen.RequestKeyFrame();
+                        var root = doc.RootElement;
+                        var type = root.ValueKind == JsonValueKind.Object && root.TryGetProperty("type", out var t) && t.ValueKind == JsonValueKind.String
+                            ? t.GetString() : null;
+                        if (type == "keyframe")
+                        {
+                            // Key frames are large: one per viewer every 500 ms at most, whatever the phone sends.
+                            if (Environment.TickCount64 - lastKey < 500) continue;
+                            lastKey = Environment.TickCount64;
+                            _screen.RequestKeyFrame();
+                        }
+                        else if (type == "monitor")
+                        {
+                            if (root.TryGetProperty("index", out var ix) && ix.TryGetInt32(out var index))
+                            {
+                                Log.Info($"screen: viewer {who} switched to monitor {index}");
+                                _screen.SetMonitor(index);
+                            }
+                        }
+                        else _remote.Handle(client, root);
                     }
                 }
             });
@@ -1926,6 +1966,7 @@ public sealed class HostServer : IDisposable
         finally
         {
             cts.Cancel();
+            _remote.Leave(client);
             _screen.Leave(viewer);
             _conns.TryRemove(conn, out _);
             await conn.CloseAsync((int)WebSocketCloseStatus.NormalClosure, "done");

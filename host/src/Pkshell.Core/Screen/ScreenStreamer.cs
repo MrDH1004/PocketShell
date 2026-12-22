@@ -63,6 +63,22 @@ public sealed class ScreenStreamer : IDisposable
 
     public int ViewerCount { get { lock (_gate) return _viewers.Count; } }
 
+    /// <summary>The monitor being streamed (physical pixels); null while nothing streams. Remote input maps onto it.</summary>
+    public MonitorInfo? CurrentMonitor { get { lock (_gate) return _monitor; } }
+    private MonitorInfo? _monitor;
+
+    /// <summary>Switches every viewer to another monitor (the stream follows the latest choice, like a new viewer's).</summary>
+    public void SetMonitor(int monitor)
+    {
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _options = (_options with { Monitor = monitor }).Clamped();
+        }
+        Interlocked.Exchange(ref _keyRequested, 1);
+        Wake();
+    }
+
     public ScreenViewer Join(ScreenOptions options)
     {
         var v = new ScreenViewer();
@@ -114,6 +130,7 @@ public sealed class ScreenStreamer : IDisposable
             _worker = null;
             _hello = null;
             _state = null;
+            _monitor = null;
             return true;
         }
     }
@@ -236,8 +253,17 @@ public sealed class ScreenStreamer : IDisposable
             height = cap.Height,
             fps = options.Fps,
             monitor = cap.MonitorName,
+            index = cap.Monitor.Index,
+            monitors = cap.Monitors.Select(m => new
+            {
+                index = m.Index, name = m.Name, x = m.Left, y = m.Top, width = m.Width, height = m.Height, primary = m.Primary, rotation = m.Rotation,
+            }),
         });
-        lock (_gate) _hello = hello;
+        lock (_gate)
+        {
+            _hello = hello;
+            _monitor = cap.Monitor;
+        }
         Broadcast(ScreenPacket.Control(hello));
         SetState("live", null, null);
 
@@ -246,9 +272,22 @@ public sealed class ScreenStreamer : IDisposable
         long start = Stopwatch.GetTimestamp(), next = start, lastEncode = long.MinValue / 2;
         long lastGdi = long.MinValue / 2, lastWake = long.MinValue / 2;
         bool dirty = false, key = true, gdiWarned = false, delivered = false;
+        long lastCursor = long.MinValue / 2;
+        CursorSample? cursor = null;
         while (!OptionsChanged(options))
         {
             long now = Stopwatch.GetTimestamp();
+            // The video has no pointer: its position goes out as a control message (~20 Hz, only when it changed).
+            if (now - lastCursor >= freq / 20)
+            {
+                lastCursor = now;
+                var c = CursorSample.Read(cap.Monitor);
+                if (c != cursor)
+                {
+                    cursor = c;
+                    Broadcast(ScreenPacket.Control(c.Json()));
+                }
+            }
             // A monitor in power saving shows nothing new (DWM stops composing): turn it on and keep it on while
             // someone watches (ES_DISPLAY_REQUIRED without ES_CONTINUOUS = reset the display idle timer, nothing stays set).
             if (now - lastWake >= 30 * freq)
@@ -299,6 +338,38 @@ public sealed class ScreenStreamer : IDisposable
             }
             Dispatch(output, cap.Width, cap.Height);
         }
+    }
+
+    /// <summary>The mouse pointer relative to the streamed monitor (0..1, 4 decimals); hidden when off it or not shown.</summary>
+    internal readonly record struct CursorSample(double X, double Y, bool Visible)
+    {
+        [StructLayout(LayoutKind.Sequential)]
+        private struct CursorInfo
+        {
+            public uint Size, Flags;
+            public IntPtr Cursor;
+            public int X, Y;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern bool GetCursorInfo(ref CursorInfo info);
+
+        /// <summary>Physical pixels: the capture thread is per-monitor DPI aware.</summary>
+        public static CursorSample Read(MonitorInfo m)
+        {
+            var ci = new CursorInfo { Size = (uint)Marshal.SizeOf<CursorInfo>() };
+            if (!GetCursorInfo(ref ci)) return new CursorSample(0, 0, false);
+            return Relative(m, ci.X, ci.Y, (ci.Flags & 1) != 0); // CURSOR_SHOWING
+        }
+
+        public static CursorSample Relative(MonitorInfo m, int x, int y, bool showing)
+        {
+            bool inside = x >= m.Left && x < m.Left + m.Width && y >= m.Top && y < m.Top + m.Height;
+            if (!showing || !inside || m.Width <= 0 || m.Height <= 0) return new CursorSample(0, 0, false);
+            return new CursorSample(Math.Round((x - m.Left + 0.5) / m.Width, 4), Math.Round((y - m.Top + 0.5) / m.Height, 4), true);
+        }
+
+        public string Json() => JsonSerializer.Serialize(new { type = "cursor", x = X, y = Y, visible = Visible });
     }
 
     private void Dispatch(List<EncodedFrame> frames, int width, int height)

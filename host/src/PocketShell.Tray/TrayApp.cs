@@ -40,6 +40,8 @@ internal sealed class TrayApp : ApplicationContext
     private readonly string _buildVersion;
     /// <summary>Hint set by a new `psh serve` after a committed update; a restart still requires a newer installed build.</summary>
     private readonly EventWaitHandle _restartEvent;
+    /// <summary>Set by the server when a phone starts remote control of this PC (PC 화면 조작).</summary>
+    private readonly EventWaitHandle _remoteControlEvent;
     /// <summary>Since when the installed build differs from this one (fallback restart when the hint was missed).</summary>
     private DateTime? _installedDiffersSince;
     private DateTime _nextRestartTry = DateTime.MinValue;
@@ -102,6 +104,7 @@ internal sealed class TrayApp : ApplicationContext
 
         FirstRunAutoStart();
         _restartEvent = new EventWaitHandle(false, EventResetMode.AutoReset, Brand.TrayRestartEventName(_server.Port));
+        _remoteControlEvent = new EventWaitHandle(false, EventResetMode.AutoReset, Brand.RemoteControlEventName(_server.Port));
         _timer =new System.Windows.Forms.Timer { Interval = 2000 };
         _timer.Tick += async (_, _) => await TickAsync();
         _timer.Start();
@@ -201,6 +204,8 @@ internal sealed class TrayApp : ApplicationContext
         if (_busy) return;
         // The hint is a one-shot signal: keep it while the update window still shows "설치 완료".
         if (_restartEvent.WaitOne(0)) _restartHinted = true;
+        if (_remoteControlEvent.WaitOne(0))
+            _icon.ShowBalloonTip(5000, Brand.Name, "폰에서 이 PC를 원격 조작 중입니다.", ToolTipIcon.Warning);
         if (ShouldRestartForUpdate(hinted: _restartHinted))
         {
             // An open update window first shows "설치 완료" for a moment; the tray then restarts on the new files.
@@ -566,6 +571,7 @@ internal sealed class TrayApp : ApplicationContext
         _projectsForm?.Close();
         _updateForm?.Close();
         _restartEvent.Dispose();
+        _remoteControlEvent.Dispose();
         ExitThread();
     }
 

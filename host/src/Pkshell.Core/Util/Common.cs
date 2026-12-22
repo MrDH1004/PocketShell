@@ -36,6 +36,8 @@ public static class Brand
     public static string StopEventName(int port) => $@"Local\PocketShell.Stop.{port}";
     /// <summary>Created by the tray; set by a new `psh serve` once its update is committed so the tray restarts on the new files.</summary>
     public static string TrayRestartEventName(int port) => $@"Local\PocketShell.TrayRestart.{port}";
+    /// <summary>Set by the server when a phone starts controlling the PC (PC 화면); the tray shows a notification.</summary>
+    public static string RemoteControlEventName(int port) => $@"Local\PocketShell.RemoteControl.{port}";
 }
 
 /// <summary>
@@ -87,6 +89,8 @@ public sealed class PkshellConfig
     public string? UpdateUrl { get; set; }
     /// <summary>UDP LAN discovery port (DESIGN §12.2); 0 disables discovery.</summary>
     public int DiscoveryPort { get; set; } = 7381;
+    /// <summary>PC 화면 remote control (mouse / keyboard from a paired phone); false = view only.</summary>
+    public bool RemoteControl { get; set; } = true;
 
     public static PkshellConfig LoadOrCreate(string home)
     {
