@@ -85,6 +85,8 @@ public sealed class SessionManager : IDisposable
         if (cmd != null)
         {
             s.WriteInput(Encoding.UTF8.GetBytes(cmd + "\r"));
+            // Kept until a check sees the CLI gone: ending this session before the 20 s check still resumes it again.
+            s.NoteAgent(meta.Agent);
             Log.Info($"session {s.Id}: resumed from {historyId} with `{cmd}`");
         }
         return s;
@@ -111,7 +113,9 @@ public sealed class SessionManager : IDisposable
     {
         var s = Get(id);
         if (s == null) return null;
-        return s.IsRunning && Terminate(s);
+        if (!s.IsRunning) return false;
+        NoteAgents(new List<HostSession> { s }); // the 20 s check may not have run yet
+        return Terminate(s);
     }
 
     /// <summary>Kills the shell and waits up to 5 s for it to be gone.</summary>
@@ -168,6 +172,7 @@ public sealed class SessionManager : IDisposable
     {
         if (running.Count == 0) return;
         var procs = External.ExternalConsoles.SnapshotProcesses(); // empty (logged) if the snapshot fails
+        if (procs.Count == 0) return; // keep what is known rather than clearing every agent
         foreach (var s in running)
         {
             if (s.ShellPid is not int pid) continue;
