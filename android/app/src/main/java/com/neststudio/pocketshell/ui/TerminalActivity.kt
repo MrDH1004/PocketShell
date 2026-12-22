@@ -1315,6 +1315,12 @@ class TerminalActivity : AppCompatActivity() {
         val (col, row) = terminalView.getColumnAndRow(e, true).let { it[0] to it[1] }
         val top = -screen.activeTranscriptRows
         if (row < top || row >= emu.mRows || col < 0) return null
+        // Inside a table cell: the cell's lines around the touch (an address wrapped there opens whole).
+        val from = maxOf(top, row - 40)
+        val to = minOf(emu.mRows - 1, row + 40)
+        val rows = (from..to).map { screen.getSelectedText(0, it, emu.mColumns - 1, it, true, false).orEmpty() }
+        com.neststudio.pocketshell.core.TerminalLinks.inTableCell(rows, row - from, col) { com.termux.terminal.WcWidth.width(it) }
+            ?.let { return it }
         var first = row
         while (first > top && screen.getLineWrap(first - 1)) first--
         var last = row

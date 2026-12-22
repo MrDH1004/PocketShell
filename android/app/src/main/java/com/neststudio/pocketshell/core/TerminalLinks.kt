@@ -46,6 +46,80 @@ object TerminalLinks {
         return links.singleOrNull()?.url
     }
 
+    /**
+     * The address under [column] of `rows[row]` when that spot is inside a box-drawn table cell (`│ … │`): the cell's
+     * lines above and below (up to the row's ├/└ border) are joined first, so an address the table wrapped inside its
+     * cell opens whole. A line that fills the cell was cut mid-word and joins the next one without a space. Null when
+     * the spot is not in a table cell or the cell holds no address.
+     */
+    fun inTableCell(rows: List<String>, row: Int, column: Int, width: (Int) -> Int = { 1 }): String? {
+        val cells = rows.map { cellsOf(it, width) }
+        val (left, right) = cells.getOrNull(row)?.zipWithNext()?.firstOrNull { (l, r) -> column > l.col && column < r.col }
+            ?.let { it.first.col to it.second.col } ?: return null
+        fun segment(r: Int): String? {
+            val bars = cells[r]
+            val l = bars.firstOrNull { it.col == left } ?: return null
+            val rr = bars.firstOrNull { it.col == right } ?: return null
+            return rows[r].substring(l.index + 1, rr.index)
+        }
+        var first = row
+        while (first > 0 && segment(first - 1) != null) first--
+        var last = row
+        while (last < rows.size - 1 && segment(last + 1) != null) last++
+        val full = right - left - 3 // inner width minus one space of padding on each side
+        val sb = StringBuilder()
+        var tapped = -1
+        for (r in first..last) {
+            val seg = segment(r)!!
+            val body = seg.trim()
+            if (r == row) {
+                val inSeg = indexAt(seg, column - left - 1, width)
+                val leading = seg.length - seg.trimStart().length
+                tapped = sb.length + (inSeg - leading).coerceIn(0, body.length)
+            }
+            sb.append(body)
+            if (r < last && columns(body, width) < full) sb.append(' ')
+        }
+        val links = all(sb.toString())
+        return (links.firstOrNull { tapped in it.start until it.end } ?: links.singleOrNull())?.url
+    }
+
+    private data class Bar(val index: Int, val col: Int)
+
+    /** Positions of the `│` cell borders of a table row (empty for any other line). */
+    private fun cellsOf(line: String, width: (Int) -> Int): List<Bar> {
+        val bars = mutableListOf<Bar>()
+        var col = 0
+        var i = 0
+        while (i < line.length) {
+            val cp = line.codePointAt(i)
+            if (cp == '│'.code) bars += Bar(i, col)
+            col += width(cp).coerceAtLeast(1)
+            i += Character.charCount(cp)
+        }
+        return if (bars.size >= 2) bars else emptyList()
+    }
+
+    private fun columns(s: String, width: (Int) -> Int): Int {
+        var col = 0
+        var i = 0
+        while (i < s.length) { val cp = s.codePointAt(i); col += width(cp).coerceAtLeast(1); i += Character.charCount(cp) }
+        return col
+    }
+
+    private fun indexAt(s: String, column: Int, width: (Int) -> Int): Int {
+        var col = 0
+        var i = 0
+        while (i < s.length) {
+            val cp = s.codePointAt(i)
+            val w = width(cp).coerceAtLeast(1)
+            if (column < col + w) return i
+            col += w
+            i += Character.charCount(cp)
+        }
+        return s.length
+    }
+
     private fun trimmed(start: Int, raw: String): Link {
         var s = raw
         while (s.isNotEmpty() && s.last() in TRAILING) {
