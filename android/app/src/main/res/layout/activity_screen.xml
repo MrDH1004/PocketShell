@@ -23,14 +23,13 @@
         android:layout_height="wrap_content"
         android:layout_gravity="top"
         android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingStart="4dp"
-        android:paddingEnd="12dp">
+        android:orientation="horizontal">
 
         <ImageButton
             android:id="@+id/back"
             android:layout_width="44dp"
             android:layout_height="48dp"
+            android:layout_marginStart="4dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="@string/back"
             android:src="@drawable/ic_arrow_back"
@@ -52,6 +51,7 @@
             android:id="@+id/info"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:layout_marginEnd="12dp"
             android:shadowColor="#000000"
             android:shadowRadius="3"
             android:singleLine="true"
