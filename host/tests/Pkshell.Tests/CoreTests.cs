@@ -287,6 +287,27 @@ public class VtFrameTests
     }
 
     [Fact]
+    public void UserMessageRowsGetGrayBackground()
+    {
+        // Row 0: user message (bright white after "❯ "), row 1: its wrapped continuation, row 2: blank,
+        // row 3: answer text (0x07), row 4: input box with typed text (0x07).
+        var (chars, attrs) = Grid("❯ ask a", "  more", "", "● ok", "❯ typed");
+        for (int x = 2; x < 7; x++) attrs[x] = 0x0F;
+        for (int x = 2; x < 6; x++) attrs[8 + x] = 0x0F;
+        attrs[8 + 3] |= 0x0100; // leading-byte flag is preserved
+        VtFrame.ShadeUserMessages(chars, attrs, 8, 5);
+        Assert.Equal(0x87, attrs[0]);            // prompt mark
+        Assert.Equal(0x87, attrs[1]);            // gap after the mark
+        Assert.Equal(0x8F, attrs[2]);
+        Assert.Equal(0x8F, attrs[6]);
+        Assert.Equal(0x07, attrs[7]);            // trailing blank stays black
+        Assert.Equal(0x07, attrs[8 + 1]);        // indent of the continuation row
+        Assert.Equal(0x8F, attrs[8 + 2]);
+        Assert.Equal(0x018F, attrs[8 + 3]);
+        Assert.All(attrs.Skip(16), a => Assert.Equal(0x07, a));
+    }
+
+    [Fact]
     public void TypedPromptTextKeepsItsColor()
     {
         var (chars, attrs) = Grid("❯ typed", "x");

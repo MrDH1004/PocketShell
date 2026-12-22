@@ -93,6 +93,45 @@ public static class VtFrame
         }
     }
 
+    private const ushort UserMessageBg = 0x80; // BACKGROUND_INTENSITY alone → SGR 100 (dark gray)
+
+    /// <summary>
+    /// Claude Code shows the user's own messages on a gray background, which legacy console attributes lose (it reads
+    /// back as black), so on the phone they look like the answer text. They still differ in one way: the message text
+    /// is bright white (0x0F) after "❯ ", while answers are 0x07. Such a row, and the rows under it whose text starts in
+    /// the same column (also bright white), get the gray background back from the prompt to their last non-blank cell.
+    /// </summary>
+    public static void ShadeUserMessages(char[] chars, ushort[] attrs, int width, int height)
+    {
+        int textCol = -1; // column where the current message's text starts; -1 = not inside a message
+        for (int y = 0; y < height; y++)
+        {
+            int row = y * width;
+            int first = 0;
+            while (first < width && IsBlank(chars[row + first])) first++;
+            int start;
+            if (first + 2 < width && chars[row + first] == PromptChar && IsBlank(chars[row + first + 1]) && IsBright(row + first + 2))
+            {
+                start = first;
+                textCol = first + 2;
+            }
+            else if (textCol >= 0 && first == textCol && first < width && IsBright(row + first))
+                start = first;
+            else
+            {
+                textCol = -1;
+                continue;
+            }
+            int end = width;
+            while (end > start && IsBlank(chars[row + end - 1])) end--;
+            for (int x = start; x < end; x++) attrs[row + x] = (ushort)((attrs[row + x] & 0xFF0F) | UserMessageBg);
+        }
+
+        bool IsBright(int i) => !IsBlank(chars[i]) && (attrs[i] & 0x00FF) == 0x0F;
+    }
+
+    private static bool IsBlank(char c) => c == ' ' || c == '\0' || c == '\u00a0';
+
     /// <summary>
     /// Frame = ESC[?25l ESC[H, then per row: position, SGR runs + text, ESC[0m ESC[K; then cursor ESC[r;cH and ESC[?25h.
     /// <paramref name="cursorX"/>/<paramref name="cursorY"/> are 0-based relative to the window; cursor is hidden if outside.
