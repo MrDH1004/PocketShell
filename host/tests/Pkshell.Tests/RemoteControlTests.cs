@@ -89,7 +89,7 @@ public class RemoteControlTests
 
         h.Send(c, """{"type":"mouse","action":"click","x":0.5,"y":0.5}""");
         Assert.Equal([
-            InputEvent.MoveTo(32785, 32798), // pixel (960, 540) of 1920x1080
+            InputEvent.MoveTo(32768, 32768), // pixel (960, 540) of 1920x1080
             InputEvent.Mouse(MouseButton.Left, true),
             InputEvent.Mouse(MouseButton.Left, false),
         ], h.Sink.Events);
@@ -191,8 +191,8 @@ public class RemoteControlTests
         h.Send(c, """{"type":"mouse","action":"down","x":0,"y":0}""");
         h.Send(c, """{"type":"mouse","action":"move","x":1,"y":1}""");
         h.Send(c, """{"type":"mouse","action":"up","x":1,"y":1}""");
-        Assert.Equal([InputEvent.MoveTo(0, 0), InputEvent.Mouse(MouseButton.Left, true), InputEvent.MoveTo(65535, 65535),
-            InputEvent.MoveTo(65535, 65535), InputEvent.Mouse(MouseButton.Left, false)], h.Sink.Events);
+        Assert.Equal([InputEvent.MoveTo(0, 0), InputEvent.Mouse(MouseButton.Left, true), InputEvent.MoveTo(65502, 65476),
+            InputEvent.MoveTo(65502, 65476), InputEvent.Mouse(MouseButton.Left, false)], h.Sink.Events); // last pixel (1919, 1079)
     }
 
     [Fact]
@@ -202,7 +202,7 @@ public class RemoteControlTests
         var (c, _) = h.Client("a");
         h.Send(c, """{"type":"control","on":true}""");
         h.Send(c, """{"type":"mouse","action":"wheel","x":0.5,"y":0.5,"dy":-99999,"dx":60}""");
-        Assert.Equal([InputEvent.MoveTo(32785, 32798), InputEvent.Wheel(-RemoteControl.MaxWheel, false), InputEvent.Wheel(60, true)], h.Sink.Events);
+        Assert.Equal([InputEvent.MoveTo(32768, 32768), InputEvent.Wheel(-RemoteControl.MaxWheel, false), InputEvent.Wheel(60, true)], h.Sink.Events);
     }
 
     [Theory]
@@ -213,6 +213,7 @@ public class RemoteControlTests
     [InlineData("""{"type":"key","vk":1}""")] // VK_LBUTTON
     [InlineData("""{"type":"key","vk":2}""")]
     [InlineData("""{"type":"key","vk":300}""")]
+    [InlineData("""{"type":"key","vk":95}""")] // VK_SLEEP
     [InlineData("""{"type":"key"}""")]
     [InlineData("""{"type":"text","text":""}""")]
     [InlineData("""{"type":"text","text":"\u0001\u0002"}""")]
@@ -233,7 +234,7 @@ public class RemoteControlTests
         var (c, _) = h.Client("a");
         h.Send(c, """{"type":"control","on":true}""");
         h.Send(c, """{"type":"mouse","action":"move","x":-5,"y":7}""");
-        Assert.Equal([InputEvent.MoveTo(0, 65535)], h.Sink.Events);
+        Assert.Equal([InputEvent.MoveTo(0, 65476)], h.Sink.Events);
     }
 
     [Fact]
@@ -350,9 +351,9 @@ public class RemoteControlTests
         Assert.Equal((-1, 1239), RemoteControl.ToDesktop(left, 1, 1)); // last pixel, not the next monitor
         Assert.Equal((-1280, 520), RemoteControl.ToDesktop(left, 0.5, 0.5));
         Assert.Equal((0, 0), RemoteControl.ToAbsolute(vs, -2560, -200));
-        Assert.Equal((65535, 65535), RemoteControl.ToAbsolute(vs, 1919, 1239));
-        // The primary's origin (0,0) sits 2560 px in and 200 px down.
-        Assert.Equal(((int)Math.Round(2560 * 65535.0 / 4479), (int)Math.Round(200 * 65535.0 / 1439)), RemoteControl.ToAbsolute(vs, 0, 0));
+        // ceil(p * 65536 / size): the last pixel of each axis, and the primary's origin 2560 px in / 200 px down.
+        Assert.Equal((65522, 65491), RemoteControl.ToAbsolute(vs, 1919, 1239));
+        Assert.Equal((37450, 9103), RemoteControl.ToAbsolute(vs, 0, 0));
     }
 
     [Fact]
@@ -379,6 +380,215 @@ public class RemoteControlTests
         Assert.Equal(0.5003, inside.X, 4);
         Assert.False(ScreenStreamer.CursorSample.Relative(m, 10, 540, showing: true).Visible); // on the primary
         Assert.False(ScreenStreamer.CursorSample.Relative(m, -960, 540, showing: false).Visible);
+    }
+
+    [Theory]
+    [InlineData(1920)]
+    [InlineData(4480)]
+    [InlineData(1366)]
+    [InlineData(7)]
+    public void AbsoluteCoordinatesMapBackToTheSamePixel(int size)
+    {
+        // Windows turns an absolute coordinate a back into pixel floor(a * size / 65536).
+        for (int p = 0; p < size; p++)
+        {
+            var (a, _) = RemoteControl.ToAbsolute((0, 0, size, 1), p, 0);
+            Assert.InRange(a, 0, 65535);
+            Assert.Equal(p, (int)((long)a * size / 65536));
+        }
+    }
+
+    [Theory]
+    [InlineData("""{"type":"mouse","action":"up","x":0.5,"y":0.5,"monitor":1}""")] // sent for the old monitor
+    [InlineData("""{"type":"mouse","action":"up"}""")]                            // no coordinates
+    public void ButtonUpIsNeverDropped(string up)
+    {
+        var h = new Harness();
+        var (c, _) = h.Client("a");
+        h.Send(c, """{"type":"control","on":true}""");
+        h.Send(c, """{"type":"mouse","action":"down","x":0.5,"y":0.5}""");
+        h.Sink.Events.Clear();
+        h.Send(c, up);
+        Assert.Equal([InputEvent.Mouse(MouseButton.Left, false)], h.Sink.Events);
+    }
+
+    [Fact]
+    public void ButtonUpGoesThroughWithoutAStreamedMonitorAndWhileLocked()
+    {
+        var h = new Harness();
+        var (c, _) = h.Client("a");
+        h.Send(c, """{"type":"control","on":true}""");
+        h.Send(c, """{"type":"mouse","action":"down","x":0.5,"y":0.5}""");
+        h.Monitor = null;
+        h.Locked = true;
+        h.Sink.Events.Clear();
+        h.Send(c, """{"type":"mouse","action":"up","x":0.5,"y":0.5}""");
+        Assert.Equal([InputEvent.Mouse(MouseButton.Left, false)], h.Sink.Events);
+    }
+
+    [Fact]
+    public void MonitorChangeReleasesADragAndOnlyTheControllerMaySwitch()
+    {
+        var h = new Harness();
+        var (a, _) = h.Client("a");
+        var (b, _) = h.Client("b");
+        Assert.True(h.Control.MaySwitchMonitor(b)); // nobody controls
+        h.Send(a, """{"type":"control","on":true}""");
+        Assert.True(h.Control.MaySwitchMonitor(a));
+        Assert.False(h.Control.MaySwitchMonitor(b));
+        h.Send(a, """{"type":"mouse","action":"down","x":0.5,"y":0.5}""");
+        h.Control.MonitorChanged();
+        Assert.Equal(InputEvent.Mouse(MouseButton.Left, false), h.Sink.Events[^1]);
+        int n = h.Sink.Events.Count;
+        h.Send(a, """{"type":"mouse","action":"up","x":0.5,"y":0.5}"""); // already released
+        Assert.Equal(n, h.Sink.Events.Count);
+    }
+
+    [Fact]
+    public void NothingIsInjectedAfterLeaveEvenWhenRacing()
+    {
+        // A reader thread keeps pressing while the socket closes: every press must be matched by a release, and
+        // nothing may go in after Leave returned.
+        for (int round = 0; round < 50; round++)
+        {
+            var h = new Harness();
+            h.Now = 0;
+            var (c, _) = h.Client("a");
+            h.Send(c, """{"type":"control","on":true}""");
+            var go = new ManualResetEventSlim();
+            var reader = Task.Run(() =>
+            {
+                go.Wait();
+                for (int i = 0; i < 200; i++)
+                {
+                    h.Send(c, """{"type":"mouse","action":"down","x":0.5,"y":0.5}""");
+                    h.Send(c, """{"type":"mouse","action":"up","x":0.5,"y":0.5}""");
+                }
+            });
+            go.Set();
+            Thread.Sleep(round % 3);
+            h.Control.Leave(c);
+            int afterLeave;
+            lock (h.Sink.Events) afterLeave = h.Sink.Events.Count;
+            reader.Wait();
+            lock (h.Sink.Events)
+            {
+                Assert.Equal(afterLeave, h.Sink.Events.Count);
+                var buttons = h.Sink.Events.Where(e => e.Kind == InputKind.Button).ToList();
+                Assert.Equal(buttons.Count(e => e.Down), buttons.Count(e => !e.Down));
+                Assert.True(buttons.Count == 0 || !buttons[^1].Down);
+            }
+        }
+    }
+
+    [Fact]
+    public void SameDeviceReconnectingTakesOverAndReleasesTheOldDrag()
+    {
+        var h = new Harness();
+        var (old, oldInbox) = h.Client("phone1");
+        var (fresh, freshInbox) = h.Client("phone1");
+        var (other, otherInbox) = h.Client("phone2");
+        h.Send(old, """{"type":"control","on":true}""");
+        h.Send(old, """{"type":"mouse","action":"down","x":0.5,"y":0.5}""");
+        h.Send(fresh, """{"type":"control","on":true}""");
+        Assert.Same(fresh, h.Control.Controller);
+        Assert.True(Next(freshInbox, "control").GetProperty("active").GetBoolean());
+        Next(oldInbox, "control");
+        Assert.Equal("ended", Next(oldInbox, "control").GetProperty("code").GetString());
+        Assert.Equal(InputEvent.Mouse(MouseButton.Left, false), h.Sink.Events[^1]);
+        Assert.Equal([("phone1", true)], h.Changes); // still one control session
+
+        h.Send(other, """{"type":"control","on":true}""");
+        Assert.Equal("busy", Next(otherInbox, "control").GetProperty("code").GetString());
+        h.Send(old, """{"type":"mouse","action":"click","x":0.5,"y":0.5}"""); // the replaced connection: ignored
+        Assert.Equal(InputEvent.Mouse(MouseButton.Left, false), h.Sink.Events[^1]);
+        Assert.Equal(3, h.Sink.Events.Count);
+    }
+
+    [Fact]
+    public void RevokedDeviceLosesControl()
+    {
+        var revoked = new HashSet<string>();
+        var sink = new FakeSink();
+        var changes = new List<bool>();
+        var rc = new RemoteControl(sink, () => Primary, () => false, true, (_, on) => changes.Add(on), TimeSpan.Zero, deviceActive: who => !revoked.Contains(who));
+        var inbox = new BlockingCollection<JsonElement>();
+        var c = new RemoteClient("phone1", json => inbox.Add(JsonDocument.Parse(json).RootElement.Clone()));
+        rc.Handle(c, JsonDocument.Parse("""{"type":"control","on":true}""").RootElement);
+        rc.Handle(c, JsonDocument.Parse("""{"type":"mouse","action":"down","x":0.5,"y":0.5}""").RootElement);
+        revoked.Add("phone1");
+        rc.Handle(c, JsonDocument.Parse("""{"type":"mouse","action":"move","x":0.1,"y":0.1}""").RootElement);
+        Assert.Null(rc.Controller);
+        Assert.Equal([InputEvent.MoveTo(32768, 32768), InputEvent.Mouse(MouseButton.Left, true), InputEvent.Mouse(MouseButton.Left, false)], sink.Events);
+        Assert.Equal([true, false], changes);
+
+        // The revoke endpoint ends it at once too.
+        revoked.Clear();
+        rc.Handle(c, JsonDocument.Parse("""{"type":"control","on":true}""").RootElement);
+        rc.EndForDevice("phone2");
+        Assert.Same(c, rc.Controller);
+        rc.EndForDevice("phone1");
+        Assert.Null(rc.Controller);
+    }
+
+    [Fact]
+    public void ThePcCanDisconnectTheController()
+    {
+        var h = new Harness();
+        var (c, inbox) = h.Client("a");
+        Assert.False(h.Control.Disconnect());
+        h.Send(c, """{"type":"control","on":true}""");
+        h.Send(c, """{"type":"mouse","action":"down","x":0.5,"y":0.5}""");
+        Assert.True(h.Control.Disconnect());
+        Assert.Null(h.Control.Controller);
+        Assert.Equal(InputEvent.Mouse(MouseButton.Left, false), h.Sink.Events[^1]);
+        Next(inbox, "control");
+        var ended = Next(inbox, "control");
+        Assert.False(ended.GetProperty("active").GetBoolean());
+        Assert.Equal("ended", ended.GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public void LongTextCostsMoreTokens()
+    {
+        var h = new Harness();
+        var (c, _) = h.Client("a");
+        h.Send(c, """{"type":"control","on":true}""");
+        var line = JsonSerializer.Serialize(new { type = "text", text = new string('x', 500) }); // 10 tokens each
+        for (int i = 0; i < 20; i++) h.Send(c, line);
+        Assert.Equal(12 * 1000, h.Sink.Events.Count); // 120 tokens = 12 lines of 500 characters (2 events each)
+    }
+
+    [Fact]
+    public void CutNeverSplitsASurrogatePair()
+    {
+        var text = new string('a', RemoteControl.MaxText - 1) + "😀";
+        Assert.Equal(RemoteControl.MaxText - 1, RemoteControl.Cut(text, RemoteControl.MaxText).Length);
+        Assert.Equal("abc", RemoteControl.Cut("abc", RemoteControl.MaxText));
+    }
+
+    [Fact]
+    public void PartialKeyBatchReleasesTheModifiers()
+    {
+        var h = new Harness();
+        var (c, _) = h.Client("a");
+        h.Send(c, """{"type":"control","on":true}""");
+        h.Sink.Accept = 2; // Ctrl down, Alt down went in, then the PC stopped taking input
+        h.Send(c, """{"type":"key","vk":84,"mods":["ctrl","alt"]}""");
+        h.Sink.Accept = null;
+        Assert.Equal([InputEvent.Key(0x11, true), InputEvent.Key(0x12, true), InputEvent.Key(0x12, false), InputEvent.Key(0x11, false)], h.Sink.Events);
+    }
+
+    [Fact]
+    public void PartialClickReleasesTheButton()
+    {
+        var h = new Harness();
+        var (c, _) = h.Client("a");
+        h.Send(c, """{"type":"control","on":true}""");
+        h.Sink.Accept = 2; // move + down, not the up
+        h.Send(c, """{"type":"mouse","action":"click","x":0.5,"y":0.5}""");
+        h.Sink.Accept = null;
+        Assert.Equal(InputEvent.Mouse(MouseButton.Left, false), h.Sink.Events[^1]);
     }
 
     [Fact]

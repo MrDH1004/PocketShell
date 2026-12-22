@@ -40,8 +40,15 @@ internal sealed class TrayApp : ApplicationContext
     private readonly string _buildVersion;
     /// <summary>Hint set by a new `psh serve` after a committed update; a restart still requires a newer installed build.</summary>
     private readonly EventWaitHandle _restartEvent;
-    /// <summary>Set by the server when a phone starts remote control of this PC (PC 화면 조작).</summary>
+    /// <summary>Set by the server when remote control of this PC (PC 화면 조작) starts or ends.</summary>
     private readonly EventWaitHandle _remoteControlEvent;
+    /// <summary>The running icon with a red dot: shown for as long as a phone controls the PC.</summary>
+    private readonly Icon _controlIcon;
+    /// <summary>"원격 조작 끊기 (기기)", only while a phone controls.</summary>
+    private readonly ToolStripMenuItem _remoteStop;
+    /// <summary>Name of the controlling device; null when nobody controls.</summary>
+    private string? _remoteName;
+    private int _remoteTicks;
     /// <summary>Since when the installed build differs from this one (fallback restart when the hint was missed).</summary>
     private DateTime? _installedDiffersSince;
     private DateTime _nextRestartTry = DateTime.MinValue;
@@ -66,6 +73,8 @@ internal sealed class TrayApp : ApplicationContext
         _version = _buildVersion.Split('+')[0];
         _runningIcon = LoadIcon("tray-running.ico");
         _stoppedIcon = LoadIcon("tray-stopped.ico");
+        _controlIcon = WithBadge(_runningIcon);
+        _remoteStop = new ToolStripMenuItem("원격 조작 끊기", null, async (_, _) => await StopRemoteAsync()) { Visible = false };
 
         _status = new ToolStripMenuItem { Enabled = false };
         var bold = new Font(SystemFonts.MenuFont ?? Control.DefaultFont, FontStyle.Bold);
@@ -92,7 +101,7 @@ internal sealed class TrayApp : ApplicationContext
         var menu = new ContextMenuStrip();
         menu.Items.AddRange(new ToolStripItem[]
         {
-            _status, new ToolStripSeparator(),
+            _status, _remoteStop, new ToolStripSeparator(),
             pair, new ToolStripMenuItem("프로젝트 폴더…", null, (_, _) => ShowProjects()), _updateNow, new ToolStripSeparator(),
             _serverToggle, settings, help, new ToolStripSeparator(),
             new ToolStripMenuItem("종료 (서버도 중지)", null, async (_, _) => await ExitAsync()),
@@ -157,6 +166,59 @@ internal sealed class TrayApp : ApplicationContext
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { TrayLog.Write(_home, "cannot save the project folder: " + ex.Message); }
     }
 
+    /// <summary>Reads who controls the PC from the server and shows it (icon, tooltip, menu); a balloon when it starts.</summary>
+    private async Task RefreshRemoteAsync()
+    {
+        string? name = null;
+        try
+        {
+            var (status, body) = await LocalApi.SendAsync(_home, _server.Port, HttpMethod.Get, "api/screen/control", timeout: TimeSpan.FromSeconds(3));
+            if (status != 200) return; // an older server: nothing to show
+            if (body.TryGetProperty("active", out var a) && a.ValueKind == System.Text.Json.JsonValueKind.True)
+            {
+                name = LocalApi.Str(body, "name");
+                if (name.Length == 0) name = LocalApi.Str(body, "device");
+                if (name.Length == 0) name = "휴대폰";
+            }
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or TaskCanceledException or UnauthorizedAccessException)
+        {
+            return; // server not reachable right now: keep what is shown
+        }
+        bool started = name != null && _remoteName == null;
+        _remoteName = name;
+        Refresh();
+        if (started) _icon.ShowBalloonTip(5000, Brand.Name, $"폰({name})에서 이 PC를 원격 조작 중입니다. 트레이 메뉴에서 끊을 수 있습니다.", ToolTipIcon.Warning);
+    }
+
+    private async Task StopRemoteAsync()
+    {
+        try
+        {
+            await LocalApi.SendAsync(_home, _server.Port, HttpMethod.Post, "api/screen/control/stop", "{}", TimeSpan.FromSeconds(3));
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or TaskCanceledException or UnauthorizedAccessException)
+        {
+            _icon.ShowBalloonTip(3000, Brand.Name, "원격 조작을 끊지 못했습니다: " + ex.Message, ToolTipIcon.Error);
+        }
+        await RefreshRemoteAsync();
+    }
+
+    /// <summary><paramref name="icon"/> with a red dot in the lower right corner (kept for the app's lifetime).</summary>
+    private static Icon WithBadge(Icon icon)
+    {
+        using var bmp = new Bitmap(32, 32);
+        using (var g = Graphics.FromImage(bmp))
+        {
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            g.DrawIcon(icon, new Rectangle(0, 0, 32, 32));
+            g.FillEllipse(Brushes.Red, 17, 17, 14, 14);
+            using var pen = new Pen(Color.White, 2);
+            g.DrawEllipse(pen, 17, 17, 14, 14);
+        }
+        return Icon.FromHandle(bmp.GetHicon());
+    }
+
     private static Icon LoadIcon(string name)
     {
         using var s = typeof(TrayApp).Assembly.GetManifestResourceStream(name)
@@ -194,8 +256,12 @@ internal sealed class TrayApp : ApplicationContext
         _updateNow.Visible = _updateLatest != null;
         _updateNow.Enabled = running && !_updateBusy;
         _updateNow.Text = $"업데이트 설치 (v{_updateLatest})…";
-        _icon.Icon = running ? _runningIcon : _stoppedIcon;
-        _icon.Text = $"{Brand.Name} — {(running ? "실행 중" : "중지됨")}";
+        if (!running) _remoteName = null;
+        _remoteStop.Visible = _remoteName != null;
+        _remoteStop.Text = $"원격 조작 끊기 ({_remoteName})";
+        _icon.Icon = _remoteName != null ? _controlIcon : running ? _runningIcon : _stoppedIcon;
+        var text = $"{Brand.Name} — {(_remoteName != null ? "폰에서 원격 조작 중" : running ? "실행 중" : "중지됨")}";
+        _icon.Text = text.Length > 63 ? text[..63] : text;
         _lastRunning = running;
     }
 
@@ -204,8 +270,8 @@ internal sealed class TrayApp : ApplicationContext
         if (_busy) return;
         // The hint is a one-shot signal: keep it while the update window still shows "설치 완료".
         if (_restartEvent.WaitOne(0)) _restartHinted = true;
-        if (_remoteControlEvent.WaitOne(0))
-            _icon.ShowBalloonTip(5000, Brand.Name, "폰에서 이 PC를 원격 조작 중입니다.", ToolTipIcon.Warning);
+        // Remote control changed (event), and every 30 s in case an event was missed (tray restarted meanwhile).
+        if (_remoteControlEvent.WaitOne(0) || (_server.IsRunning && ++_remoteTicks % 15 == 0)) await RefreshRemoteAsync();
         if (ShouldRestartForUpdate(hinted: _restartHinted))
         {
             // An open update window first shows "설치 완료" for a moment; the tray then restarts on the new files.

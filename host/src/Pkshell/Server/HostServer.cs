@@ -198,7 +198,8 @@ public sealed class HostServer : IDisposable
         var current = SemVer.TryParse(Version, out var cv) ? cv : SemVer.Parse("0.0.0");
         _update = new UpdateService(_home, current, feed, cfg.AutoUpdate, interval, RunningSessions);
         _remote = new RemoteControl(new Win32InputSink(ScreenFocus.Editable), () => _screen.CurrentMonitor, ClipboardImage.IsSessionLocked,
-            cfg.RemoteControl, (_, on) => { if (on) SignalTrayRemoteControl(); });
+            cfg.RemoteControl, (_, _) => SignalTrayRemoteControl(), deviceActive: who => who == "local" || _auth.Devices.IsActive(who));
+        _screen.MonitorChanged += _remote.MonitorChanged;
         _update.AutoApply = () => { TryBeginApply(force: false, killWorking: false); return Task.CompletedTask; };
 
         Log.Info($"{Brand.Name} {Version} data dir: {_home}");
@@ -596,6 +597,21 @@ public sealed class HostServer : IDisposable
         app.Map("/ws/sessions/{id}", HandleWs);
         app.Map("/ws/tunnel", HandleTunnel);
         app.Map("/ws/screen", HandleScreen);
+        // PC 화면 remote control state for the tray (icon / tooltip / 원격 조작 끊기); this PC only.
+        app.MapGet("/api/screen/control", (HttpContext ctx) =>
+        {
+            if (!AuthOf(ctx).IsLocal) return Error(401, "local token required");
+            var c = _remote.Controller;
+            var name = c == null ? null : _auth.Devices.List().FirstOrDefault(d => d.Id == c.Who)?.Name;
+            return Json(new { active = c != null, device = c?.Who, name });
+        });
+        app.MapPost("/api/screen/control/stop", (HttpContext ctx) =>
+        {
+            if (!AuthOf(ctx).IsLocal) return Error(401, "local token required");
+            bool stopped = _remote.Disconnect();
+            if (stopped) Log.Info("screen: remote control ended from this PC");
+            return Json(new { stopped });
+        });
         return app;
     }
 
@@ -700,7 +716,7 @@ public sealed class HostServer : IDisposable
         }
     }
 
-    /// <summary>The tray shows "폰에서 원격 조작 중" (no tray running: the log line is all there is).</summary>
+    /// <summary>Remote control started or ended: the tray re-reads GET /api/screen/control (no tray running: the log line is all there is).</summary>
     private void SignalTrayRemoteControl()
     {
         if (!EventWaitHandle.TryOpenExisting(Brand.RemoteControlEventName(_port), out var ev)) return;
@@ -1603,6 +1619,7 @@ public sealed class HostServer : IDisposable
         {
             if (!AuthOf(ctx).IsLocal) return Error(401, "local token required");
             if (!_auth.Devices.Revoke(id)) return Error(404, "device not found");
+            _remote.EndForDevice(id); // before the sockets close: no more input from it from now on
             var victims = _conns.Keys.Where(c => c.DeviceId == id).ToList();
             await Task.WhenAll(victims.Select(c => c.CloseAsync(4401, "device revoked")));
             Log.Info($"device revoked: {id} (closed {victims.Count} connection(s))");
@@ -1901,6 +1918,7 @@ public sealed class HostServer : IDisposable
         client.Send(_remote.StateJson(client));
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
         long sent = 0, frames = 0;
+        Task? fromPhone = null;
         try
         {
             var toPhone = Task.Run(async () =>
@@ -1916,7 +1934,7 @@ public sealed class HostServer : IDisposable
                     if (viewer.Queue.Closed) break; // the stream ended for good (its error message went out above)
                 }
             });
-            var fromPhone = Task.Run(async () =>
+            var reader = Task.Run(async () =>
             {
                 var buf = new byte[4096];
                 var msg = new MemoryStream();
@@ -1950,9 +1968,11 @@ public sealed class HostServer : IDisposable
                         }
                         else if (type == "monitor")
                         {
-                            if (root.TryGetProperty("index", out var ix) && ix.TryGetInt32(out var index))
+                            // While a phone controls, only it switches (a drag's coordinates belong to the monitor).
+                            if (root.TryGetProperty("index", out var ix) && ix.TryGetInt32(out var index) && _remote.MaySwitchMonitor(client))
                             {
                                 Log.Info($"screen: viewer {who} switched to monitor {index}");
+                                _remote.MonitorChanged();
                                 _screen.SetMonitor(index);
                             }
                         }
@@ -1960,12 +1980,20 @@ public sealed class HostServer : IDisposable
                     }
                 }
             });
-            await Task.WhenAny(toPhone, fromPhone);
+            fromPhone = reader;
+            await Task.WhenAny(toPhone, reader);
         }
         catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or IOException) { }
         finally
         {
             cts.Cancel();
+            // The reader may still be inside RemoteControl.Handle: let it finish before control ends, so no input
+            // goes in after Leave released the buttons.
+            if (fromPhone != null)
+            {
+                try { await fromPhone; }
+                catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or IOException or ObjectDisposedException) { }
+            }
             _remote.Leave(client);
             _screen.Leave(viewer);
             _conns.TryRemove(conn, out _);

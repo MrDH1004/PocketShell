@@ -67,6 +67,9 @@ public sealed class ScreenStreamer : IDisposable
     public MonitorInfo? CurrentMonitor { get { lock (_gate) return _monitor; } }
     private MonitorInfo? _monitor;
 
+    /// <summary>The streamed monitor became another one (worker thread): remote input releases a drag in progress.</summary>
+    public event Action? MonitorChanged;
+
     /// <summary>Switches every viewer to another monitor (the stream follows the latest choice, like a new viewer's).</summary>
     public void SetMonitor(int monitor)
     {
@@ -259,11 +262,14 @@ public sealed class ScreenStreamer : IDisposable
                 index = m.Index, name = m.Name, x = m.Left, y = m.Top, width = m.Width, height = m.Height, primary = m.Primary, rotation = m.Rotation,
             }),
         });
+        bool changed;
         lock (_gate)
         {
             _hello = hello;
+            changed = _monitor != null && _monitor != cap.Monitor;
             _monitor = cap.Monitor;
         }
+        if (changed) MonitorChanged?.Invoke();
         Broadcast(ScreenPacket.Control(hello));
         SetState("live", null, null);
 

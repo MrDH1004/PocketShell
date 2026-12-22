@@ -64,6 +64,10 @@ class RemoteKeyInput @JvmOverloads constructor(context: Context, attrs: Attribut
             return true
         }
 
+        // Code points: one per character on the PC too (a surrogate pair is one Backspace there).
+        override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean =
+            deleteSurroundingText(beforeLength, afterLength)
+
         override fun sendKeyEvent(event: KeyEvent): Boolean {
             if (event.action == KeyEvent.ACTION_DOWN) bridge?.key(event.keyCode, event.unicodeChar)
             return true

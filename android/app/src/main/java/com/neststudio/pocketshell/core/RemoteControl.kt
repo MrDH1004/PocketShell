@@ -294,6 +294,7 @@ class ImeBridge(private val send: (Out) -> Unit, private val preview: (String) -
             finishComposing()
             send(Out.Key(vk))
         } else if (unicodeChar > 0) {
+            finishComposing() // the composing text comes first, then the typed character
             commit(String(Character.toChars(unicodeChar)))
         }
     }

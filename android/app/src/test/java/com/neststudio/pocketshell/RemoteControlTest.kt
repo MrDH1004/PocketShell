@@ -244,6 +244,15 @@ class RemoteControlTest {
     }
 
     @Test
+    fun typedCharacterKeyCommitsTheComposingTextFirst() {
+        val (b, out, _) = bridge()
+        b.setComposing("가")
+        b.key(29, 'a'.code)
+        assertEquals(listOf(ImeBridge.Out.Text("가"), ImeBridge.Out.Text("a")), out)
+        assertEquals("", b.composing)
+    }
+
+    @Test
     fun stickyModifiersTurnALetterIntoAShortcut() {
         assertJson("""{"type":"key","vk":67,"mods":["ctrl"]}""", RemoteKeys.forText("c", setOf("ctrl")))
         assertJson("""{"type":"key","vk":86,"mods":["ctrl","shift"]}""", RemoteKeys.forText("V", linkedSetOf("shift", "ctrl")))

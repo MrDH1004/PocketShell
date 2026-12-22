@@ -107,6 +107,8 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
     private var imeVisible = false
     /** The keyboard was opened with the key button: a click outside a text field does not close it. */
     private var keyboardManual = false
+    /** Last point sent during a drag (null = no button down on the PC from this phone). */
+    private var dragLast: Pair<Float, Float>? = null
     private var scrollAnchorX = 0f
     private var scrollAnchorY = 0f
     private val holdCheck = Runnable { gestures.holdElapsed(SystemClock.uptimeMillis()) }
@@ -151,15 +153,20 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
             override fun dragStart(x: Float, y: Float) {
                 val p = geometry().toPc(x, y, clamp = true) ?: return
                 dragThrottle.reset()
+                dragLast = p
                 send(ScreenProtocol.mouseMessage("down", p.first, p.second, monitorIndex))
             }
             override fun dragMove(x: Float, y: Float) {
-                if (!dragThrottle.ready(SystemClock.uptimeMillis())) return
+                if (dragLast == null || !dragThrottle.ready(SystemClock.uptimeMillis())) return
                 val p = geometry().toPc(x, y, clamp = true) ?: return
+                dragLast = p
                 send(ScreenProtocol.mouseMessage("move", p.first, p.second, monitorIndex))
             }
             override fun dragEnd(x: Float, y: Float) {
-                val p = geometry().toPc(x, y, clamp = true) ?: return
+                // Always release a button that went down (the PC takes the up even for an old monitor).
+                val last = dragLast ?: return
+                dragLast = null
+                val p = geometry().toPc(x, y, clamp = true) ?: last
                 send(ScreenProtocol.mouseMessage("up", p.first, p.second, monitorIndex))
             }
             override fun scroll(dx: Float, dy: Float) {
@@ -492,7 +499,13 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
     private fun handle(c: ScreenProtocol.Control) {
         when (c) {
             is ScreenProtocol.Control.Hello -> {
-                if (c.index != monitorIndex) zoom.reset() // another monitor: start from the whole picture
+                if (c.index != monitorIndex) {
+                    // Another monitor: end a gesture in progress first (its button-up still goes out for the old one),
+                    // then start from the whole picture.
+                    handler.removeCallbacks(holdCheck)
+                    gestures.cancel()
+                    zoom.reset()
+                }
                 videoW = c.width
                 videoH = c.height
                 monitorIndex = c.index

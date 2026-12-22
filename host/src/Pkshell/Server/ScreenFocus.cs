@@ -20,11 +20,20 @@ internal static class ScreenFocus
         var cls = new StringBuilder(64);
         GetClassNameW(fg, cls, cls.Capacity);
         if (cls.ToString() is "ConsoleWindowClass" or "CASCADIA_HOSTING_WINDOW_CLASS" or "PseudoConsoleWindow") return true;
-        // UI Automation calls into the focused app: a hung app must not hold the socket's reader.
-        var probe = Task.Run(FromAutomation);
+        // UI Automation calls into the focused app: a hung app must not hold the caller. One probe at a time: while
+        // an earlier one still hangs, the answer is unknown (no pile of blocked UIA threads).
+        Task<bool?> probe;
+        lock (Gate)
+        {
+            if (_probe is { IsCompleted: false }) return null;
+            _probe = probe = Task.Run(FromAutomation);
+        }
         if (!probe.Wait(TimeSpan.FromSeconds(1))) return null;
         return probe.Result ?? HasCaret(fg);
     }
+
+    private static readonly object Gate = new();
+    private static Task<bool?>? _probe;
 
     private static bool? FromAutomation()
     {
