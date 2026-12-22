@@ -480,6 +480,9 @@ public final class TerminalEmulator {
             case 1000:
                 return DECSET_BIT_MOUSE_TRACKING_PRESS_RELEASE;
             case 1002:
+            // PocketShell: 1003 (any-event) is 1002 plus motion without a button, which touch never produces. Codex on
+            // Windows (ConPTY) asks for only ?1003;1006h; ignoring it left mouse tracking off, so a scroll sent arrow keys.
+            case 1003:
                 return DECSET_BIT_MOUSE_TRACKING_BUTTON_EVENT;
             case 1004:
                 return DECSET_BIT_SEND_FOCUS_EVENTS;

@@ -10,5 +10,6 @@ Modifications for PocketShell (pkshell):
     remote output bytes are fed to TerminalEmulator.append on the main thread).
   - TerminalSessionClient now refers to RemoteTerminalSession; setTerminalShellPid removed.
   - Gradle build script rewritten (Kotlin DSL, no NDK, no maven-publish).
-  TerminalEmulator / TerminalBuffer / TextStyle / WcWidth are unmodified (truecolor and
+  TerminalEmulator: DECSET 1003 (any-event mouse tracking) turns on button-event tracking
+  (Termux ignored it). TerminalBuffer / TextStyle / WcWidth are unmodified (truecolor and
   wide-character behavior is Termux's).

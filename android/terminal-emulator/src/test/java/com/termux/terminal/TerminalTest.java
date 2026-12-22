@@ -65,6 +65,16 @@ public class TerminalTest extends TerminalTestCase {
 		assertEquals("\033[<0;10;10m", mOutput.getOutputAndClear());
 	}
 
+	/** Codex under ConPTY sends only "?1003;1006h": any-event tracking must turn on wheel reports, not arrow keys. */
+	public void testAnyEventMouseTracking() {
+		withTerminalSized(10, 10).enterString("\033[?1049h\033[?1003;1006h");
+		assertTrue(mTerminal.isMouseTrackingActive());
+		mTerminal.sendMouseEvent(TerminalEmulator.MOUSE_WHEELUP_BUTTON, 3, 4, true);
+		assertEquals("\033[<64;3;4M", mOutput.getOutputAndClear());
+		enterString("\033[?1003l");
+		assertFalse(mTerminal.isMouseTrackingActive());
+	}
+
 	public void testNormalization() throws UnsupportedEncodingException {
 		// int lowerCaseN = 0x006E;
 		// int combiningTilde = 0x0303;
