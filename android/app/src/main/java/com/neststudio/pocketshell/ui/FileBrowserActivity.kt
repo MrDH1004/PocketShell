@@ -89,8 +89,10 @@ class FileBrowserActivity : AppCompatActivity() {
     private var placePaths: Map<String, String> = emptyMap()
     private var agents: List<ProjectAgent>? = null
     private lateinit var toolbar: MaterialToolbar
-    /** Names selected in the current folder (selection mode while not empty). */
+    /** Names selected in the current folder (selection mode while not empty, or while [picking]). */
     private val selected = linkedSetOf<String>()
+    /** Selection mode entered from the toolbar: stays on with nothing selected. */
+    private var picking = false
     private var pcId = ""
     private var baseTitle: CharSequence? = null
     private lateinit var pasteBar: View
@@ -101,7 +103,7 @@ class FileBrowserActivity : AppCompatActivity() {
     private lateinit var navUp: View
 
     private val atTop get() = pcMode && current.isEmpty()
-    private val selecting get() = selected.isNotEmpty()
+    private val selecting get() = picking || selected.isNotEmpty()
 
     private val pickUpload = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) upload(uris)
@@ -165,6 +167,8 @@ class FileBrowserActivity : AppCompatActivity() {
         }
         toolbar.menu.add(0, MENU_SORT, 1, R.string.files_sort).setIcon(R.drawable.ic_sort)
             .setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS)
+        toolbar.menu.add(0, MENU_SELECT, 2, R.string.files_select_many).setIcon(R.drawable.ic_checklist)
+            .setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS)
         toolbar.menu.add(0, MENU_UPLOAD, 2, R.string.files_upload).setIcon(R.drawable.ic_upload)
             .setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS)
         toolbar.menu.add(0, MENU_NEW_FOLDER, 3, R.string.files_new_folder).setIcon(R.drawable.ic_new_folder)
@@ -190,6 +194,7 @@ class FileBrowserActivity : AppCompatActivity() {
             when (it.itemId) {
                 MENU_OPEN_HERE -> chooseLaunch(current)
                 MENU_SORT -> chooseSort()
+                MENU_SELECT -> { picking = true; updateMode() }
                 MENU_UPLOAD -> { com.neststudio.pocketshell.net.TailscaleControl.holdForPicker(); pickUpload.launch(arrayOf("*/*")) }
                 MENU_NEW_FOLDER -> newFolder()
                 MENU_NEW_FILE -> newFile()
@@ -430,6 +435,7 @@ class FileBrowserActivity : AppCompatActivity() {
     /** Shows [path] without touching the history (back / forward). */
     private fun go(path: String) {
         current = path
+        picking = false
         selected.clear()
         // A name filter is for one folder: going elsewhere with it would hide the new folder's items.
         toolbar.menu.findItem(MENU_SEARCH)?.collapseActionView()
@@ -558,6 +564,7 @@ class FileBrowserActivity : AppCompatActivity() {
     }
 
     private fun clearSelection() {
+        picking = false
         selected.clear()
         updateMode()
     }
@@ -571,11 +578,14 @@ class FileBrowserActivity : AppCompatActivity() {
         val n = selected.size
         val menu = toolbar.menu
         menu.setGroupVisible(1, selecting)
+        // Entered from the toolbar with nothing picked yet: only "select all" applies.
+        for (id in intArrayOf(MENU_DOWNLOAD, MENU_COPY, MENU_CUT, MENU_DELETE)) menu.findItem(id)?.isVisible = n > 0
         menu.findItem(MENU_RENAME)?.isVisible = n == 1
         menu.findItem(MENU_MORE)?.isVisible = n == 1
         menu.findItem(MENU_SEARCH)?.let { it.isVisible = !selecting || it.isActionViewExpanded }
         menu.findItem(MENU_SORT)?.isVisible = !selecting
         menu.findItem(MENU_REFRESH)?.isVisible = !selecting
+        menu.findItem(MENU_SELECT)?.isVisible = !selecting && !atTop
         menu.findItem(MENU_UPLOAD)?.isVisible = !selecting && !atTop
         menu.findItem(MENU_NEW_FOLDER)?.isVisible = !selecting && !atTop
         menu.findItem(MENU_NEW_FILE)?.isVisible = !selecting && !atTop
@@ -1033,6 +1043,7 @@ class FileBrowserActivity : AppCompatActivity() {
         private const val MENU_SELECT_ALL = 12
         private const val MENU_DOWNLOAD = 13
         private const val MENU_NEW_FILE = 14
+        private const val MENU_SELECT = 15
         private const val NL = "\n"
         private const val EXTRA_PC = "pc"
         const val RESULT_PATH = "path"

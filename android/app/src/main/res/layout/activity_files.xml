@@ -10,6 +10,7 @@
         android:id="@+id/toolbar"
         android:layout_width="match_parent"
         android:layout_height="?attr/actionBarSize"
+        app:theme="@style/ThemeOverlay.Pkshell.FilesToolbar"
         app:title="@string/files_title" />
 
     <!-- Back / forward (visited folders) / up, then breadcrumbs: project root › folder › folder (each tappable) -->

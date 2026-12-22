@@ -53,6 +53,17 @@
         <item name="titleTextColor">@color/text_primary</item>
     </style>
 
+    <!-- File browser: narrower action buttons, so the title keeps room beside four icons on a 360dp phone. -->
+    <style name="ThemeOverlay.Pkshell.FilesToolbar" parent="">
+        <item name="actionButtonStyle">@style/Widget.Pkshell.ActionButton.Narrow</item>
+    </style>
+
+    <style name="Widget.Pkshell.ActionButton.Narrow" parent="Widget.AppCompat.ActionButton">
+        <item name="android:minWidth">40dp</item>
+        <item name="android:paddingStart">8dp</item>
+        <item name="android:paddingEnd">8dp</item>
+    </style>
+
     <style name="TextAppearance.Pkshell.Title" parent="TextAppearance.Material3.TitleLarge">
         <item name="android:textSize">20sp</item>
         <item name="android:fontFamily">sans-serif-medium</item>

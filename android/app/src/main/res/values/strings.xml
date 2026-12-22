@@ -186,6 +186,7 @@
     <string name="files_select_done">선택 끝내기</string>
     <string name="files_select_all">모두 선택</string>
     <string name="files_select">선택</string>
+    <string name="files_select_many">여러 개 선택</string>
     <string name="files_new_folder_in">이 폴더에 새 폴더</string>
     <string name="files_new_file_in">이 폴더에 새 파일</string>
     <string name="files_new_file">새 파일</string>
