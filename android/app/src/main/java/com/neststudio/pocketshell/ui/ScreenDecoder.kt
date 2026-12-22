@@ -34,6 +34,8 @@ class ScreenDecoder(
     private var codec: MediaCodec? = null
     private var width = 0
     private var height = 0
+    /** KEY_MAX_INPUT_SIZE of the codec: a key frame larger than this configures it again with room for it. */
+    private var maxInput = 0
     private var shown = false
     private var failures = 0
     private val thread = Thread(::loop, "screen-decoder").apply { start() }
@@ -63,7 +65,8 @@ class ScreenDecoder(
 
     private fun feed(item: Item) {
         val h = item.header
-        if (codec == null || h.width != width || h.height != height) {
+        val len = item.data.size - ScreenProtocol.HEADER_SIZE
+        if (codec == null || h.width != width || h.height != height || (h.key && len > maxInput)) {
             if (!h.key || !configure(item)) return
         }
         val c = codec ?: return
@@ -76,8 +79,9 @@ class ScreenDecoder(
                 return
             }
             val buf = c.getInputBuffer(idx) ?: return
-            val len = item.data.size - ScreenProtocol.HEADER_SIZE
             if (len > buf.capacity()) {
+                // The codec gave less room than asked: the next key frame this large configures it again.
+                maxInput = minOf(maxInput, buf.capacity())
                 c.queueInputBuffer(idx, 0, 0, h.timestampUs, 0)
                 queue.resetToKey()
                 requestKeyFrame()
@@ -99,7 +103,9 @@ class ScreenDecoder(
             format.setByteBuffer("csd-0", ByteBuffer.wrap(sps))
             format.setByteBuffer("csd-1", ByteBuffer.wrap(pps))
         }
-        format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxOf(h.width * h.height, 1 shl 20))
+        // A full-screen change can make a key frame bigger than width x height bytes: leave half again its size.
+        val input = maxOf(h.width * h.height, 1 shl 20, (item.data.size - ScreenProtocol.HEADER_SIZE) * 3 / 2)
+        format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, input)
         if (Build.VERSION.SDK_INT >= 30) format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
         var c: MediaCodec? = null
         return try {
@@ -109,6 +115,7 @@ class ScreenDecoder(
             codec = c
             width = h.width
             height = h.height
+            maxInput = input
             shown = false
             Log.i(TAG, "decoder ${c.name} configured for ${h.width}x${h.height}")
             true

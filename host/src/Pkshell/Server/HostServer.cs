@@ -1846,6 +1846,8 @@ public sealed class HostServer : IDisposable
     private async Task HandleScreen(HttpContext ctx)
     {
         if (!ctx.WebSockets.IsWebSocketRequest) { ctx.Response.StatusCode = 400; return; }
+        // AuthMiddleware already refuses guests (ShareAccess has no /ws/screen); checked here too since a share must never see the desktop.
+        if (AuthOf(ctx).IsGuest) { ctx.Response.StatusCode = 403; return; }
         if (ClipboardImage.IsSessionLocked())
         {
             Log.Warn("screen: pc locked");
@@ -1869,7 +1871,18 @@ public sealed class HostServer : IDisposable
             await conn.CloseAsync(4401, "device revoked");
             return;
         }
-        var viewer = _screen.Join(options);
+        ScreenViewer viewer;
+        try
+        {
+            viewer = _screen.Join(options);
+        }
+        catch (ObjectDisposedException)
+        {
+            // The host is shutting down.
+            _conns.TryRemove(conn, out _);
+            await conn.CloseAsync((int)WebSocketCloseStatus.EndpointUnavailable, "host stopping");
+            return;
+        }
         Log.Info($"screen: viewer {who} joined ({options.MaxSize}px, {options.Fps} fps, monitor {options.Monitor}); {_screen.ViewerCount} watching");
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
         long sent = 0, frames = 0;
@@ -1885,18 +1898,25 @@ public sealed class HostServer : IDisposable
                         await conn.SendAsync(p.Data, p.Text, cts.Token);
                         if (!p.Text) { sent += p.Data.Length; frames++; }
                     }
+                    if (viewer.Queue.Closed) break; // the stream ended for good (its error message went out above)
                 }
             });
             var fromPhone = Task.Run(async () =>
             {
                 var buf = new byte[1024];
+                long lastKey = 0;
                 while (!cts.IsCancellationRequested)
                 {
                     var res = await ws.ReceiveAsync(buf, cts.Token);
                     if (res.MessageType == WebSocketMessageType.Close) break;
+                    // Key frames are large: one per viewer every 500 ms at most, whatever the phone sends.
                     if (res.MessageType == WebSocketMessageType.Text && res.EndOfMessage
-                        && Encoding.UTF8.GetString(buf, 0, res.Count).Contains("\"keyframe\"", StringComparison.Ordinal))
+                        && Encoding.UTF8.GetString(buf, 0, res.Count).Contains("\"keyframe\"", StringComparison.Ordinal)
+                        && Environment.TickCount64 - lastKey >= 500)
+                    {
+                        lastKey = Environment.TickCount64;
                         _screen.RequestKeyFrame();
+                    }
                 }
             });
             await Task.WhenAny(toPhone, fromPhone);

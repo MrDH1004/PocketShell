@@ -7,9 +7,12 @@ using Vortice.DXGI;
 namespace Pkshell.Core.Screen;
 
 /// <summary>The desktop cannot be duplicated right now (secure desktop: lock screen, UAC prompt; mode change).</summary>
-public sealed class DesktopUnavailableException(string message, int hresult) : Exception(message)
+public sealed class DesktopUnavailableException(string message, int hresult, bool noDisplay = false) : Exception(message)
 {
     public int Code { get; } = hresult;
+
+    /// <summary>Nothing is shown at all (no monitor attached, remote desktop session disconnected), not a secure desktop.</summary>
+    public bool NoDisplay { get; } = noDisplay || hresult == DesktopCapture.DxgiSessionDisconnected;
 }
 
 /// <summary>
@@ -25,7 +28,9 @@ public sealed unsafe class DesktopCapture : IDisposable
     public static readonly int DxgiWaitTimeout = unchecked((int)0x887A0027);
     public static readonly int DxgiAccessLost = unchecked((int)0x887A0026);
     public static readonly int EAccessDenied = unchecked((int)0x80070005);
-    private const int NvTexturePool = 4;
+    public static readonly int DxgiSessionDisconnected = unchecked((int)0x887A0028);
+    /// <summary>NV12 textures converted into in turn; the hardware encoder may still read the last few (see the caller).</summary>
+    public const int NvTexturePool = 8;
 
     private readonly IDXGIOutputDuplication _dup;
     private readonly ID3D11Texture2D _bgra;
@@ -38,11 +43,16 @@ public sealed unsafe class DesktopCapture : IDisposable
     private readonly ID3D11VideoProcessorOutputView[] _outputs = new ID3D11VideoProcessorOutputView[NvTexturePool];
     private int _next;
     private readonly Vortice.RawRect _desktopRect;
+    /// <summary>DXGI_MODE_ROTATION of the monitor; the duplicated image comes unrotated (the panel's own orientation).</summary>
+    private readonly int _rotation;
+    /// <summary>Size of the duplicated (unrotated) image.</summary>
+    private readonly int _texWidth, _texHeight;
     private IntPtr _gdiDc, _gdiBitmap, _gdiOld, _gdiBits;
 
     public ID3D11Device Device { get; }
     public ID3D11DeviceContext Context { get; }
     public string MonitorName { get; }
+    /// <summary>The desktop's size as seen on the monitor (rotation applied).</summary>
     public int SourceWidth { get; }
     public int SourceHeight { get; }
     public int Width { get; }
@@ -77,20 +87,22 @@ public sealed unsafe class DesktopCapture : IDisposable
             {
                 _dup = output1.DuplicateOutput(Device);
             }
-            catch (SharpGenException ex) when (ex.HResult == EAccessDenied || ex.HResult == DxgiAccessLost
+            catch (SharpGenException ex) when (ex.HResult == EAccessDenied || ex.HResult == DxgiAccessLost || ex.HResult == DxgiSessionDisconnected
                                                || ex.HResult == unchecked((int)0x887A0022) /* NOT_CURRENTLY_AVAILABLE */)
             {
                 throw new DesktopUnavailableException($"DuplicateOutput: 0x{ex.HResult:X8}", ex.HResult);
             }
             var dd = _dup.Description;
-            SourceWidth = (int)dd.ModeDescription.Width;
-            SourceHeight = (int)dd.ModeDescription.Height;
+            _rotation = (int)dd.Rotation;
+            _texWidth = (int)dd.ModeDescription.Width;
+            _texHeight = (int)dd.ModeDescription.Height;
+            (SourceWidth, SourceHeight) = Sideways(_rotation) ? (_texHeight, _texWidth) : (_texWidth, _texHeight);
             (Width, Height) = ScreenProtocol.FitSize(SourceWidth, SourceHeight, maxSize);
 
             _bgra = Device.CreateTexture2D(new Texture2DDescription
             {
-                Width = (uint)SourceWidth,
-                Height = (uint)SourceHeight,
+                Width = (uint)_texWidth,
+                Height = (uint)_texHeight,
                 MipLevels = 1,
                 ArraySize = 1,
                 Format = Format.B8G8R8A8_UNorm,
@@ -105,8 +117,8 @@ public sealed unsafe class DesktopCapture : IDisposable
             {
                 InputFrameFormat = VideoFrameFormat.Progressive,
                 InputFrameRate = new Rational(60, 1),
-                InputWidth = (uint)SourceWidth,
-                InputHeight = (uint)SourceHeight,
+                InputWidth = (uint)_texWidth,
+                InputHeight = (uint)_texHeight,
                 OutputFrameRate = new Rational(60, 1),
                 OutputWidth = (uint)Width,
                 OutputHeight = (uint)Height,
@@ -143,7 +155,10 @@ public sealed unsafe class DesktopCapture : IDisposable
             _videoContext.VideoProcessorSetOutputColorSpace1(_vp, ColorSpaceType.YcbcrStudioG22LeftP709);
             _videoContext.VideoProcessorSetStreamFrameFormat(_vp, 0, VideoFrameFormat.Progressive);
             _videoContext.VideoProcessorSetStreamAutoProcessingMode(_vp, 0, false);
-            _videoContext.VideoProcessorSetStreamSourceRect(_vp, 0, true, new Vortice.RawRect(0, 0, SourceWidth, SourceHeight));
+            _videoContext.VideoProcessorSetStreamSourceRect(_vp, 0, true, new Vortice.RawRect(0, 0, _texWidth, _texHeight));
+            // Rotated monitor: turn the panel-oriented image the same way the monitor does (the rects stay in input /
+            // output coordinates).
+            if (VpRotation(_rotation) is { } r) _videoContext.VideoProcessorSetStreamRotation(_vp, 0, true, r);
             _videoContext.VideoProcessorSetStreamDestRect(_vp, 0, true, new Vortice.RawRect(0, 0, Width, Height));
             _videoContext.VideoProcessorSetOutputTargetRect(_vp, true, new Vortice.RawRect(0, 0, Width, Height));
             disposables.Clear();
@@ -166,13 +181,16 @@ public sealed unsafe class DesktopCapture : IDisposable
     {
         var r = _dup.AcquireNextFrame((uint)Math.Max(0, timeoutMs), out var info, out var resource);
         if (r.Code == DxgiWaitTimeout) return false;
-        if (r.Code == DxgiAccessLost || r.Code == EAccessDenied) throw new DesktopUnavailableException($"AcquireNextFrame: 0x{r.Code:X8}", r.Code);
+        if (r.Code == DxgiAccessLost || r.Code == EAccessDenied || r.Code == DxgiSessionDisconnected) throw new DesktopUnavailableException($"AcquireNextFrame: 0x{r.Code:X8}", r.Code);
         r.CheckError();
         try
         {
             // Only the mouse moved (no new image): nothing to copy. The pointer is not drawn into the stream.
             if (info.LastPresentTime == 0 || resource == null) return false;
             using var tex = resource.QueryInterface<ID3D11Texture2D>();
+            var td = tex.Description;
+            if (td.Width != _texWidth || td.Height != _texHeight)
+                throw new InvalidOperationException($"desktop image {td.Width}x{td.Height}, expected {_texWidth}x{_texHeight} (rotation {_rotation})");
             Context.CopyResource(_bgra, tex);
             HasImage = true;
             return true;
@@ -186,7 +204,8 @@ public sealed unsafe class DesktopCapture : IDisposable
 
     /// <summary>
     /// Reads the monitor through GDI into the BGRA texture (the duplication has not delivered a picture yet).
-    /// False when GDI fails or the monitor's desktop area does not match the duplication's size (rotation, DPI).
+    /// GDI reads the desktop as seen (rotated); it is turned back to the panel's orientation like the duplication's image.
+    /// False when GDI fails or the monitor's desktop area does not match the duplication's size (DPI).
     /// </summary>
     public bool CaptureGdi()
     {
@@ -206,7 +225,15 @@ public sealed unsafe class DesktopCapture : IDisposable
             }
             if (!BitBlt(_gdiDc, 0, 0, w, h, screen, _desktopRect.Left, _desktopRect.Top, 0x00CC0020 /* SRCCOPY */)) return false;
             GdiFlush();
-            Context.UpdateSubresource(new MappedSubresource { DataPointer = _gdiBits, RowPitch = (uint)(w * 4) }, _bgra, 0);
+            if (VpRotation(_rotation) == null)
+                Context.UpdateSubresource(new MappedSubresource { DataPointer = _gdiBits, RowPitch = (uint)(w * 4) }, _bgra, 0);
+            else
+            {
+                var native = new uint[_texWidth * _texHeight];
+                RotateToPanel(new ReadOnlySpan<uint>((void*)_gdiBits, w * h), w, h, native, _rotation);
+                fixed (uint* p = native)
+                    Context.UpdateSubresource(new MappedSubresource { DataPointer = (IntPtr)p, RowPitch = (uint)(_texWidth * 4) }, _bgra, 0);
+            }
             HasImage = true;
             return true;
         }
@@ -214,6 +241,41 @@ public sealed unsafe class DesktopCapture : IDisposable
         {
             ReleaseDC(IntPtr.Zero, screen);
             ReleaseGdi(); // a one-off read: the 14 MB DIB is not kept
+        }
+    }
+
+    private static bool Sideways(int rotation) => rotation is 2 or 4; // DXGI_MODE_ROTATION_ROTATE90 / ROTATE270
+
+    /// <summary>The video processor rotation (clockwise) that shows the panel-oriented image as the desktop; null for none.</summary>
+    internal static VideoProcessorRotation? VpRotation(int dxgiRotation) => dxgiRotation switch
+    {
+        2 => VideoProcessorRotation.Rotation90,
+        3 => VideoProcessorRotation.Rotation180,
+        4 => VideoProcessorRotation.Rotation270,
+        _ => null,
+    };
+
+    /// <summary>
+    /// The inverse of <see cref="VpRotation"/> on pixels: <paramref name="desktop"/> (<paramref name="dw"/>x<paramref name="dh"/>,
+    /// as seen) turned back into the panel's orientation, so that rotating <paramref name="panel"/> clockwise by the
+    /// monitor's rotation gives the desktop again.
+    /// </summary>
+    internal static void RotateToPanel(ReadOnlySpan<uint> desktop, int dw, int dh, Span<uint> panel, int dxgiRotation)
+    {
+        bool sideways = Sideways(dxgiRotation);
+        int pw = sideways ? dh : dw, ph = sideways ? dw : dh;
+        for (int y = 0; y < ph; y++)
+        for (int x = 0; x < pw; x++)
+        {
+            // Clockwise 90: panel (x, y) lands on desktop (ph-1-y, x); 180: (pw-1-x, ph-1-y); 270: (y, pw-1-x).
+            var (sx, sy) = dxgiRotation switch
+            {
+                2 => (ph - 1 - y, x),
+                3 => (pw - 1 - x, ph - 1 - y),
+                4 => (y, pw - 1 - x),
+                _ => (x, y),
+            };
+            panel[y * pw + x] = desktop[sy * dw + sx];
         }
     }
 
@@ -274,7 +336,7 @@ public sealed unsafe class DesktopCapture : IDisposable
             if (!used) adapter.Dispose();
         }
         var ordered = all.OrderByDescending(x => x.Primary).ToList();
-        if (ordered.Count == 0) throw new DesktopUnavailableException("no monitor attached to the desktop", 0);
+        if (ordered.Count == 0) throw new DesktopUnavailableException("no monitor attached to the desktop", 0, noDisplay: true);
         var pick = ordered[Math.Clamp(monitor, 0, ordered.Count - 1)];
         // The caller owns the picked pair; every other output and adapter is released here.
         var adapters = new HashSet<IDXGIAdapter1>(ReferenceEqualityComparer.Instance);

@@ -122,6 +122,8 @@ public class ShareTests
     [InlineData("GET", "/api/shares", false, false)]
     [InlineData("POST", "/api/update/apply", false, false)]
     [InlineData("GET", "/ws/tunnel", false, false)]
+    [InlineData("GET", "/ws/screen", false, false)]
+    [InlineData("GET", "/ws/screen", true, false)]
     [InlineData("GET", "/api/devices", false, false)]
     [InlineData("GET", "/api/sessions/s1x", false, false)]
     public void GuestReachesOnlyItsSession(string method, string path, bool readOnly, bool allowed)

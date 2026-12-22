@@ -87,10 +87,14 @@ public sealed unsafe class H264Encoder : IDisposable
     private bool _providesSamples;
     private int _outputSize;
     private int _needInput;
+    private int _inFlight;
     private byte[] _parameterSets = Array.Empty<byte>();
 
     public string Name { get; private set; } = "";
     public bool Hardware { get; private set; }
+
+    /// <summary>Frames given to the hardware encoder whose output has not come back yet (it may still read their texture).</summary>
+    public int InFlight => _inFlight;
 
     private H264Encoder(ID3D11Device device, ID3D11DeviceContext context, int width, int height, int fps)
     {
@@ -125,16 +129,12 @@ public sealed unsafe class H264Encoder : IDisposable
                     for (int j = i + 1; j < candidates.Count; j++) candidates[j].Dispose();
                     return enc;
                 }
-                catch (SharpGenException ex)
+                catch (Exception ex)
                 {
-                    errors.Add($"{name}: 0x{ex.HResult:X8}");
-                    log($"screen: encoder {name} ({(hw ? "hw" : "sw")}) unusable: 0x{ex.HResult:X8} {ex.Message}");
-                    enc.Dispose();
-                }
-                catch (InvalidOperationException ex)
-                {
-                    errors.Add($"{name}: {ex.Message}");
-                    log($"screen: encoder {name} ({(hw ? "hw" : "sw")}) unusable: {ex.Message}");
+                    // Any failure only rules out this candidate: it is released at once (hardware encoder sessions
+                    // are limited) and the next one is tried, so every candidate ends up returned or disposed.
+                    errors.Add($"{name}: 0x{ex.HResult:X8} {ex.Message}");
+                    log($"screen: encoder {name} ({(hw ? "hw" : "sw")}) unusable: {ex.GetType().Name} 0x{ex.HResult:X8} {ex.Message}");
                     enc.Dispose();
                 }
             }
@@ -316,6 +316,7 @@ public sealed unsafe class H264Encoder : IDisposable
         if (Hardware)
         {
             _needInput--;
+            _inFlight++;
             Pump(output);
         }
         else
@@ -388,6 +389,7 @@ public sealed unsafe class H264Encoder : IDisposable
             }
             Check(hr, "ProcessOutput");
             if (buf.Sample == IntPtr.Zero) return true;
+            if (_inFlight > 0) _inFlight--;
             IMFSample sample = own ?? new IMFSample(buf.Sample);
             try
             {

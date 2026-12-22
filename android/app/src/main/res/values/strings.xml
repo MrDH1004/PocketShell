@@ -551,6 +551,7 @@
     <string name="screen_locked_msg">PC 화면이 잠겨 있습니다. PC에 로그인(잠금 해제) 후 다시 연결하세요</string>
     <string name="screen_locked">PC가 잠겨 있습니다. 잠금을 해제하면 다시 보입니다</string>
     <string name="screen_paused">PC에 보안 화면(사용자 계정 컨트롤 등)이 떠 있어 잠시 보이지 않습니다</string>
+    <string name="screen_no_display">PC에 출력 중인 화면이 없습니다(모니터 연결 해제, 원격 데스크톱 연결 끊김 등). 화면이 다시 켜지면 보입니다</string>
     <string name="screen_saver">PC 화면 보호기가 실행 중이라 보이지 않습니다. PC에서 마우스나 키보드를 움직이면 다시 보입니다</string>
     <string name="screen_host_error">PC에서 화면을 가져오지 못해 다시 시도하는 중입니다\n%1$s</string>
     <string name="screen_failed">PC 화면에 연결하지 못했습니다</string>

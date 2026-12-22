@@ -29,6 +29,7 @@ public sealed class ScreenFrameQueue
     private readonly SemaphoreSlim _signal = new(0, 1);
     private bool _waitKey = true;
     private int _frames;
+    private bool _closed;
 
     public ScreenFrameQueue(int capacity = 3)
     {
@@ -40,10 +41,21 @@ public sealed class ScreenFrameQueue
 
     public int Count { get { lock (_gate) return _q.Count; } }
 
+    /// <summary>The stream ended for good (see <see cref="Close"/>): send what is queued, then close the connection.</summary>
+    public bool Closed { get { lock (_gate) return _closed; } }
+
+    /// <summary>Ends the stream for this viewer: nothing more is queued and a waiter wakes up.</summary>
+    public void Close()
+    {
+        lock (_gate) _closed = true;
+        Signal();
+    }
+
     public OfferResult Offer(ScreenPacket p)
     {
         lock (_gate)
         {
+            if (_closed) return OfferResult.DroppedWaitingKey;
             if (p.Text) Enqueue(p);
             else if (p.Key)
             {
@@ -59,11 +71,16 @@ public sealed class ScreenFrameQueue
             }
             else Enqueue(p);
         }
+        Signal();
+        return OfferResult.Queued;
+    }
+
+    private void Signal()
+    {
         if (_signal.CurrentCount == 0)
         {
             try { _signal.Release(); } catch (SemaphoreFullException) { /* raced with another offer: already signalled */ }
         }
-        return OfferResult.Queued;
     }
 
     public bool TryTake(out ScreenPacket? p)

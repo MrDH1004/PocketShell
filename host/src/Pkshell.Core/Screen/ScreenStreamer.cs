@@ -47,6 +47,8 @@ public sealed class ScreenStreamer : IDisposable
     private string? _hello;
     private string? _state;
     private bool _disposed;
+    /// <summary>Failures in a row (worker thread only); cleared once a pipeline delivers a frame.</summary>
+    private int _failures, _unavailable;
 
     public ScreenStreamer(Func<bool> isSessionLocked) => _isSessionLocked = isSessionLocked;
 
@@ -80,20 +82,26 @@ public sealed class ScreenStreamer : IDisposable
                 _worker.Start();
             }
         }
-        _wake.Set();
+        Wake();
         return v;
     }
 
     public void Leave(ScreenViewer v)
     {
         lock (_gate) _viewers.Remove(v);
-        _wake.Set();
+        Wake();
     }
 
     public void RequestKeyFrame()
     {
         Interlocked.Exchange(ref _keyRequested, 1);
-        _wake.Set();
+        Wake();
+    }
+
+    private void Wake()
+    {
+        try { _wake.Set(); }
+        catch (ObjectDisposedException) { /* after Dispose: the worker is gone */ }
     }
 
     /// <summary>True when the worker should end (no viewer left); also hands it the options to use.</summary>
@@ -148,45 +156,60 @@ public sealed class ScreenStreamer : IDisposable
         {
             MediaFactory.MFStartup(useLightVersion: true).CheckError(); // MFSTARTUP_LITE: no network sources
             mfStarted = true;
-            int failures = 0, unavailable = 0;
+            _failures = _unavailable = 0;
             while (!ShouldEnd(out var options))
             {
                 try
                 {
                     RunPipeline(options);
-                    failures = unavailable = 0;
+                    _failures = _unavailable = 0;
                 }
                 catch (DesktopUnavailableException ex)
                 {
                     // ACCESS_LOST also comes with a display mode change or a full-screen switch: those work again at
                     // once, so only a second failure in a row is reported to the viewers.
-                    if (++unavailable == 1) Log.Info($"screen: desktop duplication unavailable ({ex.Message}); retrying");
+                    if (++_unavailable == 1) Log.Info($"screen: desktop duplication unavailable ({ex.Message}); retrying");
                     else
                     {
-                        var (state, text) = _isSessionLocked() ? ("locked", "PC가 잠겨 있음")
+                        var (state, text) = ex.NoDisplay ? ("nodisplay", "PC에 출력 중인 화면 없음(모니터 연결 해제·원격 데스크톱 연결 끊김 등)")
+                            : _isSessionLocked() ? ("locked", "PC가 잠겨 있음")
                             : ScreenSaverRunning() ? ("screensaver", "PC 화면 보호기 실행 중")
                             : ("paused", "PC 보안 화면(사용자 계정 컨트롤 등) 표시 중");
                         SetState(state, text, $"desktop unavailable ({ex.Message})");
                     }
                     // Each try creates a D3D device: back off to every 2 s while the PC stays locked.
-                    _wake.WaitOne(unavailable == 1 ? 100 : Math.Min(2000, 250 * unavailable));
+                    _wake.WaitOne(_unavailable == 1 ? 100 : Math.Min(2000, 250 * _unavailable));
                 }
                 catch (Exception ex)
                 {
                     // Worker thread boundary: anything escaping here would end the host process. D3D/MF errors
                     // (SharpGenException with the HRESULT) are the expected ones; the stream retries with back-off.
-                    failures++;
+                    _failures++;
                     Log.Error($"screen: capture/encode failed ({ex.GetType().Name} 0x{ex.HResult:X8}): {ex.Message}");
                     SetState("error", ex.Message, null);
-                    _wake.WaitOne(TimeSpan.FromSeconds(Math.Min(10, failures * 2)));
+                    _wake.WaitOne(TimeSpan.FromSeconds(Math.Min(10, _failures * 2)));
                 }
             }
         }
         catch (SharpGenException ex)
         {
+            // Terminal: without Media Foundation nothing can be streamed. Every viewer gets the error and is closed.
             Log.Error($"screen: Media Foundation start failed: 0x{ex.HResult:X8} {ex.Message}");
-            lock (_gate) _worker = null;
-            Broadcast(ScreenPacket.Control(StateJson("error", ex.Message)));
+            var error = ScreenPacket.Control(StateJson("error", ex.Message));
+            List<ScreenViewer> viewers;
+            lock (_gate)
+            {
+                _worker = null;
+                _hello = null;
+                _state = null;
+                viewers = _viewers.ToList();
+                _viewers.Clear();
+            }
+            foreach (var v in viewers)
+            {
+                v.Queue.Offer(error);
+                v.Queue.Close();
+            }
         }
         finally
         {
@@ -222,7 +245,7 @@ public sealed class ScreenStreamer : IDisposable
         long freq = Stopwatch.Frequency, interval = freq / options.Fps, refresh = freq; // re-send the picture at least once a second
         long start = Stopwatch.GetTimestamp(), next = start, lastEncode = long.MinValue / 2;
         long lastGdi = long.MinValue / 2, lastWake = long.MinValue / 2;
-        bool dirty = false, key = true;
+        bool dirty = false, key = true, gdiWarned = false, delivered = false;
         while (!OptionsChanged(options))
         {
             long now = Stopwatch.GetTimestamp();
@@ -246,9 +269,20 @@ public sealed class ScreenStreamer : IDisposable
             {
                 lastGdi = now;
                 if (cap.CaptureGdi()) dirty = true;
-                else Log.Warn("screen: GDI read of the first picture failed");
+                else if (!gdiWarned)
+                {
+                    gdiWarned = true;
+                    Log.Warn("screen: GDI read of the first picture failed (waiting for the first desktop update)");
+                }
             }
             if (!cap.HasImage || !(dirty || key || now - lastEncode >= refresh)) continue;
+            // The hardware encoder reads the NV12 texture later, on its own thread: never convert into a pool texture
+            // it may still hold. An encoder that stops returning frames is recreated.
+            if (enc.InFlight >= DesktopCapture.NvTexturePool - 2)
+            {
+                if (now - lastEncode > 3 * freq) throw new InvalidOperationException($"encoder stalled ({enc.InFlight} frames in flight)");
+                continue;
+            }
             var nv12 = cap.ConvertToNv12();
             long ts100 = (now - start) * 10_000_000 / freq;
             if (enc.Encode(nv12, ts100, key, output))
@@ -257,6 +291,11 @@ public sealed class ScreenStreamer : IDisposable
                 key = false;
                 lastEncode = now;
                 Interlocked.Increment(ref _frames);
+            }
+            if (!delivered && output.Count > 0)
+            {
+                delivered = true;
+                _failures = _unavailable = 0; // working again: the next failure backs off from the start
             }
             Dispatch(output, cap.Width, cap.Height);
         }
@@ -308,7 +347,8 @@ public sealed class ScreenStreamer : IDisposable
             _viewers.Clear();
             t = _lastWorker;
         }
-        _wake.Set();
-        t?.Join(TimeSpan.FromSeconds(5));
+        Wake();
+        // A worker that does not end in time still waits on _wake: it is only released once the worker is gone.
+        if (t == null || t.Join(TimeSpan.FromSeconds(5))) _wake.Dispose();
     }
 }

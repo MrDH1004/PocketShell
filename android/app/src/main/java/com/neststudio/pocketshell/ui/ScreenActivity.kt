@@ -130,13 +130,14 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         val dm = resources.displayMetrics
         val maxSize = maxOf(dm.widthPixels, dm.heightPixels).coerceIn(720, ScreenProtocol.DEFAULT_MAX_SIZE)
         connectJob = lifecycleScope.launch {
+            // Cancelling (stop) does not interrupt the blocking open, and withContext then drops its result: the socket
+            // is kept here so that one opened for a screen already left is always closed (else the PC keeps streaming).
+            var opened: ScreenSocket? = null
             try {
-                val s = withContext(Dispatchers.IO) { api.openScreen(maxSize, ScreenProtocol.DEFAULT_FPS, listener) }
-                if (gen != generation) {
-                    s.close()
-                    return@launch
-                }
-                socket = s
+                withContext(Dispatchers.IO) { opened = api.openScreen(maxSize, ScreenProtocol.DEFAULT_FPS, listener) }
+                if (gen != generation) return@launch
+                socket = opened
+                opened = null
                 if (decoder?.hasPicture != true) showStatus(getString(R.string.screen_waiting), busy = true)
             } catch (e: ScreenRefusedException) {
                 if (gen != generation) return@launch
@@ -151,6 +152,8 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
                 if (gen != generation) return@launch
                 Log.w(TAG, "screen connect failed", e)
                 failed(getString(R.string.screen_failed), "${e.javaClass.simpleName}: ${e.message}")
+            } finally {
+                opened?.close()
             }
         }
     }
@@ -180,6 +183,7 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
                 "locked" -> showStatus(getString(R.string.screen_locked), busy = false)
                 "paused" -> showStatus(getString(R.string.screen_paused), busy = false)
                 "screensaver" -> showStatus(getString(R.string.screen_saver), busy = false)
+                "nodisplay" -> showStatus(getString(R.string.screen_no_display), busy = false)
                 "error" -> showStatus(getString(R.string.screen_host_error, c.message.orEmpty()), busy = true)
             }
         }

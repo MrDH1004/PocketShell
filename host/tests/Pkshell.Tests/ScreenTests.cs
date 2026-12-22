@@ -180,6 +180,52 @@ public class ScreenFrameQueueTests
     }
 
     [Fact]
+    public async Task CloseWakesTheWaiterAndRefusesMore()
+    {
+        var q = new ScreenFrameQueue();
+        q.Offer(ScreenPacket.Control("{}"));
+        Assert.True(q.TryTake(out _));
+        var wait = q.WaitAsync(CancellationToken.None);
+        Assert.False(q.Closed);
+        q.Close();
+        await wait.WaitAsync(TimeSpan.FromSeconds(1));
+        Assert.True(q.Closed);
+        Assert.NotEqual(OfferResult.Queued, q.Offer(Frame(true)));
+        Assert.False(q.TryTake(out _));
+    }
+
+    // 3x2 desktop as seen:  1 2 3 / 4 5 6.
+    [Theory]
+    [InlineData(1, 3, 2, new uint[] { 1, 2, 3, 4, 5, 6 })]
+    [InlineData(2, 2, 3, new uint[] { 3, 6, 2, 5, 1, 4 })] // panel turned clockwise 90 gives 1 2 3 / 4 5 6
+    [InlineData(3, 3, 2, new uint[] { 6, 5, 4, 3, 2, 1 })]
+    [InlineData(4, 2, 3, new uint[] { 4, 1, 5, 2, 6, 3 })]
+    public void GdiPictureIsTurnedBackToThePanelOrientation(int rotation, int pw, int ph, uint[] expected)
+    {
+        var panel = new uint[pw * ph];
+        DesktopCapture.RotateToPanel(new uint[] { 1, 2, 3, 4, 5, 6 }, 3, 2, panel, rotation);
+        Assert.Equal(expected, panel);
+        // Turning the panel clockwise by the rotation gives the desktop back (what the video processor does).
+        Assert.Equal(new uint[] { 1, 2, 3, 4, 5, 6 }, Clockwise(panel, pw, ph, rotation));
+        Assert.Equal(rotation is 1 ? (int?)null : rotation - 1, (int?)DesktopCapture.VpRotation(rotation));
+    }
+
+    private static uint[] Clockwise(uint[] src, int w, int h, int rotation)
+    {
+        for (int turn = 1; turn < rotation; turn++)
+        {
+            var dst = new uint[w * h];
+            // Clockwise 90: (x, y) -> (h-1-y, x) in an h x w picture.
+            for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+                dst[x * h + (h - 1 - y)] = src[y * w + x];
+            src = dst;
+            (w, h) = (h, w);
+        }
+        return src;
+    }
+
+    [Fact]
     public void OptionsAreClamped()
     {
         var o = new ScreenOptions(Monitor: -3, MaxSize: 99_999, Fps: 500, Bitrate: 1).Clamped();
