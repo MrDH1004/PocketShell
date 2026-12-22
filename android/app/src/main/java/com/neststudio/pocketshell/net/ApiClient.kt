@@ -160,7 +160,7 @@ class ApiClient(
     /** `GET /api/files/content?path=` streamed into [out]; [progress] gets (bytes so far, total or -1). */
     suspend fun download(path: String, out: OutputStream, progress: (Long, Long) -> Unit = { _, _ -> }) {
         val slow = http.newBuilder().readTimeout(60, TimeUnit.SECONDS).build()
-        call("GET", "/api/files/content?path=${q(path)}", null, true, slow) { resp ->
+        call("GET", com.neststudio.pocketshell.core.FilePreview.contentPath(path), null, true, slow) { resp ->
             if (!resp.isSuccessful) {
                 val text = resp.body?.string().orEmpty()
                 throw ApiException(resp.code, httpErrorMessage(resp.code, text), text)
@@ -180,6 +180,16 @@ class ApiClient(
             }
         }
     }
+
+    /**
+     * URL of `GET /api/files/content` for a player that makes its own requests (Range, seeking): on the host that
+     * answered last (the file browser has just listed the folder), so there is no per-request host fallback.
+     */
+    fun contentUrl(path: String): String? =
+        hosts.ordered().firstOrNull()?.let { ClientProtocol.baseUrl(it, port) + com.neststudio.pocketshell.core.FilePreview.contentPath(path) }
+
+    /** Headers the host wants on every request (the device token). */
+    fun authHeaders(): Map<String, String> = token?.let { mapOf("Authorization" to "Bearer $it") } ?: emptyMap()
 
     /** `GET /api/app/android` — the phone app the PC host ships (version, name, size, sha256); 404 when it has none. */
     suspend fun androidApp(): String = request("GET", "/api/app/android")

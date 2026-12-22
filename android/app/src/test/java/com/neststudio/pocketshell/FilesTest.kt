@@ -66,4 +66,23 @@ class FilesTest {
         assertEquals("100% · 10 B / 10 B", FilePreview.progressText(10, 10))
         assertEquals("1.5 KB", FilePreview.progressText(1536, -1))
     }
+
+    @Test
+    fun videoFilesOpenInThePlayer() {
+        assertTrue(FilePreview.isVideo("clip.mp4"))
+        assertTrue(FilePreview.isVideo("Clip.MOV"))
+        assertTrue(FilePreview.isVideo("a.b.webm"))
+        assertTrue(FilePreview.isVideo("x.mkv"))
+        assertFalse(FilePreview.isVideo("song.mp3"))
+        assertFalse(FilePreview.isVideo("mp4"))
+        assertFalse(FilePreview.isVideo("notes.txt"))
+    }
+
+    @Test
+    fun contentPathEncodesThePcPath() {
+        assertEquals(
+            "/api/files/content?path=E%3A%5C%EB%8F%99%EC%98%81%EC%83%81%5Ca+b%26c.mp4",
+            FilePreview.contentPath("E:\\동영상\\a b&c.mp4"),
+        )
+    }
 }

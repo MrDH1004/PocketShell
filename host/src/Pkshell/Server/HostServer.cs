@@ -1374,7 +1374,8 @@ public sealed class HostServer : IDisposable
             var file = ProjectFiles.Normalize(path);
             if (file == null) return Error(400, "절대 경로가 필요합니다");
             if (!File.Exists(file)) return Error(404, $"파일이 없습니다: {file}");
-            return Results.File(file, "application/octet-stream", Path.GetFileName(file), enableRangeProcessing: true);
+            // Range requests (206 / 416) let the phone's video player stream and seek without downloading the whole file.
+            return Results.File(file, ProjectFiles.ContentType(file), Path.GetFileName(file), enableRangeProcessing: true);
         });
 
         app.MapPost("/api/files/upload", async (HttpContext ctx, string? dir, string? name, string? overwrite) =>

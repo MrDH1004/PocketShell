@@ -30,6 +30,25 @@ public static class ProjectFiles
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return null; }
     }
 
+    private static readonly Dictionary<string, string> VideoTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        [".mp4"] = "video/mp4",
+        [".m4v"] = "video/mp4",
+        [".webm"] = "video/webm",
+        [".mov"] = "video/quicktime",
+        [".mkv"] = "video/x-matroska",
+        [".3gp"] = "video/3gpp",
+        [".ts"] = "video/mp2t",
+        [".avi"] = "video/x-msvideo",
+    };
+
+    /// <summary>
+    /// Content-Type for <c>GET /api/files/content</c>: the video type for video files (the phone's player streams
+    /// them with Range requests), else application/octet-stream.
+    /// </summary>
+    public static string ContentType(string path) =>
+        VideoTypes.TryGetValue(Path.GetExtension(path), out var type) ? type : "application/octet-stream";
+
     /// <summary>
     /// "내 PC" for the phone's PC browser: the user folder, desktop, documents, downloads, the project folders set in
     /// the tray app (kind "folder"), then the ready drives (kind "drive"). Missing folders and duplicates are left out.

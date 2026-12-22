@@ -102,6 +102,12 @@
             android:name=".ui.FileViewerActivity"
             android:exported="false" />
 
+        <!-- PC video, streamed: rotates without recreating the player. -->
+        <activity
+            android:name=".ui.VideoPlayerActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode"
+            android:exported="false" />
+
         <!-- PC 화면 (view only): rotates with the phone without restarting the stream. -->
         <activity
             android:name=".ui.ScreenActivity"

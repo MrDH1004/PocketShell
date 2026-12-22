@@ -137,7 +137,15 @@ object FilePreview {
         "wav", "ttf", "otf", "woff", "woff2", "ico", "db", "sqlite", "bin", "iso", "msi",
     )
 
+    /** Played in the app's video player, streamed from the PC (no full download). */
+    private val VIDEO = setOf("mp4", "m4v", "webm", "mkv", "mov", "3gp", "ts")
+
     fun extension(name: String): String = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+
+    fun isVideo(name: String): Boolean = extension(name) in VIDEO
+
+    /** `/api/files/content?path=` for the PC file [path] (download, video streaming). */
+    fun contentPath(path: String): String = "/api/files/content?path=" + java.net.URLEncoder.encode(path, "UTF-8")
 
     fun kind(name: String, size: Long): PreviewKind {
         val ext = extension(name)

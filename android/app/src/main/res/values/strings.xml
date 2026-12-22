@@ -139,6 +139,9 @@
     <string name="files_loading">불러오는 중…</string>
     <string name="files_no_preview">미리볼 수 없는 파일입니다. 오른쪽 위 다운로드 버튼으로 폰에 저장하세요.</string>
     <string name="files_view">보기</string>
+    <string name="video_loading_failed">동영상을 불러오지 못했습니다. PC 연결을 확인하세요.\n(%1$s)</string>
+    <string name="video_unsupported">이 폰에서 재생할 수 없는 동영상 형식입니다. 오른쪽 위 다운로드 버튼으로 받아 다른 앱으로 열어 보세요.\n(%1$s)</string>
+    <string name="video_no_host">PC에 연결되어 있지 않습니다.</string>
     <string name="files_download">다운로드</string>
     <string name="files_downloading">%1$s 다운로드 중…</string>
     <string name="files_downloaded">%1$s 저장했습니다</string>

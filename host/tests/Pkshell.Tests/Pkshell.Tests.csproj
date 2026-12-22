@@ -13,6 +13,10 @@
     <Using Include="Xunit" />
   </ItemGroup>
   <ItemGroup>
+    <!-- FileContentRangeTests: Kestrel serving files/content the way HostServer does. -->
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\..\src\Pkshell.Core\Pkshell.Core.csproj" />
   </ItemGroup>
 </Project>
