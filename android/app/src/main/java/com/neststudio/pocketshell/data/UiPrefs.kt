@@ -55,6 +55,11 @@ class UiPrefs(context: Context) {
         get() = prefs.getString(K_WEB_LAST, null).orEmpty()
         set(value) = prefs.edit().putString(K_WEB_LAST, value).apply()
 
+    /** Terminal: addresses opened in the web view (로컬창으로 열기), newest first, all sessions and PCs together. */
+    var linkHistory: List<String>
+        get() = com.neststudio.pocketshell.core.LinkHistory.parse(prefs.getString(K_LINK_HISTORY, null).orEmpty())
+        set(value) = prefs.edit().putString(K_LINK_HISTORY, com.neststudio.pocketshell.core.LinkHistory.toText(value)).apply()
+
     /** Terminal font id, see TerminalFont. Unset (fresh install) = D2Coding. */
     var fontId: String
         get() = prefs.getString(K_FONT, null) ?: DEFAULT_FONT_ID
@@ -184,6 +189,7 @@ class UiPrefs(context: Context) {
         private const val K_KEY_BAR = "key_bar"
         private const val K_WEB_BOOKMARKS = "web_bookmarks"
         private const val K_WEB_LAST = "web_last_url"
+        private const val K_LINK_HISTORY = "link_history"
         private const val K_LAST_COLS = "last_cols"
         private const val K_LAST_ROWS = "last_rows"
 

@@ -208,6 +208,10 @@
     <string name="term_link_open_local">로컬창으로 열기</string>
     <string name="term_link_copy">주소 복사</string>
     <string name="term_link_copied">주소를 복사했습니다</string>
+    <string name="link_history">로컬창 주소 기록</string>
+    <string name="link_history_empty">로컬창으로 연 주소가 없습니다. 터미널의 주소를 길게 눌러 \'로컬창으로 열기\'를 고르면 여기에 남습니다.</string>
+    <string name="link_history_clear">모두 지우기</string>
+    <string name="link_history_removed">기록에서 지웠습니다</string>
     <string name="files_nav_back">뒤로 (이전 폴더)</string>
     <string name="files_nav_forward">앞으로</string>
     <string name="files_nav_up">상위 폴더</string>

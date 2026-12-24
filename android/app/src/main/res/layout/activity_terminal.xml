@@ -65,7 +65,7 @@
 
         <ImageButton
             android:id="@+id/voiceButton"
-            android:layout_width="44dp"
+            android:layout_width="40dp"
             android:layout_height="48dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="@string/voice_input"
@@ -74,7 +74,7 @@
 
         <ImageButton
             android:id="@+id/pasteImageButton"
-            android:layout_width="44dp"
+            android:layout_width="40dp"
             android:layout_height="48dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="@string/paste_image"
@@ -83,7 +83,7 @@
 
         <ImageButton
             android:id="@+id/fitButton"
-            android:layout_width="44dp"
+            android:layout_width="40dp"
             android:layout_height="48dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="@string/fit_screen"
@@ -92,16 +92,26 @@
 
         <ImageButton
             android:id="@+id/keyboardButton"
-            android:layout_width="44dp"
+            android:layout_width="40dp"
             android:layout_height="48dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="@string/keyboard"
             android:src="@drawable/ic_keyboard"
             android:tint="@color/keybar_text" />
 
+        <!-- Addresses opened in the web view from this screen (TerminalActivity.showLinkHistory) -->
+        <ImageButton
+            android:id="@+id/linkHistoryButton"
+            android:layout_width="40dp"
+            android:layout_height="48dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/link_history"
+            android:src="@drawable/ic_language"
+            android:tint="@color/keybar_text" />
+
         <ImageButton
             android:id="@+id/filesButton"
-            android:layout_width="44dp"
+            android:layout_width="40dp"
             android:layout_height="48dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="@string/files_title"
@@ -111,7 +121,7 @@
         <!-- Options: info (connection, sizes), view settings (font) -->
         <ImageButton
             android:id="@+id/moreButton"
-            android:layout_width="44dp"
+            android:layout_width="40dp"
             android:layout_height="48dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="@string/terminal_options"

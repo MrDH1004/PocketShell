@@ -207,6 +207,7 @@ class TerminalActivity : AppCompatActivity() {
         applyFitButton()
         findViewById<View>(R.id.moreButton).setOnClickListener { showOptions(it) }
         findViewById<View>(R.id.filesButton).setOnClickListener { openFiles() }
+        findViewById<View>(R.id.linkHistoryButton).setOnClickListener { showLinkHistory() }
         findViewById<View>(R.id.voiceButton).setOnClickListener { startVoiceInput() }
         findViewById<View>(R.id.pasteImageButton).setOnClickListener {
             if (!pastingImage) {
@@ -1393,7 +1394,7 @@ class TerminalActivity : AppCompatActivity() {
             .setTitle(url)
             .setItems(items) { _, which ->
                 when (which) {
-                    0 -> startActivity(WebActivity.intent(this, url))
+                    0 -> openLocal(url)
                     1 -> {
                         getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("url", url))
                         Toast.makeText(this, R.string.term_link_copied, Toast.LENGTH_SHORT).show()
@@ -1402,6 +1403,35 @@ class TerminalActivity : AppCompatActivity() {
             }
             .setNegativeButton(R.string.cancel, null)
             .show()
+    }
+
+    /** Opens [url] in the web view through the PC and puts it at the top of the address history. */
+    private fun openLocal(url: String) {
+        uiPrefs.linkHistory = com.neststudio.pocketshell.core.LinkHistory.add(uiPrefs.linkHistory, url)
+        startActivity(WebActivity.intent(this, url))
+    }
+
+    /** Top bar web button: addresses opened before (tap = open again, long press = delete one). */
+    private fun showLinkHistory() {
+        val list = uiPrefs.linkHistory
+        val builder = androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle(R.string.link_history)
+            .setNegativeButton(R.string.cancel, null)
+        if (list.isEmpty()) {
+            builder.setMessage(R.string.link_history_empty).show()
+            return
+        }
+        val dialog = builder
+            .setItems(list.toTypedArray()) { _, which -> openLocal(list[which]) }
+            .setNeutralButton(R.string.link_history_clear) { _, _ -> uiPrefs.linkHistory = emptyList() }
+            .show()
+        dialog.listView.setOnItemLongClickListener { _, _, position, _ ->
+            uiPrefs.linkHistory = com.neststudio.pocketshell.core.LinkHistory.remove(uiPrefs.linkHistory, list[position])
+            Toast.makeText(this, R.string.link_history_removed, Toast.LENGTH_SHORT).show()
+            dialog.dismiss()
+            showLinkHistory()
+            true
+        }
     }
 
     private val viewClient = object : TerminalViewClient {
