@@ -41,6 +41,9 @@ class ChatPane(
     private val api: () -> ApiClient?,
     private val sessionId: () -> String,
     readOnly: Boolean,
+    /** The session's connection is up; when not, a sent message is queued instead ([queue]). */
+    private val connected: () -> Boolean = { true },
+    private val queue: (String) -> Unit = {},
 ) {
     private val list: RecyclerView = root.findViewById(R.id.chatList)
     private val status: TextView = root.findViewById(R.id.chatStatus)
@@ -159,17 +162,32 @@ class ChatPane(
     private fun sendTyped() {
         val text = input.text.toString()
         if (text.isBlank()) return
-        val a = api() ?: return
+        val message = AgentPrompts.inputText(text)
+        val a = api()
+        if (a == null || !connected()) {
+            // Reconnecting: kept in the queue and sent once the PC is back (if the session still runs).
+            queue(message)
+            input.setText("")
+            return
+        }
         send.isEnabled = false
         activity.lifecycleScope.launch {
             try {
-                a.sendInput(sessionId(), AgentPrompts.inputText(text), enter = true)
+                a.sendInput(sessionId(), message, enter = true)
                 input.setText("")
                 if (!AgentPrompts.fits(text)) toast(activity.getString(R.string.chat_send_cut, ShareTargets.MAX_TEXT))
                 stickToEnd = true
                 if (poll != null) start() // read the echo right away
-            } catch (e: IOException) {
+            } catch (e: ApiException) {
                 toast(ErrorText.of(activity, R.string.chat_send_failed, e))
+            } catch (e: IOException) {
+                // Never reached the PC: queue it. Cut off after connecting, it may have arrived: say so, do not resend.
+                if (com.neststudio.pocketshell.core.OutboxRules.undelivered(e)) {
+                    queue(message)
+                    input.setText("")
+                } else {
+                    toast(ErrorText.of(activity, R.string.chat_send_failed, e))
+                }
             } finally {
                 send.isEnabled = true
             }

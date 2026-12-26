@@ -414,4 +414,76 @@ public class AgentUsageTests
         }
         finally { Directory.Delete(tmp, true); }
     }
+
+    private static long Ms(DateTime t) => new DateTimeOffset(t).ToUnixTimeMilliseconds();
+
+    [Fact]
+    public void HudCacheGivesTheRealWeeklyLimit()
+    {
+        var json = $$"""
+            {"timestamp":{{Ms(Now.AddMinutes(-3))}},"data":{"weeklyPercent":78,"weeklyResetsAt":"2026-12-31T01:00:00.000Z",
+             "scopedWeeklyBuckets":[{"id":"fable","label":"Fable","percent":7,"resetsAt":"2026-12-31T01:00:00.000Z","isActive":false}]},
+             "error":false,"source":"anthropic","lastSuccessAt":{{Ms(Now.AddMinutes(-3))}},"credentialIdentity":"secret-id"}
+            """;
+        var d = ClaudeHudUsage.Parse(json, Now);
+        Assert.NotNull(d);
+        Assert.Equal(78, d.WeeklyPercent);
+        Assert.Equal("2026-12-31T01:00:00.000Z", d.WeeklyResetsAt);
+        Assert.Null(d.FiveHourPercent);
+        var b = Assert.Single(d.Buckets);
+        Assert.Equal(("Fable", 7.0), (b.Label, b.Percent));
+        Assert.Equal(ClaudeHudUsage.SourceName, d.Source);
+        // The credential is never copied to what the phone gets.
+        Assert.DoesNotContain("secret-id", JsonSerializer.Serialize(d, Pkshell.Core.Util.Json.Options));
+    }
+
+    [Fact]
+    public void HudCacheFiveHourFieldsAreReadUnderEitherSpelling()
+    {
+        string Wrap(string data) => "{\"lastSuccessAt\":" + Ms(Now) + ",\"data\":{" + data + "}}";
+        var flat = ClaudeHudUsage.Parse(Wrap("\"fiveHourPercent\":37.5,\"fiveHourResetsAt\":\"2026-12-26T09:00:00Z\""), Now);
+        Assert.Equal(37.5, flat?.FiveHourPercent);
+        Assert.Equal("2026-12-26T09:00:00.000Z", flat?.FiveHourResetsAt);
+        Assert.Null(flat?.WeeklyPercent);
+        var nested = ClaudeHudUsage.Parse(Wrap("\"fiveHour\":{\"utilization\":140,\"resets_at\":\"2026-12-26T09:00:00Z\"},\"weeklyPercent\":5"), Now);
+        Assert.Equal(100, nested?.FiveHourPercent); // clamped
+        Assert.Equal(5, nested?.WeeklyPercent);
+        // A window that already reset is not shown (its percent is from before the reset).
+        var reset = ClaudeHudUsage.Parse(Wrap("\"fiveHourPercent\":90,\"fiveHourResetsAt\":\"2026-12-26T07:00:00Z\",\"weeklyPercent\":5"), Now);
+        Assert.Null(reset?.FiveHourPercent);
+        Assert.Equal(5, reset?.WeeklyPercent);
+    }
+
+    [Fact]
+    public void StaleOrOddHudCacheIsIgnored()
+    {
+        string At(DateTime t) => $$$"""{"lastSuccessAt":{{{Ms(t)}}},"data":{"weeklyPercent":50}}""";
+        Assert.NotNull(ClaudeHudUsage.Parse(At(Now.AddMinutes(-29)), Now));
+        Assert.Null(ClaudeHudUsage.Parse(At(Now.AddMinutes(-31)), Now));      // stale
+        Assert.Null(ClaudeHudUsage.Parse(At(Now.AddHours(2)), Now));          // from the future
+        Assert.Null(ClaudeHudUsage.Parse("""{"data":{"weeklyPercent":50}}""", Now)); // no time at all
+        Assert.Null(ClaudeHudUsage.Parse($$$"""{"lastSuccessAt":{{{Ms(Now)}}},"data":{"weeklyPercent":"78"}}""", Now)); // not a number
+        Assert.Null(ClaudeHudUsage.Parse($$$"""{"lastSuccessAt":{{{Ms(Now)}}},"data":null}""", Now));
+        Assert.Null(ClaudeHudUsage.Parse($$$"""{"lastSuccessAt":99999999999999999,"data":{"weeklyPercent":1}}""", Now));
+        Assert.Null(ClaudeHudUsage.Parse("not json", Now));
+        Assert.Null(ClaudeHudUsage.Parse("[]", Now));
+        // Without lastSuccessAt, a timestamp counts only when the cache says there was no error.
+        Assert.NotNull(ClaudeHudUsage.Parse($$$"""{"timestamp":{{{Ms(Now)}}},"error":false,"data":{"weeklyPercent":1}}""", Now));
+        Assert.Null(ClaudeHudUsage.Parse($$$"""{"timestamp":{{{Ms(Now)}}},"error":true,"data":{"weeklyPercent":1}}""", Now));
+    }
+
+    [Fact]
+    public void HudCacheFileIsReadOnlyWhenPresent()
+    {
+        var tmp = Path.Combine(Path.GetTempPath(), "pkshell-hud-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Assert.Null(ClaudeHudUsage.Read(tmp, Now)); // missing folder
+            var path = ClaudeHudUsage.CachePath(tmp);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, $$$"""{"lastSuccessAt":{{{Ms(Now)}}},"data":{"weeklyPercent":12}}""");
+            Assert.Equal(12, ClaudeHudUsage.Read(tmp, Now)?.WeeklyPercent);
+        }
+        finally { if (Directory.Exists(tmp)) Directory.Delete(tmp, true); }
+    }
 }

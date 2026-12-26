@@ -23,11 +23,34 @@ public sealed class PromptOptionDto
     public string Label { get; set; } = "";
 }
 
+/// <summary>
+/// A permission prompt (the agent asks to run a tool or command): which choice allows once, allows from now on, or
+/// refuses. Indexes into <see cref="PromptDto.Options"/>.
+/// </summary>
+public sealed class PermissionDto
+{
+    /// <summary>The tool asked for ("Bash", "Write", "Shell"), empty when the screen does not say.</summary>
+    public string Tool { get; set; } = "";
+    /// <summary>What it would run or touch (the command, a file path), empty when unknown.</summary>
+    public string Detail { get; set; } = "";
+    public int Allow { get; set; }
+    /// <summary>"Yes, and don't ask again …"; null when the prompt does not offer it.</summary>
+    public int? Always { get; set; }
+    public int Deny { get; set; }
+}
+
 /// <summary>A question the agent is waiting on.</summary>
 public sealed class PromptDto
 {
+    /// <summary>
+    /// This asking of the question (0.2.195+): new every time the session stops on a prompt, even the same one again.
+    /// An answer (POST /api/sessions/{id}/answer) names it, so it can only land on the prompt it was shown for.
+    /// </summary>
+    public string Id { get; set; } = "";
     public string Question { get; set; } = "";
     public List<PromptOptionDto> Options { get; set; } = new();
+    /// <summary>Set when this is a tool / command permission prompt (0.2.195+).</summary>
+    public PermissionDto? Permission { get; set; }
     /// <summary>Rows with text under the choices when it was read (tells a fresh prompt from one left above newer output).</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public int RowsBelow { get; set; }
@@ -35,6 +58,28 @@ public sealed class PromptDto
     /// <summary>The same question with the same choices.</summary>
     public bool SameAs(PromptDto other) =>
         Question == other.Question && Options.Select(o => o.Label).SequenceEqual(other.Options.Select(o => o.Label));
+
+    /// <summary>The rows the prompt was read from (the question area down to the last choice), to compare screens.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string Shown { get; set; } = "";
+
+    /// <summary>
+    /// The same prompt on the same screen: question, choices, keys (the highlight has not moved, so arrow keys still pick
+    /// the same choice) and every row around them (a different command under the same "Do you want to proceed?").
+    /// </summary>
+    public bool SameKeysAs(PromptDto other) =>
+        SameAs(other) && Shown == other.Shown && Options.Select(o => (o.Key, o.Enter)).SequenceEqual(other.Options.Select(o => (o.Key, o.Enter)));
+}
+
+/// <summary>Why an answer to a prompt was not sent (POST /api/sessions/{id}/answer → 409).</summary>
+public enum PromptAnswerRefusal
+{
+    /// <summary>Not waiting on that prompt any more: answered already (here, at the PC or by another phone), or a newer one.</summary>
+    NotWaiting,
+    /// <summary>The screen no longer shows that prompt the way it was read.</summary>
+    ScreenChanged,
+    /// <summary>The prompt has no such choice.</summary>
+    NoSuchOption,
 }
 
 /// <summary>One state change worth telling the phone about (GET /api/events).</summary>
@@ -225,7 +270,12 @@ public static partial class PromptDetector
                 question = Short(text, 160);
                 break;
             }
-            return new PromptDto { Question = question, Options = options, RowsBelow = below.Count };
+            var shown = string.Join('\n', rows.Skip(Math.Max(first, top - PermissionPrompt.LookUp)).Take(bottom + 1 - Math.Max(first, top - PermissionPrompt.LookUp)).Select(r => r.TrimEnd()));
+            return new PromptDto
+            {
+                Question = question, Options = options, RowsBelow = below.Count, Shown = shown,
+                Permission = PermissionPrompt.Read(rows, first, top, question, options),
+            };
         }
         return null;
     }
@@ -255,6 +305,76 @@ public static partial class PromptDetector
         if (i < s.Length && s[i] is '│' or '┃') s = s[..i] + " " + s[(i + 1)..];
         return s;
     }
+}
+
+/// <summary>
+/// Tells a tool / command permission prompt from other questions, for Claude Code ("Do you want to proceed? 1. Yes /
+/// 2. Yes, and don't ask again … / 3. No, and tell Claude …") and Codex ("Would you like to run the following command?
+/// 1. Yes, proceed (y) / 2. Yes, and don't ask again … (a) / 3. No, and tell Codex … (esc)"). It must ask (the
+/// question), and offer a yes and a no; a list like "Update now / Skip" or the folder trust question is not one.
+/// </summary>
+public static partial class PermissionPrompt
+{
+    private const int MaxDetail = 200;
+    /// <summary>Rows above the choices searched for the tool line.</summary>
+    public const int LookUp = 30;
+
+    [GeneratedRegex(@"\b(do you want to|would you like to|allow|approve|permission|proceed)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex Asks();
+
+    [GeneratedRegex(@"^(yes|allow|approve)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex Yes();
+
+    [GeneratedRegex(@"^(no|deny|reject|don't allow|do not allow)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex No();
+
+    [GeneratedRegex(@"don't ask again|do not ask again|always|for this session|during this session|allow all|accept edits|for the rest", RegexOptions.IgnoreCase)]
+    private static partial Regex FromNowOn();
+
+    /// <summary>Claude Code's tool line above the dialog: "● Bash(git push origin main)".</summary>
+    [GeneratedRegex(@"^\s*[●⏺]\s+(?<tool>[A-Za-z][\w.:-]*)\((?<arg>.*)\)\s*$")]
+    private static partial Regex ToolLine();
+
+    public static PermissionDto? Read(List<string> rows, int first, int top, string question, List<PromptOptionDto> options)
+    {
+        if (!Asks().IsMatch(question)) return null;
+        int deny = options.FindIndex(o => No().IsMatch(o.Label));
+        int always = options.FindIndex(o => Yes().IsMatch(o.Label) && FromNowOn().IsMatch(o.Label));
+        int allow = options.FindIndex(o => Yes().IsMatch(o.Label) && !FromNowOn().IsMatch(o.Label));
+        if (allow < 0 || deny < 0) return null;
+        var (tool, detail) = What(rows, Math.Max(first, top - LookUp), top, question);
+        return new PermissionDto { Tool = tool, Detail = Short(detail), Allow = allow, Always = always >= 0 ? always : null, Deny = deny };
+    }
+
+    /// <summary>What is asked for: Claude's tool line, else Codex's "$ command" / "Destination:" rows under the question.</summary>
+    private static (string Tool, string Detail) What(List<string> rows, int from, int top, string question)
+    {
+        int q = -1;
+        for (int r = top - 1; r >= from; r--)
+            if (rows[r].Trim() == question || (question.EndsWith('…') && rows[r].Trim().StartsWith(question[..^1], StringComparison.Ordinal))) { q = r; break; }
+        if (q >= 0)
+        {
+            for (int r = q + 1; r < top; r++)
+            {
+                var t = rows[r].Trim();
+                if (t.StartsWith("$ ", StringComparison.Ordinal)) return ("Shell", t[2..].Trim());
+                if (t.StartsWith("Destination:", StringComparison.OrdinalIgnoreCase))
+                {
+                    var rest = t["Destination:".Length..].Trim();
+                    if (rest.Length == 0) rest = rows.Skip(r + 1).Take(top - r - 1).Select(x => x.Trim()).FirstOrDefault(x => x.Length > 0) ?? "";
+                    return ("Edit", rest);
+                }
+            }
+        }
+        for (int r = top - 1; r >= from; r--)
+        {
+            var m = ToolLine().Match(rows[r]);
+            if (m.Success) return (m.Groups["tool"].Value, m.Groups["arg"].Value.Trim());
+        }
+        return ("", "");
+    }
+
+    private static string Short(string s) => s.Length > MaxDetail ? s[..MaxDetail].TrimEnd() + "…" : s;
 }
 
 /// <summary>
@@ -316,6 +436,30 @@ public sealed class ActivityTracker
     /// Re-evaluates the state; returns true when the session just stopped (working → waiting / done), which is the
     /// moment to notify. <paramref name="screenText"/> is only read then.
     /// </summary>
+    /// <summary>
+    /// Claims the prompt <paramref name="promptId"/> for an answer: only while the session still waits on it and
+    /// <paramref name="screenText"/> still shows it with the same keys. On success the waiting state ends at once, so a
+    /// second answer to the same prompt (a double tap, a second phone) is refused; the caller then types the choice.
+    /// </summary>
+    public PromptOptionDto? ClaimAnswer(string promptId, int option, string screenText, DateTime now, out PromptAnswerRefusal refusal)
+    {
+        refusal = PromptAnswerRefusal.NotWaiting;
+        if (State != AgentStates.Waiting || Prompt is not { } asked || asked.Id.Length == 0 || asked.Id != promptId) return null;
+        if (option < 0 || option >= asked.Options.Count) { refusal = PromptAnswerRefusal.NoSuchOption; return null; }
+        var onScreen = PromptDetector.Detect(screenText);
+        if (onScreen == null || !onScreen.SameKeysAs(asked) || onScreen.RowsBelow != asked.RowsBelow)
+        {
+            // What is waiting is out of date: show what the screen asks now (a new id, so it needs a new tap), or nothing.
+            refusal = PromptAnswerRefusal.ScreenChanged;
+            if (onScreen != null) Set(AgentStates.Waiting, now, onScreen);
+            else Set(null, now, null);
+            return null;
+        }
+        _answered = asked;
+        Set(null, now, null);
+        return asked.Options[option];
+    }
+
     public bool Evaluate(DateTime now, Func<string> screenText)
     {
         bool working = now - _lastWork <= QuietGap && _changes >= MinChanges && _lastWork - _workStart >= MinWork;
@@ -367,6 +511,7 @@ public sealed class ActivityTracker
 
     private void Set(string? state, DateTime now, PromptDto? prompt, string? preview = null)
     {
+        if (prompt != null) prompt.Id = Util.Ids.NewHexId(12);
         State = state;
         StateSince = now;
         Prompt = prompt;

@@ -432,4 +432,190 @@ public class AgentStateTests
         Assert.Equal(new[] { "c" }, got.Select(e => e.SessionId));
         Assert.Equal(3, got[0].Seq);
     }
+
+    // ---- Permission prompts (0.2.195) ----
+
+    private const string ClaudeWrite = """
+        ● Write(hello.txt)
+
+        ──────────────────────────────────────────────────────────────────────────────
+         Create file
+         hello.txt
+        ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+          1 hi
+        ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+         Do you want to create hello.txt?
+         ❯ 1. Yes
+           2. Yes, and switch to accept edits (auto-approve file edits and common file commands) for this session
+              (shift+tab)
+           3. No
+
+         Esc to cancel · Tab to amend
+        """;
+
+    // Codex approval overlay for a command (same layout as its file approval above: question, details, "$ command").
+    private const string CodexCommand = """
+          Would you like to run the following command?
+
+          Reason: push the release tag
+
+          $ git push origin v1.2.0
+
+        › 1. Yes, proceed (y)
+          2. Yes, and don't ask again for this command (a)
+          3. No, and tell Codex what to do differently (esc)
+
+          Press enter to confirm or esc to cancel
+        """;
+
+    [Fact]
+    public void ClaudeBashPromptIsAPermissionWithTheCommand()
+    {
+        var p = PromptDetector.Detect(ClaudePrompt)!;
+        Assert.NotNull(p.Permission);
+        Assert.Equal(("Bash", "git push origin main"), (p.Permission!.Tool, p.Permission.Detail));
+        Assert.Equal((0, 1, 2), (p.Permission.Allow, p.Permission.Always, p.Permission.Deny));
+    }
+
+    [Fact]
+    public void ClaudeWritePromptOffersAcceptEditsAsAlways()
+    {
+        var p = PromptDetector.Detect(ClaudeWrite)!;
+        Assert.Equal(("Write", "hello.txt"), (p.Permission!.Tool, p.Permission.Detail));
+        Assert.Equal((0, 1, 2), (p.Permission.Allow, p.Permission.Always, p.Permission.Deny));
+    }
+
+    [Fact]
+    public void CodexCommandAndEditPromptsArePermissions()
+    {
+        var c = PromptDetector.Detect(CodexCommand)!;
+        Assert.Equal(("Shell", "git push origin v1.2.0"), (c.Permission!.Tool, c.Permission.Detail));
+        Assert.Equal((0, 1, 2), (c.Permission.Allow, c.Permission.Always, c.Permission.Deny));
+
+        const string edits = """
+              Would you like to make the following edits?
+
+              Description: Apply proposed file edits
+              Destination:
+              C:\work\hello.txt
+
+
+            › 1. Yes, proceed (y)
+              2. Yes, and don't ask again for these files (a)
+              3. No, and tell Codex what to do differently (esc)
+
+              Press enter to confirm or esc to cancel
+            """;
+        var e = PromptDetector.Detect(edits)!;
+        Assert.Equal(("Edit", @"C:\work\hello.txt"), (e.Permission!.Tool, e.Permission.Detail));
+
+        // Yes / No only: no "always" button.
+        var yn = PromptDetector.Detect("Allow this command?\n› 1. Yes\n  2. No")!;
+        Assert.Equal((0, (int?)null, 1), (yn.Permission!.Allow, yn.Permission.Always, yn.Permission.Deny));
+    }
+
+    [Fact]
+    public void OtherQuestionsAreNotPermissions()
+    {
+        // The folder trust question, an update offer, a numbered pick without yes/no.
+        Assert.Null(PromptDetector.Detect(" Is this a project you created or one you trust?\n\n ❯ No, exit\n   Yes, I trust this folder\n\n Enter to confirm · Esc to cancel")!.Permission);
+        Assert.Null(PromptDetector.Detect("  Update available!\n\n› 1. Update now\n  2. Skip\n\n  enter continue · esc skip")!.Permission);
+        Assert.Null(PromptDetector.Detect("Which one do you want to use?\n❯ 1. Postgres\n  2. SQLite")!.Permission);
+        // Asks, but no way to refuse: not offered as allow / deny.
+        Assert.Null(PromptDetector.Detect("Do you want to proceed?\n❯ 1. Yes\n  2. Later")!.Permission);
+    }
+
+    private static ActivityTracker WaitingOn(string screen)
+    {
+        var t = new ActivityTracker();
+        Work(t, 0, 8);
+        t.Evaluate(At(8), () => "");
+        Assert.True(t.Evaluate(At(15), () => screen));
+        Assert.Equal(AgentStates.Waiting, t.State);
+        return t;
+    }
+
+    [Fact]
+    public void AnAnswerLandsOnlyOnThePromptItWasShownFor()
+    {
+        var t = WaitingOn(ClaudePrompt);
+        var id = t.Prompt!.Id;
+        Assert.NotEqual("", id);
+        // Wrong id (an older asking of the same question), a choice that does not exist.
+        Assert.Null(t.ClaimAnswer("old", 0, ClaudePrompt, At(16), out var r1));
+        Assert.Equal(PromptAnswerRefusal.NotWaiting, r1);
+        Assert.Null(t.ClaimAnswer(id, 7, ClaudePrompt, At(16), out var r2));
+        Assert.Equal(PromptAnswerRefusal.NoSuchOption, r2);
+        Assert.Equal(AgentStates.Waiting, t.State);
+
+        var picked = t.ClaimAnswer(id, 2, ClaudePrompt, At(17), out _);
+        Assert.Equal("3", picked?.Key);
+        Assert.Null(t.State);
+        // A second tap (or a second phone) on the same prompt: refused.
+        Assert.Null(t.ClaimAnswer(id, 0, ClaudePrompt, At(17.1), out var r4));
+        Assert.Equal(PromptAnswerRefusal.NotWaiting, r4);
+    }
+
+    [Fact]
+    public void AnAnswerToAPromptTheScreenNoLongerShowsIsNotSent()
+    {
+        // Another dialog replaced it: refused, and the session now waits on the new one (new id: it needs a new tap).
+        var t = WaitingOn(ClaudePrompt);
+        var id = t.Prompt!.Id;
+        Assert.Null(t.ClaimAnswer(id, 0, ClaudeWrite, At(16), out var r));
+        Assert.Equal(PromptAnswerRefusal.ScreenChanged, r);
+        Assert.Equal(AgentStates.Waiting, t.State);
+        Assert.Equal("Do you want to create hello.txt?", t.Prompt!.Question);
+        Assert.NotEqual(id, t.Prompt.Id);
+        Assert.Null(t.ClaimAnswer(id, 0, ClaudeWrite, At(16.5), out var again));
+        Assert.Equal(PromptAnswerRefusal.NotWaiting, again);
+
+        // The prompt is gone altogether: refused, and nothing waits any more.
+        var g = WaitingOn(ClaudePrompt);
+        Assert.Null(g.ClaimAnswer(g.Prompt!.Id, 0, "✻ Cooked for 3s\n❯ ", At(16), out var gone));
+        Assert.Equal(PromptAnswerRefusal.ScreenChanged, gone);
+        Assert.Null(g.State);
+    }
+
+    [Fact]
+    public void AStaleAllowDoesNotApproveAnotherCommandUnderTheSameQuestion()
+    {
+        var t = WaitingOn(ClaudePrompt);
+        // Same question and choices, another command (answered at the PC without us noticing, then asked again).
+        var other = ClaudePrompt.Replace("git push origin main", "rm -rf build       ");
+        Assert.Null(t.ClaimAnswer(t.Prompt!.Id, 0, other, At(16), out var r));
+        Assert.Equal(PromptAnswerRefusal.ScreenChanged, r);
+        Assert.Equal("rm -rf build", t.Prompt!.Permission!.Detail.Trim());
+    }
+
+    [Fact]
+    public void TheSamePromptAskedAgainGetsANewId()
+    {
+        const string asked = "Do you want to proceed?\n❯ 1. Yes\n  2. No";
+        var t = WaitingOn(asked);
+        var first = t.Prompt!.Id;
+        t.Input(At(20));
+        t.Change(At(20.2)); // answered at the PC
+        Assert.Null(t.ClaimAnswer(first, 0, asked, At(21), out _)); // the phone's button is now stale
+        Work(t, 22, 30);
+        t.Evaluate(At(30), () => "");
+        Assert.True(t.Evaluate(At(37), () => "more\n" + asked));
+        Assert.NotEqual(first, t.Prompt!.Id);
+        Assert.Null(t.ClaimAnswer(first, 0, "more\n" + asked, At(38), out _));
+        Assert.NotNull(t.ClaimAnswer(t.Prompt.Id, 0, "more\n" + asked, At(38), out _));
+    }
+
+    [Fact]
+    public void AnArrowPromptWhoseHighlightMovedIsNotAnswered()
+    {
+        const string trust = " Trust it?\n\n ❯ No, exit\n   Yes, I trust this folder\n\n Enter to confirm · Esc to cancel";
+        const string moved = " Trust it?\n\n   No, exit\n ❯ Yes, I trust this folder\n\n Enter to confirm · Esc to cancel";
+        var t = WaitingOn(trust);
+        // The arrow keys were worked out from the first highlight: from the moved one they would pick the other choice.
+        Assert.Null(t.ClaimAnswer(t.Prompt!.Id, 1, moved, At(16), out var r));
+        Assert.Equal(PromptAnswerRefusal.ScreenChanged, r);
+        // Read again from the moved highlight: a new tap picks with the right keys.
+        var picked = t.ClaimAnswer(t.Prompt!.Id, 1, moved, At(17), out _);
+        Assert.Equal(("", true), (picked?.Key, picked?.Enter));
+    }
 }

@@ -38,8 +38,32 @@ public sealed class ClaudeUsageDto
     public TokenCountsDto Today { get; set; } = new();
     /// <summary>Null when the last block has ended (no Claude Code call in the last 5 h window).</summary>
     public ClaudeWindowDto? Window { get; set; }
-    /// <summary>Always true: plan limits are not known locally; the window is an estimate.</summary>
+    /// <summary>Always true: <see cref="Window"/> is an estimate from the local logs.</summary>
     public bool Estimated { get; set; } = true;
+    /// <summary>Real plan limits from the oh-my-claudecode HUD cache (0.2.195+), null when there is no fresh cache.</summary>
+    public ClaudeLimitsDto? Limits { get; set; }
+}
+
+/// <summary>Claude plan usage as Anthropic reported it to the oh-my-claudecode HUD (its cache file, read-only).</summary>
+public sealed class ClaudeLimitsDto
+{
+    public double? WeeklyPercent { get; set; }
+    public string? WeeklyResetsAt { get; set; }
+    public double? FiveHourPercent { get; set; }
+    public string? FiveHourResetsAt { get; set; }
+    /// <summary>Per-model weekly limits ("Fable 7%").</summary>
+    public List<ClaudeLimitBucketDto> Buckets { get; set; } = new();
+    /// <summary>When the HUD last got these numbers (ISO UTC).</summary>
+    public string At { get; set; } = "";
+    /// <summary>Where the numbers come from: "hud-cache".</summary>
+    public string Source { get; set; } = ClaudeHudUsage.SourceName;
+}
+
+public sealed class ClaudeLimitBucketDto
+{
+    public string Label { get; set; } = "";
+    public double Percent { get; set; }
+    public string? ResetsAt { get; set; }
 }
 
 /// <summary>One Codex rate-limit window (<c>rate_limits.primary|secondary</c> of the newest token_count event).</summary>
@@ -334,6 +358,115 @@ public sealed class ClaudeUsageScanner
     }
 }
 
+/// <summary>
+/// The oh-my-claudecode HUD's cache of Anthropic's usage numbers (<c>&lt;claude&gt;\plugins\oh-my-claudecode\.usage-cache-anthropic.json</c>),
+/// read-only: <c>{timestamp, data:{weeklyPercent, weeklyResetsAt, scopedWeeklyBuckets[], fiveHour…}, error, lastSuccessAt}</c>.
+/// Only fields named here are read (never <c>credentialIdentity</c>).
+/// </summary>
+public static class ClaudeHudUsage
+{
+    public const string SourceName = "hud-cache";
+    /// <summary>A cache whose last success is older than this is not shown.</summary>
+    public static readonly TimeSpan MaxAge = TimeSpan.FromMinutes(30);
+    private const int MaxBytes = 64 << 10;
+
+    public static string CachePath(string claudeDir) => Path.Combine(claudeDir, "plugins", "oh-my-claudecode", ".usage-cache-anthropic.json");
+
+    /// <summary>The cache's numbers, null when the file is missing, unreadable, odd or stale.</summary>
+    public static ClaudeLimitsDto? Read(string claudeDir, DateTime nowUtc)
+    {
+        var path = CachePath(claudeDir);
+        try
+        {
+            var info = new FileInfo(path);
+            if (!info.Exists || info.Length > MaxBytes) return null;
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(fs, Encoding.UTF8);
+            return Parse(reader.ReadToEnd(), nowUtc);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    public static ClaudeLimitsDto? Parse(string json, DateTime nowUtc)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            var r = doc.RootElement;
+            if (r.ValueKind != JsonValueKind.Object || !r.TryGetProperty("data", out var d) || d.ValueKind != JsonValueKind.Object) return null;
+            // Freshness: the last successful fetch (an error after it keeps the old numbers in "data").
+            var at = Millis(r, "lastSuccessAt") ?? (r.TryGetProperty("error", out var err) && err.ValueKind == JsonValueKind.False ? Millis(r, "timestamp") : null);
+            if (at is not { } when || when > nowUtc.AddMinutes(5) || nowUtc - when > MaxAge) return null;
+            var dto = new ClaudeLimitsDto { At = Util.Ids.IsoUtc(when) };
+            (dto.WeeklyPercent, dto.WeeklyResetsAt) = Window(d, nowUtc, "weekly", "sevenDay");
+            (dto.FiveHourPercent, dto.FiveHourResetsAt) = Window(d, nowUtc, "fiveHour", "session");
+            if (d.TryGetProperty("scopedWeeklyBuckets", out var buckets) && buckets.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var b in buckets.EnumerateArray())
+                {
+                    if (b.ValueKind != JsonValueKind.Object || Percent(b, "percent", "utilization") is not { } p) continue;
+                    var reset = Time(b, "resetsAt", "resets_at");
+                    if (reset != null && reset <= nowUtc) continue;
+                    var label = Str(b, "label") ?? Str(b, "id");
+                    if (string.IsNullOrWhiteSpace(label)) continue;
+                    dto.Buckets.Add(new ClaudeLimitBucketDto { Label = label.Trim(), Percent = p, ResetsAt = reset is { } rt ? Util.Ids.IsoUtc(rt) : null });
+                }
+            }
+            return dto.WeeklyPercent == null && dto.FiveHourPercent == null && dto.Buckets.Count == 0 ? null : dto;
+        }
+        catch (Exception ex) when (ex is JsonException or ArgumentOutOfRangeException) { return null; }
+    }
+
+    /// <summary>
+    /// A limit window under any of the known spellings: <c>{name}Percent</c> + <c>{name}ResetsAt</c>, or an object
+    /// <c>{name}: {percent|utilization, resetsAt|resets_at}</c>. A window that has already reset is dropped.
+    /// </summary>
+    private static (double?, string?) Window(JsonElement d, DateTime nowUtc, params string[] names)
+    {
+        foreach (var n in names)
+        {
+            double? p = Percent(d, n + "Percent", n + "Utilization");
+            DateTime? reset = Time(d, n + "ResetsAt", n + "ResetAt");
+            if (p == null && d.TryGetProperty(n, out var o) && o.ValueKind == JsonValueKind.Object)
+            {
+                p = Percent(o, "percent", "utilization", "usedPercent");
+                reset = Time(o, "resetsAt", "resets_at", "resetAt");
+            }
+            if (p == null) continue;
+            if (reset != null && reset <= nowUtc) return (null, null);
+            return (p, reset is { } rt ? Util.Ids.IsoUtc(rt) : null);
+        }
+        return (null, null);
+    }
+
+    private static double? Percent(JsonElement o, params string[] names)
+    {
+        foreach (var n in names)
+            if (o.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetDouble(out var p) && double.IsFinite(p))
+                return Math.Clamp(p, 0, 100);
+        return null;
+    }
+
+    private static DateTime? Time(JsonElement o, params string[] names)
+    {
+        foreach (var n in names)
+        {
+            if (!o.TryGetProperty(n, out var v)) continue;
+            if (v.ValueKind == JsonValueKind.String && DateTimeOffset.TryParse(v.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var t))
+                return t.UtcDateTime;
+            if (v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out var ms) && ms > 0)
+                return ms > 100_000_000_000 ? DateTimeOffset.FromUnixTimeMilliseconds(ms).UtcDateTime : DateTimeOffset.FromUnixTimeSeconds(ms).UtcDateTime;
+        }
+        return null;
+    }
+
+    private static DateTime? Millis(JsonElement o, string name) =>
+        o.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out var ms) && ms > 0 && ms < 253_402_300_799_000
+            ? DateTimeOffset.FromUnixTimeMilliseconds(ms).UtcDateTime : null;
+
+    private static string? Str(JsonElement o, string name) => o.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+}
+
 /// <summary>Codex plan limits: the <c>rate_limits</c> of the newest <c>token_count</c> event in the rollouts.</summary>
 public static class CodexUsage
 {
@@ -460,6 +593,11 @@ public sealed class AgentUsageService
         var entries = _claude.Scan(_claudeDir(), nowUtc);
         long claudeMs = sw.ElapsedMilliseconds;
         var claude = ClaudeUsageScanner.Summarize(entries, nowUtc, DateTime.Today.ToUniversalTime());
+        if (ClaudeHudUsage.Read(_claudeDir(), nowUtc) is { } limits)
+        {
+            claude ??= new ClaudeUsageDto();
+            claude.Limits = limits;
+        }
         var codex = CodexUsage.Latest(_codexDir(), nowUtc);
         if (sw.ElapsedMilliseconds > 500 || _last == null)
             Util.Log.Info($"usage: scanned in {sw.ElapsedMilliseconds} ms (claude {claudeMs} ms, {_claude.LastBytesRead / 1048576.0:F1} MB read, {entries.Count} entries)");

@@ -45,7 +45,7 @@ class AgentUsageTest {
     @Test
     fun compactLineWithBothAgents() {
         val u = AgentUsage.parse(json)
-        assertEquals("Claude 5h 1.2M · 리셋 14:00(추정)  |  Codex 5h 34% · 주 12%", AgentUsage.compact(u, now, zone))
+        assertEquals("Claude 5h 1.2M · 5h 리셋 14:00(추정)  |  Codex 5h 34% · 주 12%", AgentUsage.compact(u, now, zone))
         assertFalse(u.isEmpty)
     }
 
@@ -79,10 +79,48 @@ class AgentUsageTest {
     @Test
     fun detailSaysWhatIsEstimated() {
         val d = AgentUsage.detail(AgentUsage.parse(json), now, zone)
-        assertTrue(d, d.contains("리셋 14:00 (추정)"))
+        assertTrue(d, d.contains("5h 리셋 14:00 (추정)"))
         assertTrue(d, d.contains("09:00 시작"))
         assertTrue(d, d.contains("Codex (plus)"))
         assertTrue(d, d.contains("주 한도: 12% 사용 · 리셋 12/30 09:00"))
         assertTrue(d, d.contains("알 수 없음"))
+    }
+
+    private val withCache = """
+        {"claude":{"today":{"input":0,"output":5000,"cacheWrite":0,"cacheRead":0},
+                   "window":{"start":"2026-12-26T00:00:00.000Z","end":"2026-12-26T05:00:00.000Z","tokens":{"output":37000000}},
+                   "limits":{"weeklyPercent":78,"weeklyResetsAt":"2026-12-31T01:00:00.000Z","fiveHourPercent":null,"fiveHourResetsAt":null,
+                             "buckets":[{"label":"Fable","percent":7,"resetsAt":"2026-12-31T01:00:00.000Z"}],
+                             "at":"2026-12-26T03:20:00.000Z","source":"hud-cache"}},
+         "codex":{"limits":[{"usedPercent":95,"windowMinutes":10080,"resetsAt":"2026-12-28T00:00:00Z"}]}}
+    """.trimIndent()
+
+    @Test
+    fun hudCacheLimitsReplaceTheEstimateOnTheLine() {
+        val u = AgentUsage.parse(withCache)
+        assertEquals("Claude 주 78% · 리셋 12/31 10:00  |  Codex 주 95%", AgentUsage.compact(u, now, zone))
+        val d = AgentUsage.detail(u, now, zone)
+        assertTrue(d, d.contains("출처: oh-my-claudecode HUD 캐시, 12:20 기준"))
+        assertTrue(d, d.contains("주 한도: 78% 사용 · 리셋 12/31 10:00"))
+        assertTrue(d, d.contains("Fable 주 한도: 7% 사용"))
+        assertTrue(d, d.contains("출처: 이 PC의 대화 기록, 추정"))
+        assertFalse(d, d.contains("알 수 없음"))
+    }
+
+    @Test
+    fun fiveHourLimitFromTheCacheIsShownWithTheWeeklyOne() {
+        val u = AgentUsage.parse("""{"claude":{"today":{},"limits":{"weeklyPercent":10,"weeklyResetsAt":"2026-12-31T01:00:00Z","fiveHourPercent":42.6,"fiveHourResetsAt":"2026-12-26T05:00:00Z"}}}""")
+        assertEquals("Claude 5h 43% · 주 10% · 리셋 12/31 10:00", AgentUsage.compact(u, now, zone))
+        val onlyFive = AgentUsage.parse("""{"claude":{"today":{},"limits":{"fiveHourPercent":42,"fiveHourResetsAt":"2026-12-26T05:00:00Z"}}}""")
+        assertEquals("Claude 5h 42% · 리셋 14:00", AgentUsage.compact(onlyFive, now, zone))
+        assertTrue(AgentUsage.detail(onlyFive, now, zone).contains("5시간 한도: 42% 사용 · 리셋 14:00"))
+    }
+
+    @Test
+    fun cacheLimitsThatAlreadyResetFallBackToTheEstimate() {
+        val u = AgentUsage.parse("""{"claude":{"today":{"output":5000},"window":{"start":"2026-12-26T00:00:00Z","end":"2026-12-26T05:00:00Z","tokens":{"output":37000000}},"limits":{"weeklyPercent":99,"weeklyResetsAt":"2026-12-26T01:00:00Z"}}}""")
+        assertEquals("Claude 5h 37M · 5h 리셋 14:00(추정)", AgentUsage.compact(u, now, zone))
+        // Odd limits (no numbers at all) are no limits.
+        assertNull(AgentUsage.parse("""{"claude":{"today":{},"limits":{"weeklyPercent":"x","buckets":[{"label":""}]}}}""").claude?.limits)
     }
 }

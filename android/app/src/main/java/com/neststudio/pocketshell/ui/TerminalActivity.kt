@@ -95,6 +95,12 @@ class TerminalActivity : AppCompatActivity() {
     private var quickPrompt: com.neststudio.pocketshell.core.AgentPrompt? = null
     /** What the AI CLI asks right now (last poll), shown as buttons only while [UiPrefs.quickReplies] is on. */
     private var askedPrompt: com.neststudio.pocketshell.core.AgentPrompt? = null
+    /** The terminal's socket is open (set by the connection callbacks): otherwise typed messages are queued. */
+    private var socketOpen = false
+    /** The session as the PC last described it (state poll): its creation time tells it from a later one with the same id. */
+    private var lastSnapshot: SessionInfo? = null
+    /** The permission prompt this phone answered last (its buttons are not shown again). */
+    private var answeredPromptId: String? = null
     private var statePoll: kotlinx.coroutines.Job? = null
     /** Chat view (⋮ → 채팅으로 보기): offered while the session runs Claude Code or Codex, shown instead of the terminal. */
     private var chat: ChatPane? = null
@@ -274,12 +280,13 @@ class TerminalActivity : AppCompatActivity() {
         if (on == chatOn) return
         chatOn = on
         val pane = findViewById<View>(R.id.chatPane)
-        val c = chat ?: ChatPane(this, pane, { api }, { sessionId }, readOnly).also { chat = it }
+        val c = chat ?: ChatPane(this, pane, { api }, { sessionId }, readOnly, { socketOpen }, { text -> queueMessage(text, enter = true, source = "chat") }).also { chat = it }
         pane.visibility = if (on) View.VISIBLE else View.GONE
         zoom.visibility = if (on) View.GONE else View.VISIBLE
         findViewById<View>(R.id.keyBarScroll).visibility = if (on) View.GONE else View.VISIBLE
         if (!readOnly) listOf(R.id.keyboardButton, R.id.voiceButton).forEach { findViewById<View>(it).visibility = if (on) View.GONE else View.VISIBLE }
         applyFitButton()
+        showQuickReplies(quickShown()) // a permission banner also shows in the chat view
         val imm = getSystemService(InputMethodManager::class.java)
         if (on) {
             // The terminal asks for the keyboard all the time; the chat view only when its box is tapped.
@@ -353,9 +360,10 @@ class TerminalActivity : AppCompatActivity() {
                 if (client != null && sessionId.isNotEmpty()) {
                     try {
                         val s = client.session(sessionId)
+                        lastSnapshot = s
                         onAgentKnown(s.state == SessionInfo.STATE_RUNNING && com.neststudio.pocketshell.core.ChatView.offered(s.agent))
                         askedPrompt = s.prompt.takeIf { s.agentState == com.neststudio.pocketshell.core.AgentState.WAITING }
-                        showQuickReplies(askedPrompt.takeIf { uiPrefs.quickReplies })
+                        showQuickReplies(quickShown())
                     } catch (e: IOException) {
                         // offline or the session ended: the connection status already says so
                     } catch (e: org.json.JSONException) {
@@ -369,8 +377,38 @@ class TerminalActivity : AppCompatActivity() {
     /** The session's name, marked when it is shared with this phone for watching only. */
     private fun titled(name: CharSequence): String = if (readOnly) "$name · " + getString(R.string.guest_view_only) else name.toString()
 
+    /**
+     * The prompt to offer as buttons: with [UiPrefs.quickReplies] on, and a permission prompt also in the chat view
+     * (its 허용 / 거부 banner). One this phone just answered is not offered again by a poll that was already under way.
+     */
+    private fun quickShown(): com.neststudio.pocketshell.core.AgentPrompt? =
+        askedPrompt?.takeIf { (uiPrefs.quickReplies || (chatOn && it.answerable)) && (it.id.isEmpty() || it.id != answeredPromptId) }
+
+    /**
+     * 허용 / 항상 허용 / 거부: the PC types the choice only if the session still waits on [promptId] with the same screen,
+     * once (a second answer is refused there too); a refusal is said, nothing is retried.
+     */
+    private fun answerPrompt(promptId: String, option: Int) {
+        val client = api ?: return
+        answeredPromptId = promptId
+        // Its notification is answered too: no second tap there.
+        getSystemService(android.app.NotificationManager::class.java)
+            ?.cancel(com.neststudio.pocketshell.notify.AgentWatchService.notificationId(pcId, sessionId))
+        lifecycleScope.launch {
+            try {
+                client.answerPrompt(sessionId, promptId, option)
+            } catch (e: com.neststudio.pocketshell.net.ApiException) {
+                Toast.makeText(this@TerminalActivity, com.neststudio.pocketshell.core.PromptAnswerText.failure(e.code, e.message), Toast.LENGTH_LONG).show()
+            } catch (e: IOException) {
+                Toast.makeText(this@TerminalActivity, com.neststudio.pocketshell.core.PromptAnswerText.failure(null, e.message), Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     private fun showQuickReplies(prompt: com.neststudio.pocketshell.core.AgentPrompt?) {
         if (readOnly) return
+        // A shared session: no approving someone else's agent (the PC refuses it too).
+        if (guest != null && prompt?.permission != null) return showQuickReplies(null)
         if (prompt == quickPrompt) return
         quickPrompt = prompt
         quickBar.removeAllViews()
@@ -399,6 +437,18 @@ class TerminalActivity : AppCompatActivity() {
                 bottomMargin = (6 * d).toInt()
             })
         }
+        val permission = prompt.permission?.takeIf { prompt.answerable }
+        if (permission != null && permission.summary.isNotBlank()) {
+            quickBar.addView(TextView(this).apply {
+                text = permission.summary
+                setTextColor(ContextCompat.getColor(context, R.color.keybar_text))
+                typeface = android.graphics.Typeface.MONOSPACE
+                textSize = 12f
+                maxLines = 3
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setPadding((4 * d).toInt(), 0, (4 * d).toInt(), (6 * d).toInt())
+            })
+        }
         if (prompt.question.isNotBlank()) {
             quickBar.addView(TextView(this).apply {
                 text = prompt.question
@@ -408,6 +458,11 @@ class TerminalActivity : AppCompatActivity() {
                 ellipsize = android.text.TextUtils.TruncateAt.END
                 setPadding((4 * d).toInt(), 0, (4 * d).toInt(), (6 * d).toInt())
             })
+        }
+        if (permission != null) {
+            for (b in permission.buttons()) button(b.label) { answerPrompt(prompt.id, b.option) }
+            quickBar.visibility = View.VISIBLE
+            return
         }
         prompt.options.forEachIndexed { i, o ->
             button("${i + 1}.  ${o.label}") {
@@ -548,6 +603,8 @@ class TerminalActivity : AppCompatActivity() {
                 // Someone else's PC: its project stays theirs.
                 if (guest == null && sessionKind != SessionInfo.KIND_HISTORY) row(getString(R.string.git_menu), null) { go { openGit() } }
                 if (!readOnly) row(getString(R.string.snippets_title), null) { go { showSnippets(anchor) } }
+                val queued = com.neststudio.pocketshell.data.OutboxStore.items(this@TerminalActivity, pcId).size
+                if (queued > 0) row(getString(R.string.outbox_menu, queued), null) { go { OutboxDialog.show(this@TerminalActivity, pcId) } }
             }
             cards.section(getString(R.string.term_options_session)) {
                 if (chatOffered) row(getString(if (chatOn) R.string.chat_show_terminal else R.string.chat_show), getString(if (chatOn) R.string.chat_show_terminal_sub else R.string.chat_show_sub)) {
@@ -555,7 +612,7 @@ class TerminalActivity : AppCompatActivity() {
                 }
                 if (!readOnly) switchRow(getString(R.string.quick_reply_toggle), null, uiPrefs.quickReplies) {
                     uiPrefs.quickReplies = !uiPrefs.quickReplies
-                    showQuickReplies(askedPrompt.takeIf { uiPrefs.quickReplies })
+                    showQuickReplies(quickShown())
                     render()
                 }
                 if (sessionKind != SessionInfo.KIND_HISTORY && pcId.isNotEmpty() && sessionId.isNotEmpty()) {
@@ -750,6 +807,8 @@ class TerminalActivity : AppCompatActivity() {
 
     private val connectionListener = object : TerminalConnection.Listener {
         override fun onConnected(host: String) {
+            socketOpen = true
+            if (!readOnly) com.neststudio.pocketshell.data.OutboxStore.flushLater(this@TerminalActivity, pcId)
             // The server replays the whole output.vt after hello: start from a blank emulator.
             session.resetForReplay() // external history survives reconnects (same console)
             replaying = true
@@ -807,10 +866,12 @@ class TerminalActivity : AppCompatActivity() {
         }
 
         override fun onReconnectScheduled(delayMillis: Long, reason: String) {
+            socketOpen = false
             setStatus("연결 끊김: $reason · ${delayMillis / 1000}초 후 재연결")
         }
 
         override fun onFatal(reason: String, authFailure: Boolean) {
+            socketOpen = false
             // A shared session: the token ending means the share ended (time up, stopped, session closed).
             val text = if (authFailure && guest != null) getString(R.string.guest_ended) else reason
             setStatus(text)
@@ -1035,7 +1096,23 @@ class TerminalActivity : AppCompatActivity() {
     }
 
     /** Same path as a clipboard paste (bracketed paste when the app asked for it), so nothing is executed. */
+    /**
+     * Keeps a typed message for later (the PC cannot be reached now): sent in order once it can, if this session still
+     * runs. Only whole messages (chat box, voice input), never single keys.
+     */
+    private fun queueMessage(text: String, enter: Boolean, source: String) {
+        val known = lastSnapshot?.takeIf { it.id == sessionId }
+            ?: SessionInfo(sessionId, sessionKind, titleView.text.toString(), "", "", SessionInfo.STATE_RUNNING, "", "", 0, 0, null, null, null)
+        com.neststudio.pocketshell.data.OutboxStore.enqueue(this, pcId, known, text, enter, source)
+        Toast.makeText(this, R.string.outbox_queued, Toast.LENGTH_LONG).show()
+    }
+
     private fun insertText(text: String) {
+        // Not connected (reconnecting): the words are kept and typed once the session is back.
+        if (!socketOpen && !readOnly && sessionId.isNotEmpty() && sessionKind != SessionInfo.KIND_HISTORY) {
+            queueMessage(text, enter = false, source = "voice")
+            return
+        }
         val emulator = terminalView.mEmulator
         if (emulator == null || connection?.sessionId.isNullOrEmpty()) {
             Toast.makeText(this, R.string.voice_not_connected, Toast.LENGTH_SHORT).show()

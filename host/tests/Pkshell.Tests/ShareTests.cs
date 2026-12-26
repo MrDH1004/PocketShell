@@ -114,6 +114,8 @@ public class ShareTests
     [InlineData("GET", "/api/sessions/s2", false, false)]
     [InlineData("GET", "/ws/sessions/s2", false, false)]
     [InlineData("POST", "/api/sessions/s2/input", false, false)]
+    [InlineData("POST", "/api/sessions/s1/answer", false, false)] // permission buttons: owner devices only (0.2.195)
+    [InlineData("POST", "/api/sessions/s1/answer", true, false)]
     [InlineData("POST", "/api/sessions/s1/share", false, false)]
     [InlineData("DELETE", "/api/sessions/s1/share", false, false)]
     [InlineData("DELETE", "/api/sessions/s1", false, false)]

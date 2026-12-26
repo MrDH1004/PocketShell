@@ -1147,6 +1147,58 @@ public sealed class HostServer : IDisposable
             return Results.NoContent();
         });
 
+        // Answer the prompt the agent waits on (0.2.195+, the permission buttons): only the prompt the phone was shown
+        // (its id), only while the screen still shows it; claimed under the session lock, so a second answer is refused.
+        // Guests are refused by ShareAccess (not in its list).
+        app.MapPost("/api/sessions/{id}/answer", async (HttpContext ctx, string id) =>
+        {
+            var req = await ReadBody<AnswerRequest>(ctx);
+            if (req == null || string.IsNullOrEmpty(req.PromptId) || req.Option < 0) return Error(400, "promptId and option are required");
+            PromptOptionDto? picked;
+            PromptAnswerRefusal refusal;
+            Func<byte[], bool> write;
+            if (TryExtPid(id, out var pid))
+            {
+                picked = _externals.ClaimPromptAnswer(pid, req.PromptId, req.Option, out refusal);
+                write = d => _externals.TryWriteInput(pid, d);
+            }
+            else
+            {
+                var s = _sessions.Get(id);
+                if (s == null || !s.IsRunning) return Error(404, "session not found");
+                picked = s.ClaimPromptAnswer(req.PromptId, req.Option, out refusal);
+                write = d => { s.WriteInput(d); return true; };
+            }
+            var who = AuthOf(ctx).DeviceId ?? "local";
+            if (picked == null)
+            {
+                Log.Info($"answer {id} by {who}: refused ({refusal}, prompt {req.PromptId}, option {req.Option})");
+                return Json(new
+                {
+                    error = refusal switch
+                    {
+                        PromptAnswerRefusal.ScreenChanged => "화면이 바뀌어 보내지 않았습니다. 세션을 열어 확인하세요",
+                        PromptAnswerRefusal.NoSuchOption => "없는 선택지입니다",
+                        _ => "이미 답했거나 더 이상 묻지 않는 질문이라 보내지 않았습니다",
+                    },
+                    reason = refusal switch
+                    {
+                        PromptAnswerRefusal.ScreenChanged => "screen-changed",
+                        PromptAnswerRefusal.NoSuchOption => "no-such-option",
+                        _ => "not-waiting",
+                    },
+                }, 409);
+            }
+            Log.Info($"answer {id} by {who}: option {req.Option} \"{picked.Label}\" (prompt {req.PromptId})");
+            if (picked.Key.Length > 0 && !write(Encoding.UTF8.GetBytes(picked.Key))) return Error(404, "session not found");
+            if (picked.Enter)
+            {
+                if (picked.Key.Length > 0) await Task.Delay(150);
+                if (!write(Encoding.UTF8.GetBytes("\r"))) return Error(404, "session not found");
+            }
+            return Results.NoContent();
+        });
+
         app.MapPost("/api/sessions", async (HttpContext ctx) =>
         {
             var req = await ReadBody<CreateSessionRequest>(ctx) ?? new CreateSessionRequest();
@@ -1779,6 +1831,14 @@ public sealed class HostServer : IDisposable
     {
         public string? Text { get; set; }
         public bool Enter { get; set; }
+    }
+
+    private sealed class AnswerRequest
+    {
+        /// <summary><see cref="PromptDto.Id"/> of the prompt the phone showed.</summary>
+        public string? PromptId { get; set; }
+        /// <summary>Index into its options.</summary>
+        public int Option { get; set; } = -1;
     }
 
     private sealed class WorktreeRequest

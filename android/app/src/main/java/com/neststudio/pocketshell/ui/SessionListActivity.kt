@@ -337,6 +337,8 @@ class SessionListActivity : AppCompatActivity() {
                 val (all, favs) = api.sessionList()
                 favorites = favs
                 lastSessions = all
+                // The PC answers again: send what was typed while it could not be reached.
+                (application as PkshellApp).pairing()?.id?.let { com.neststudio.pocketshell.data.OutboxStore.flushLater(this@SessionListActivity, it) }
                 submit(sectionsOf(all, favs))
                 val empty = if (guest != null) R.string.guest_session_closed else R.string.sessions_empty
                 showMessage(if (adapter.itemCount == 0) getString(empty) else null)

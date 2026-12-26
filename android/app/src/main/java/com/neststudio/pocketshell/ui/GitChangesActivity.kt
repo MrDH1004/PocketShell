@@ -104,6 +104,7 @@ class GitChangesActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         updateActions() // notes added on a diff screen show on the list when coming back
+        (application as PkshellApp).pairing()?.id?.let { com.neststudio.pocketshell.data.OutboxStore.flushLater(this, it) }
     }
 
     private fun showMessage(text: String?) {
@@ -367,8 +368,18 @@ class GitChangesActivity : AppCompatActivity() {
                     if (AgentPrompts.fits(message)) getString(R.string.git_sent, s.displayTitle)
                     else getString(R.string.git_send_cut, com.neststudio.pocketshell.core.ShareTargets.MAX_TEXT),
                 )
-            } catch (e: IOException) {
+            } catch (e: ApiException) {
                 toast(ErrorText.of(this@GitChangesActivity, R.string.git_send_failed, e))
+            } catch (e: IOException) {
+                val pcId = (application as PkshellApp).pairing()?.id
+                // The PC could not be reached at all: the notes wait in the queue and go once it can (same session only).
+                if (pcId != null && com.neststudio.pocketshell.core.OutboxRules.undelivered(e)) {
+                    com.neststudio.pocketshell.data.OutboxStore.enqueue(this@GitChangesActivity, pcId, s, AgentPrompts.inputText(message), true, "notes")
+                    sent()
+                    toast(getString(R.string.outbox_queued))
+                } else {
+                    toast(ErrorText.of(this@GitChangesActivity, R.string.git_send_failed, e))
+                }
             }
         }
     }

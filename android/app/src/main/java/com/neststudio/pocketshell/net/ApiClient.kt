@@ -70,6 +70,11 @@ class ApiClient(
         auth: Boolean = true,
         rawBody: RequestBody? = null,
         client: OkHttpClient = http,
+        /**
+         * Typed into a terminal (input, prompt answers): after a failure that may have reached the PC (anything but a
+         * failed connect) it is not sent again to another address or on a later pass; [MaybeDeliveredException] instead.
+         */
+        once: Boolean = false,
     ): String {
         val reqBody = when {
             rawBody != null -> rawBody
@@ -77,7 +82,7 @@ class ApiClient(
             method == "POST" -> "{}".toRequestBody(JSON)
             else -> null
         }
-        return call(method, path, reqBody, auth, client) { resp ->
+        return call(method, path, reqBody, auth, client, once) { resp ->
             val text = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) throw ApiException(resp.code, httpErrorMessage(resp.code, text), text)
             text
@@ -95,6 +100,7 @@ class ApiClient(
         reqBody: RequestBody?,
         auth: Boolean,
         client: OkHttpClient,
+        once: Boolean = false,
         handle: (Response) -> T,
     ): T = withContext(Dispatchers.IO) {
         var attempt = 0
@@ -120,6 +126,9 @@ class ApiClient(
                         ensureActive()
                         lastError = e
                         if (e !is ConnectException) allRefused = false
+                        if (once && !com.neststudio.pocketshell.core.OutboxRules.undelivered(e)) {
+                            throw com.neststudio.pocketshell.core.MaybeDeliveredException("$host: ${e.message ?: e.javaClass.simpleName}", e)
+                        }
                         failures.add("$host: ${e.message ?: e.javaClass.simpleName}")
                         warn("$method $path via $host failed", e)
                         continue
@@ -229,7 +238,15 @@ class ApiClient(
 
     /** Types [text] into a session without opening it (quick reply); [enter] adds the Enter key. */
     suspend fun sendInput(id: String, text: String, enter: Boolean) {
-        request("POST", "/api/sessions/$id/input", JSONObject().put("text", text).put("enter", enter))
+        request("POST", "/api/sessions/$id/input", JSONObject().put("text", text).put("enter", enter), once = true)
+    }
+
+    /**
+     * `POST /api/sessions/{id}/answer` (host ≥ 0.2.195): picks [option] of the prompt [promptId] only if the session
+     * still waits on exactly that prompt; otherwise 409 (the reason in the body) and nothing is typed.
+     */
+    suspend fun answerPrompt(id: String, promptId: String, option: Int) {
+        request("POST", "/api/sessions/$id/answer", JSONObject().put("promptId", promptId).put("option", option), once = true)
     }
 
     /** `GET /api/system` (host ≥ 0.2.105; older hosts answer 404): CPU / GPU / RAM. */

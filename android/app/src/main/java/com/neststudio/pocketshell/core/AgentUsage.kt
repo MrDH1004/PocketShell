@@ -22,7 +22,17 @@ data class TokenCounts(val input: Long, val output: Long, val cacheWrite: Long, 
 /** The 5-hour block the PC estimates (ccusage's way); [endMillis] = estimated reset. */
 data class ClaudeWindow(val startMillis: Long, val endMillis: Long, val tokens: TokenCounts)
 
-data class ClaudeUsage(val today: TokenCounts, val window: ClaudeWindow?)
+/** One per-model weekly limit from the HUD cache ("Fable 7%"). */
+data class ClaudeBucket(val label: String, val percent: Double, val resetsAtMillis: Long?)
+
+/** Real plan usage the PC read from the oh-my-claudecode HUD cache (host ≥ 0.2.195); [atMillis] = when the HUD got it. */
+data class ClaudeLimits(
+    val weeklyPercent: Double?, val weeklyResetsAtMillis: Long?,
+    val fiveHourPercent: Double?, val fiveHourResetsAtMillis: Long?,
+    val buckets: List<ClaudeBucket>, val atMillis: Long?,
+)
+
+data class ClaudeUsage(val today: TokenCounts, val window: ClaudeWindow?, val limits: ClaudeLimits? = null)
 
 /** One Codex plan limit: [windowMinutes] 300 = 5 hours, 10080 = a week. */
 data class CodexLimit(val usedPercent: Double, val windowMinutes: Int, val resetsAtMillis: Long?)
@@ -42,7 +52,7 @@ data class AgentUsage(val claude: ClaudeUsage?, val codex: CodexUsage?) {
                     val end = iso(w.optString("end"))
                     if (start == null || end == null) null else ClaudeWindow(start, end, TokenCounts.parse(w.optJSONObject("tokens")))
                 }
-                ClaudeUsage(TokenCounts.parse(c.optJSONObject("today")), w)
+                ClaudeUsage(TokenCounts.parse(c.optJSONObject("today")), w, limits(c.optJSONObject("limits")))
             }
             val x = o.optJSONObject("codex")?.let { x ->
                 val arr = x.optJSONArray("limits")
@@ -54,6 +64,24 @@ data class AgentUsage(val claude: ClaudeUsage?, val codex: CodexUsage?) {
                 CodexUsage(limits, x.optString("plan").ifBlank { null }, iso(x.optString("at")))
             }
             return AgentUsage(c, x)
+        }
+
+        private fun limits(l: JSONObject?): ClaudeLimits? {
+            if (l == null) return null
+            fun pct(name: String): Double? = if (l.isNull(name)) null else l.optDouble(name).takeUnless { it.isNaN() }?.coerceIn(0.0, 100.0)
+            val arr = l.optJSONArray("buckets")
+            val buckets = (0 until (arr?.length() ?: 0)).mapNotNull { i ->
+                val b = arr?.optJSONObject(i) ?: return@mapNotNull null
+                val p = b.optDouble("percent")
+                val label = b.optString("label").trim()
+                if (p.isNaN() || label.isEmpty()) null else ClaudeBucket(label, p.coerceIn(0.0, 100.0), iso(b.optString("resetsAt")))
+            }
+            val r = ClaudeLimits(
+                pct("weeklyPercent"), iso(l.optString("weeklyResetsAt")),
+                pct("fiveHourPercent"), iso(l.optString("fiveHourResetsAt")),
+                buckets, iso(l.optString("at")),
+            )
+            return if (r.weeklyPercent == null && r.fiveHourPercent == null && buckets.isEmpty()) null else r
         }
 
         private fun iso(s: String?): Long? = try {
@@ -89,16 +117,31 @@ data class AgentUsage(val claude: ClaudeUsage?, val codex: CodexUsage?) {
             return DateTimeFormatter.ofPattern(if (t.toLocalDate() == today) "HH:mm" else "M/d HH:mm").format(t)
         }
 
+        /** A limit window that has not reset yet (its percent still counts). */
+        private fun live(percent: Double?, resetsAt: Long?, nowMillis: Long): Boolean = percent != null && (resetsAt == null || resetsAt > nowMillis)
+
         /**
          * The line above the session list, short enough for 360dp:
-         * "Claude 5h 1.2M · 리셋 14:00(추정) | Codex 5h 34% · 주 12%". Agents without data are left out; empty when none.
+         * "Claude 주 78% · 리셋 12/31 10:00 | Codex 5h 34% · 주 12%" with the HUD cache, else the local estimate
+         * "Claude 5h 1.2M · 5h 리셋 14:00(추정)". Agents without data are left out; empty when none.
          */
         fun compact(u: AgentUsage, nowMillis: Long, zone: ZoneId): String {
             val parts = mutableListOf<String>()
             u.claude?.let { c ->
                 val w = c.window
-                parts += if (w != null && w.endMillis > nowMillis) {
-                    "Claude 5h ${tokens(w.tokens.total)} · 리셋 ${time(w.endMillis, nowMillis, zone)}(추정)"
+                val l = c.limits
+                val five = l?.takeIf { live(it.fiveHourPercent, it.fiveHourResetsAtMillis, nowMillis) }
+                val week = l?.takeIf { live(it.weeklyPercent, it.weeklyResetsAtMillis, nowMillis) }
+                parts += if (five != null || week != null) {
+                    val p = mutableListOf<String>()
+                    five?.fiveHourPercent?.let { p += "5h ${it.roundToInt()}%" }
+                    week?.weeklyPercent?.let { p += "주 ${it.roundToInt()}%" }
+                    // The weekly reset is the one people plan around; the 5-hour one when there is no weekly number.
+                    val reset = if (week != null) week.weeklyResetsAtMillis else five?.fiveHourResetsAtMillis
+                    reset?.let { p += "리셋 ${time(it, nowMillis, zone)}" }
+                    "Claude " + p.joinToString(" · ")
+                } else if (w != null && w.endMillis > nowMillis) {
+                    "Claude 5h ${tokens(w.tokens.total)} · 5h 리셋 ${time(w.endMillis, nowMillis, zone)}(추정)"
                 } else {
                     "Claude 오늘 ${tokens(c.today.total)}"
                 }
@@ -112,19 +155,40 @@ data class AgentUsage(val claude: ClaudeUsage?, val codex: CodexUsage?) {
         /** The tap-through dialog's text: every number the PC gave, with what is an estimate said so. */
         fun detail(u: AgentUsage, nowMillis: Long, zone: ZoneId): String = buildString {
             u.claude?.let { c ->
-                append("Claude Code (이 PC의 대화 기록 기준)\n")
+                val l = c.limits
+                if (l != null) {
+                    append("Claude 플랜 한도 (출처: oh-my-claudecode HUD 캐시")
+                    l.atMillis?.let { append(", ").append(time(it, nowMillis, zone)).append(" 기준") }
+                    append(")\n")
+                    if (live(l.fiveHourPercent, l.fiveHourResetsAtMillis, nowMillis)) {
+                        append("5시간 한도: ").append(l.fiveHourPercent?.roundToInt()).append("% 사용")
+                        l.fiveHourResetsAtMillis?.let { append(" · 리셋 ").append(time(it, nowMillis, zone)) }
+                        append('\n')
+                    }
+                    if (live(l.weeklyPercent, l.weeklyResetsAtMillis, nowMillis)) {
+                        append("주 한도: ").append(l.weeklyPercent?.roundToInt()).append("% 사용")
+                        l.weeklyResetsAtMillis?.let { append(" · 리셋 ").append(time(it, nowMillis, zone)) }
+                        append('\n')
+                    }
+                    for (b in l.buckets.filter { live(it.percent, it.resetsAtMillis, nowMillis) }) {
+                        append(b.label).append(" 주 한도: ").append(b.percent.roundToInt()).append("% 사용\n")
+                    }
+                    append('\n')
+                }
+                append("Claude Code 토큰 (출처: 이 PC의 대화 기록, 추정)\n")
                 append("오늘: ").append(tokens(c.today.total)).append(" 토큰\n")
                 append("  ").append(breakdown(c.today)).append('\n')
                 val w = c.window
                 if (w != null && w.endMillis > nowMillis) {
                     append("현재 5시간 구간: ").append(tokens(w.tokens.total)).append(" 토큰\n")
                     append("  ").append(breakdown(w.tokens)).append('\n')
-                    append("  ").append(time(w.startMillis, nowMillis, zone)).append(" 시작 · 리셋 ")
+                    append("  ").append(time(w.startMillis, nowMillis, zone)).append(" 시작 · 5h 리셋 ")
                         .append(time(w.endMillis, nowMillis, zone)).append(" (추정)\n")
                 } else {
                     append("현재 5시간 구간: 사용 없음\n")
                 }
-                append("플랜 한도(%)는 PC에 기록되지 않아 알 수 없음. 구간은 ccusage 방식 추정(첫 메시지 시각의 정시부터 5시간).\n")
+                if (l == null) append("플랜 한도(%)는 알 수 없음(oh-my-claudecode HUD 캐시가 없거나 30분 넘게 갱신 안 됨). ")
+                append("구간은 ccusage 방식 추정(첫 메시지 시각의 정시부터 5시간).\n")
             }
             val limits = u.codex?.limits?.filter { it.resetsAtMillis == null || it.resetsAtMillis > nowMillis }.orEmpty()
             if (limits.isNotEmpty()) {

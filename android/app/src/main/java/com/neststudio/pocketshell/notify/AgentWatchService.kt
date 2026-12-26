@@ -184,7 +184,12 @@ class AgentWatchService : Service() {
         val id = notificationId(p.id, e.sessionId)
         val waiting = e.state == AgentState.WAITING
         val name = e.displayTitle // the project folder, like the session list
+        // A permission prompt: 허용 / 항상 허용 / 거부 answer it in place, checked by the PC against the prompt shown here.
+        // Not for a session shared with this phone (the PC refuses guests' answers).
+        val permission = e.prompt?.takeIf { waiting && it.answerable && p.share == null }
         val text = when {
+            permission != null -> listOf(permission.permission?.summary.orEmpty(), permission.question).filter { it.isNotBlank() }.joinToString("\n")
+                .ifBlank { getString(R.string.notify_waiting_text) }
             waiting -> e.prompt?.question?.ifBlank { null } ?: getString(R.string.notify_waiting_text)
             else -> e.preview?.ifBlank { null } ?: getString(R.string.notify_done_text)
         }
@@ -201,7 +206,13 @@ class AgentWatchService : Service() {
             // Its own group: Android otherwise bundles it with the ongoing "waiting" notification and hides the buttons.
             .setGroup("agent-$id")
             .setContentIntent(openIntent(p, e, id))
-        if (waiting && e.prompt != null) {
+        if (permission != null) {
+            b.setContentTitle(getString(R.string.notify_permission_title, name))
+            b.setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            for (button in permission.permission?.buttons().orEmpty()) {
+                b.addAction(0, button.label, answerIntent(p, e, id, permission.id, button.option))
+            }
+        } else if (waiting && e.prompt != null) {
             val lines = e.prompt.options.withIndex().joinToString("\n") { (i, o) -> "${i + 1}. ${o.label}" }
             b.setStyle(NotificationCompat.BigTextStyle().bigText(if (text.isEmpty()) lines else "$text\n$lines"))
             val plan = PromptActions.plan(e.prompt.options)
@@ -252,6 +263,19 @@ class AgentWatchService : Service() {
         // RemoteInput needs a mutable PendingIntent (the system fills in the typed text).
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or (if (mutable && Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else PendingIntent.FLAG_IMMUTABLE)
         return PendingIntent.getBroadcast(this, (id.toString() + requestSalt).hashCode(), intent, flags)
+    }
+
+    private fun answerIntent(p: Pairing, e: AgentEvent, id: Int, promptId: String, option: Int): PendingIntent {
+        val intent = Intent(this, AgentReplyReceiver::class.java)
+            .setAction(AgentReplyReceiver.ACTION_ANSWER)
+            .putExtra(AgentReplyReceiver.EXTRA_PC_ID, p.id)
+            .putExtra(AgentReplyReceiver.EXTRA_SESSION_ID, e.sessionId)
+            .putExtra(AgentReplyReceiver.EXTRA_NOTIFICATION_ID, id)
+            .putExtra(AgentReplyReceiver.EXTRA_PROMPT_ID, promptId)
+            .putExtra(AgentReplyReceiver.EXTRA_OPTION, option)
+            .putExtra(AgentReplyReceiver.EXTRA_TITLE, e.displayTitle)
+        // The prompt id is in the request code: a newer prompt's buttons never reuse an older one's intent.
+        return PendingIntent.getBroadcast(this, (id.toString() + promptId + "a" + option).hashCode(), intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
 
     private fun muteIntent(p: Pairing, e: AgentEvent, id: Int): PendingIntent {
@@ -313,6 +337,32 @@ class AgentWatchService : Service() {
         private const val REPLY_CHOICES_MAX = 5
 
         fun notificationId(pcId: String, sessionId: String): Int = ("$pcId/$sessionId").hashCode() or 0x10000
+
+        /**
+         * A permission answer was not sent (the screen changed, already answered, PC unreachable): says so in place of
+         * the answered notification, without buttons; tapping it opens the PocketShell session list.
+         */
+        fun notifyAnswerProblem(context: Context, notificationId: Int, title: String, text: String) {
+            if (Build.VERSION.SDK_INT >= 33 &&
+                ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) return
+            val open = PendingIntent.getActivity(
+                context, notificationId,
+                Intent(context, PcListActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val n = NotificationCompat.Builder(context, CHANNEL_AGENT)
+                .setSmallIcon(R.drawable.ic_notify)
+                .setContentTitle(context.getString(R.string.notify_answer_not_sent_title, title))
+                .setContentText(text)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                .setCategory(NotificationCompat.CATEGORY_STATUS)
+                .setAutoCancel(true)
+                .setGroup("agent-$notificationId")
+                .setContentIntent(open)
+                .build()
+            context.getSystemService(NotificationManager::class.java).notify(notificationId, n)
+        }
 
         fun createChannels(context: Context) {
             val nm = context.getSystemService(NotificationManager::class.java)

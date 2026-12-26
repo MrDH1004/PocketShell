@@ -382,6 +382,13 @@ public sealed class ExternalConsoles : IDisposable
         return true;
     }
 
+    /// <summary>Claims the prompt a watched AI console waits on for an answer; null (NotWaiting) when it is not being read.</summary>
+    public PromptOptionDto? ClaimPromptAnswer(int pid, string promptId, int option, out PromptAnswerRefusal refusal)
+    {
+        refusal = PromptAnswerRefusal.NotWaiting;
+        return _bridges.TryGetValue(pid, out var b) ? b.ClaimPromptAnswer(promptId, option, out refusal) : null;
+    }
+
     /// <summary>The window of a console that is being read, as plain text rows; null when it is not.</summary>
     public string? ScreenText(int pid) => _bridges.TryGetValue(pid, out var b) ? b.ScreenText() : null;
 
@@ -526,6 +533,16 @@ public sealed class ExternalBridge
     }
 
     public string ScreenText() => _scrollback.WindowText();
+
+    public PromptOptionDto? ClaimPromptAnswer(string promptId, int option, out PromptAnswerRefusal refusal)
+    {
+        lock (_hub.SyncRoot)
+        {
+            refusal = PromptAnswerRefusal.NotWaiting;
+            if (_exitCode != null) return null;
+            return _activity.ClaimAnswer(promptId, option, _scrollback.WindowText(), DateTime.UtcNow, out refusal);
+        }
+    }
 
     /// <summary>True when the agent in this console just stopped (the moment to notify).</summary>
     public bool EvaluateAgent(DateTime now)

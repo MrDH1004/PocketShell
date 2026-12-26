@@ -325,6 +325,17 @@ public sealed class HostSession : IDisposable
         lock (Hub.SyncRoot) return _screen?.Text() ?? "";
     }
 
+    /// <summary>Claims the prompt the agent waits on for an answer (<see cref="ActivityTracker.ClaimAnswer"/>), reading the screen now.</summary>
+    public PromptOptionDto? ClaimPromptAnswer(string promptId, int option, out PromptAnswerRefusal refusal)
+    {
+        lock (Hub.SyncRoot)
+        {
+            refusal = PromptAnswerRefusal.NotWaiting;
+            if (_meta.State != "running" || _meta.Agent == null) return null;
+            return _activity.ClaimAnswer(promptId, option, _screen?.Text() ?? "", DateTime.UtcNow, out refusal);
+        }
+    }
+
     /// <summary>
     /// Re-evaluates what the AI CLI in this session is doing. Returns the snapshot when it just stopped (the moment to
     /// notify), else null.
