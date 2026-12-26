@@ -98,9 +98,22 @@
             android:name=".ui.FileBrowserActivity"
             android:exported="false" />
 
+        <!-- Rotating must not drop unsaved edits (text edit mode). -->
         <activity
             android:name=".ui.FileViewerActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize|stateHidden" />
+
+        <activity
+            android:name=".ui.ScheduleActivity"
             android:exported="false" />
+
+        <activity
+            android:name=".ui.ScheduleEditActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize|stateHidden" />
 
         <!-- PC video, streamed: rotates without recreating the player. -->
         <activity

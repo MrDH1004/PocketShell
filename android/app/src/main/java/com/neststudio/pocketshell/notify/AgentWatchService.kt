@@ -183,7 +183,9 @@ class AgentWatchService : Service() {
         ) return
         val id = notificationId(p.id, e.sessionId)
         val waiting = e.state == AgentState.WAITING
-        val name = e.displayTitle // the project folder, like the session list
+        // A scheduled task's run (PC 예약 작업, session id "sched-<id>"): named after the task, opens 예약 작업, no reply.
+        val scheduled = e.sessionId.startsWith(SCHEDULE_PREFIX)
+        val name = if (scheduled) e.title.ifBlank { e.displayTitle } else e.displayTitle // the project folder, like the session list
         // A permission prompt: 허용 / 항상 허용 / 거부 answer it in place, checked by the PC against the prompt shown here.
         // Not for a session shared with this phone (the PC refuses guests' answers).
         val permission = e.prompt?.takeIf { waiting && it.answerable && p.share == null }
@@ -206,7 +208,9 @@ class AgentWatchService : Service() {
             // Its own group: Android otherwise bundles it with the ongoing "waiting" notification and hides the buttons.
             .setGroup("agent-$id")
             .setContentIntent(openIntent(p, e, id))
-        if (permission != null) {
+        if (scheduled) {
+            b.setStyle(NotificationCompat.BigTextStyle().bigText(text))
+        } else if (permission != null) {
             b.setContentTitle(getString(R.string.notify_permission_title, name))
             b.setStyle(NotificationCompat.BigTextStyle().bigText(text))
             for (button in permission.permission?.buttons().orEmpty()) {
@@ -241,6 +245,13 @@ class AgentWatchService : Service() {
 
     /** Opens the session; PC list and session list sit below it so Back walks up the usual way. */
     private fun openIntent(p: Pairing, e: AgentEvent, id: Int): PendingIntent {
+        if (e.sessionId.startsWith(SCHEDULE_PREFIX)) {
+            val stack = arrayOf(
+                Intent(this, PcListActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
+                com.neststudio.pocketshell.ui.ScheduleActivity.intent(this).putExtra(com.neststudio.pocketshell.ui.ScheduleActivity.EXTRA_PC_ID, p.id),
+            )
+            return PendingIntent.getActivities(this, id, stack, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        }
         val kind = if (e.sessionId.startsWith("ext-")) SessionInfo.KIND_EXTERNAL else SessionInfo.KIND_HOST
         val pid = e.sessionId.removePrefix("ext-").toIntOrNull()?.takeIf { kind == SessionInfo.KIND_EXTERNAL }
         val session = SessionInfo(e.sessionId, kind, e.title, "", e.cwd, SessionInfo.STATE_RUNNING, "", "", 0, 0, pid, null, e.agent)
@@ -335,6 +346,9 @@ class AgentWatchService : Service() {
         private const val ACTION_LABEL_MAX = 24
         /** Android shows a handful of reply chips; more would only be cut off. */
         private const val REPLY_CHOICES_MAX = 5
+
+        /** Session id of a scheduled task's finished-run event. */
+        const val SCHEDULE_PREFIX = "sched-"
 
         fun notificationId(pcId: String, sessionId: String): Int = ("$pcId/$sessionId").hashCode() or 0x10000
 

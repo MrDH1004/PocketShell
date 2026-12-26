@@ -85,6 +85,8 @@ class FileBrowserActivity : AppCompatActivity() {
     private lateinit var swipe: SwipeRefreshLayout
     private var pendingDownload: FileEntry? = null
     private var pcMode = false
+    /** PC mode started to pick a folder (예약 작업): "이 폴더 선택" returns the path. */
+    private var pickOnly = false
     /** PC mode at "내 PC": the place behind each shown name. */
     private var placePaths: Map<String, String> = emptyMap()
     private var agents: List<ProjectAgent>? = null
@@ -130,6 +132,7 @@ class FileBrowserActivity : AppCompatActivity() {
 
         val apiClient = (application as PkshellApp).api()
         pcMode = intent.getBooleanExtra(EXTRA_PC, false)
+        pickOnly = pcMode && intent.getBooleanExtra(EXTRA_PICK, false)
         root = if (pcMode) "" else intent.getStringExtra(EXTRA_ROOT).orEmpty()
         if (apiClient == null || (!pcMode && root.isEmpty())) {
             Toast.makeText(this, R.string.files_no_folder, Toast.LENGTH_LONG).show()
@@ -175,7 +178,7 @@ class FileBrowserActivity : AppCompatActivity() {
         toolbar.menu.add(0, MENU_NEW_FILE, 3, R.string.files_new_file).setIcon(R.drawable.ic_add)
         toolbar.menu.add(0, MENU_REFRESH, 4, R.string.refresh)
         if (pcMode) {
-            toolbar.menu.add(0, MENU_OPEN_HERE, 0, R.string.pc_open_here).setIcon(R.drawable.ic_new_terminal_here)
+            toolbar.menu.add(0, MENU_OPEN_HERE, 0, if (pickOnly) R.string.pc_pick_folder else R.string.pc_open_here).setIcon(R.drawable.ic_new_terminal_here)
                 .setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS)
         }
         // Selection mode (long-press an entry): Explorer basics on the selected items.
@@ -529,7 +532,7 @@ class FileBrowserActivity : AppCompatActivity() {
         val path = pathOf(e)
         if (e.dir) {
             action(R.drawable.ic_folder_open, R.string.files_open) { open(path) }
-            if (pcMode) action(R.drawable.ic_new_terminal_here, R.string.pc_open_here) { chooseLaunch(path) }
+            if (pcMode) action(R.drawable.ic_new_terminal_here, if (pickOnly) R.string.pc_pick_folder else R.string.pc_open_here) { chooseLaunch(path) }
         } else {
             action(R.drawable.ic_visibility, R.string.files_view) { preview(e) }
             action(R.drawable.ic_download, R.string.files_download) { startDownload(e) }
@@ -773,6 +776,11 @@ class FileBrowserActivity : AppCompatActivity() {
     /** PC mode: 터미널 or an AI CLI found on the PC, then back to the session list, which opens it. */
     private fun chooseLaunch(path: String) {
         if (path.isEmpty()) return
+        if (pickOnly) { // a folder for another screen (예약 작업): just the path
+            setResult(RESULT_OK, Intent().putExtra(RESULT_PATH, path))
+            finish()
+            return
+        }
         lifecycleScope.launch {
             val found = agents ?: try {
                 api.projectOptions().agents
@@ -1050,6 +1058,7 @@ class FileBrowserActivity : AppCompatActivity() {
         private const val MENU_SELECT = 15
         private const val NL = "\n"
         private const val EXTRA_PC = "pc"
+        private const val EXTRA_PICK = "pick"
         const val RESULT_PATH = "path"
         const val RESULT_AGENT = "agent"
 
@@ -1059,5 +1068,8 @@ class FileBrowserActivity : AppCompatActivity() {
         /** The whole PC from "내 PC"; the result carries [RESULT_PATH] and [RESULT_AGENT] (null = terminal). */
         fun pcIntent(context: Context, title: String): Intent =
             Intent(context, FileBrowserActivity::class.java).putExtra(EXTRA_PC, true).putExtra(EXTRA_TITLE, title)
+
+        /** The whole PC, to pick a folder: the result carries only [RESULT_PATH]. */
+        fun pickFolderIntent(context: Context, title: String): Intent = pcIntent(context, title).putExtra(EXTRA_PICK, true)
     }
 }

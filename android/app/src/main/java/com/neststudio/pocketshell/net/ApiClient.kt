@@ -224,6 +224,44 @@ class ApiClient(
     }
 
     /**
+     * `PUT /api/files/content?path=&expected=[&force=1]` (host ≥ 0.2.196): saves an edited text file. [expected] is the
+     * SHA-256 of the bytes loaded; 409 `{code:"changed", sha256}` when the PC's file is no longer that. Sent once (no
+     * retry on another address after it may have arrived). Returns the saved file's SHA-256.
+     */
+    suspend fun saveText(path: String, bytes: ByteArray, expected: String, force: Boolean): String {
+        val f = if (force) "&force=1" else ""
+        val text = request(
+            "PUT", "/api/files/content?path=${q(path)}&expected=${q(expected)}$f",
+            rawBody = bytes.toRequestBody("text/plain; charset=utf-8".toMediaType()), once = true,
+        )
+        return JSONObject(text).getString("sha256")
+    }
+
+    /** `GET /api/schedules` (host ≥ 0.2.196). */
+    suspend fun schedules(): List<com.neststudio.pocketshell.core.ScheduleEntry> =
+        com.neststudio.pocketshell.core.ScheduleEntry.parseList(request("GET", "/api/schedules"))
+
+    /** Creates ([ScheduleEntry.id] empty) or replaces a scheduled task; returns it as the PC saved it. */
+    suspend fun saveSchedule(e: com.neststudio.pocketshell.core.ScheduleEntry): com.neststudio.pocketshell.core.ScheduleEntry {
+        val text = if (e.id.isEmpty()) request("POST", "/api/schedules", e.toJson(), once = true) else request("PUT", "/api/schedules/${q(e.id)}", e.toJson())
+        return com.neststudio.pocketshell.core.ScheduleEntry.parse(JSONObject(text))
+    }
+
+    suspend fun deleteSchedule(id: String) {
+        request("DELETE", "/api/schedules/${q(id)}")
+    }
+
+    /** Starts the task now; 409 while it is running. */
+    suspend fun runSchedule(id: String) {
+        request("POST", "/api/schedules/${q(id)}/run", once = true)
+    }
+
+    suspend fun scheduleRuns(id: String): List<com.neststudio.pocketshell.core.ScheduleRun> =
+        com.neststudio.pocketshell.core.ScheduleRun.parseList(request("GET", "/api/schedules/${q(id)}/runs"))
+
+    suspend fun scheduleLog(id: String, runId: String): String = request("GET", "/api/schedules/${q(id)}/runs/${q(runId)}/log")
+
+    /**
      * Long poll for "an agent stopped" events after [after] (-1 = only ask where the log is). The host answers as soon
      * as there is one, or after [waitSeconds]; [client] must allow a read that long.
      */

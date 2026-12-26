@@ -21,6 +21,7 @@ using Pkshell.Core.External;
 using Pkshell.Core.Files;
 using Pkshell.Core.Net;
 using Pkshell.Core.Projects;
+using Pkshell.Core.Schedule;
 using Pkshell.Core.Screen;
 using Pkshell.Core.Sessions;
 using Pkshell.Core.Update;
@@ -102,6 +103,8 @@ public sealed class HostServer : IDisposable
     private RecentExternals _recent = null!;
     private readonly AgentEventLog _events = new();
     private readonly CancellationTokenSource _bgCts = new();
+    private ScheduleStore _schedules = null!;
+    private ScheduleRunner _scheduleRunner = null!;
     private TokenAuthenticator _auth = null!;
     private WebForward? _web;
     private PairingManager _pairing = null!;
@@ -179,6 +182,9 @@ public sealed class HostServer : IDisposable
         _ = Task.Run(() => WatchAgentsAsync(_bgCts.Token));
         _ = Task.Run(() => WatchGuestsAsync(_bgCts.Token));
         _ = Task.Run(() => WatchTailscaleCertAsync(_bgCts.Token));
+        _schedules = new ScheduleStore(_home);
+        _scheduleRunner = new ScheduleRunner(_schedules, new SystemProcessRunner(), ScheduleRunner.AgentSpec, RecordScheduleEvent, _bgCts.Token);
+        _ = Task.Run(() => WatchSchedulesAsync(_bgCts.Token));
         var attachArgs = new List<string> { "--port", _port.ToString(System.Globalization.CultureInfo.InvariantCulture) };
         if (!string.IsNullOrWhiteSpace(Pkshell.Core.Util.EnvVars.Get("HOME"))) { attachArgs.Add("--home"); attachArgs.Add(_home); }
         _wt = new WtTabLauncher(_exe, attachArgs);
@@ -378,6 +384,52 @@ public sealed class HostServer : IDisposable
             Time = Ids.IsoNow(),
         });
         Log.Info($"agent {s.Id} ({s.Agent}): {s.AgentState}{(s.Prompt != null ? $" [{s.Prompt.Options.Count} choices]" : "")}");
+    }
+
+    /// <summary>
+    /// Scheduled tasks (DESIGN §15): every 15 s starts the enabled entries whose time came since the last tick. Times
+    /// missed while the PC was off or asleep (more than <see cref="ScheduleMath.Grace"/> ago) are not run afterwards.
+    /// </summary>
+    private async Task WatchSchedulesAsync(CancellationToken ct)
+    {
+        try { _schedules.MarkInterrupted(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Error($"schedules: {ex.Message}"); }
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(15));
+        var last = DateTime.Now;
+        try
+        {
+            while (await timer.WaitForNextTickAsync(ct))
+            {
+                var now = DateTime.Now;
+                try
+                {
+                    foreach (var e in _schedules.List().Where(e => ScheduleMath.Due(e, last, now)))
+                    {
+                        if (_scheduleRunner.TryStart(e, "schedule") == null) Log.Info($"schedule {e.Id} ({e.Name}): still running, this time skipped");
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Error($"schedules: {ex.Message}"); }
+                last = now;
+            }
+        }
+        catch (OperationCanceledException) { /* shutting down */ }
+    }
+
+    /// <summary>A finished scheduled run goes to the phones like a finished AI turn (session id "sched-&lt;entry id&gt;").</summary>
+    private void RecordScheduleEvent(ScheduleEntry e, ScheduleRun run)
+    {
+        var status = run.Status switch
+        {
+            RunStatuses.Ok => "완료",
+            RunStatuses.Timeout => "시간 초과",
+            RunStatuses.Failed => "실패",
+            _ => "오류",
+        } + (run.ExitCode is { } c ? $" (exit {c})" : "");
+        _events.Add(new AgentEventDto
+        {
+            SessionId = "sched-" + e.Id, Title = e.Name, Cwd = e.Folder, Agent = e.Agent, State = AgentStates.Done,
+            Preview = string.IsNullOrWhiteSpace(run.Summary) ? status : status + "\n" + run.Summary, Time = Ids.IsoNow(),
+        });
     }
 
     /// <summary>How many AI sessions are working / waiting / done right now.</summary>
@@ -1592,6 +1644,41 @@ public sealed class HostServer : IDisposable
             catch (IOException ex) { return Error(400, ex.Message); }
         });
 
+        // Text edit from the phone's file viewer (0.2.196+): conflict check against the loaded version, atomic replace.
+        // Guests never get here (ShareAccess has no PUT).
+        app.MapPut("/api/files/content", async (HttpContext ctx, string? path, string? expected, string? force) =>
+        {
+            var file = ProjectFiles.Normalize(path);
+            if (file == null) return Error(400, "절대 경로가 필요합니다");
+            var buf = new MemoryStream();
+            var chunk = new byte[81920];
+            int n;
+            while ((n = await ctx.Request.Body.ReadAsync(chunk, ctx.RequestAborted)) > 0)
+            {
+                buf.Write(chunk, 0, n);
+                if (buf.Length > TextFileEdit.MaxBytes) return Error(413, $"{TextFileEdit.MaxBytes >> 20} MB보다 큰 파일은 편집할 수 없습니다");
+            }
+            bool overwrite = force == "1";
+            var who = AuthOf(ctx).DeviceId ?? "local";
+            try
+            {
+                var r = TextFileEdit.Write(file, buf.ToArray(), expected, overwrite);
+                Log.Info($"files: edited {file} ({r.Size} bytes{(overwrite ? ", overwrite after conflict" : "")}) by {who}");
+                return Json(r);
+            }
+            catch (FileChangedException ex)
+            {
+                Log.Info($"files: edit of {file} refused, changed since loaded (by {who})");
+                return Json(new { error = ex.Message, code = "changed", sha256 = ex.CurrentSha256 }, 409);
+            }
+            catch (ArgumentException ex) { return Error(400, ex.Message); }
+            catch (FileNotFoundException ex) { return Error(404, ex.Message); }
+            catch (DirectoryNotFoundException) { return Error(404, $"폴더가 없습니다: {file}"); }
+            catch (InvalidDataException ex) { return Error(413, ex.Message); }
+            catch (UnauthorizedAccessException) { return Error(403, $"쓰기 권한이 없습니다(읽기 전용?): {file}"); }
+            catch (IOException ex) { return Error(400, ex.Message); }
+        });
+
         // Phone file browser Explorer basics: copy / move / delete (Recycle Bin) / rename / new folder.
         app.MapPost("/api/files/op", async (HttpContext ctx) =>
         {
@@ -1648,6 +1735,76 @@ public sealed class HostServer : IDisposable
             catch (DirectoryNotFoundException ex) { return Error(404, $"폴더가 없습니다: {ex.Message}"); }
             catch (UnauthorizedAccessException) { return Error(403, "접근 권한이 없습니다"); }
             catch (IOException ex) { return Error(400, ex.Message); }
+        });
+
+        // Scheduled tasks (DESIGN §15). Guests never get here (not in ShareAccess).
+        object ScheduleView(ScheduleEntry e)
+        {
+            var next = e.Enabled ? ScheduleMath.Next(e, DateTime.Now) : null;
+            return new
+            {
+                e.Id, e.Name, e.Folder, e.Agent, e.Prompt, e.Kind, e.At, e.Time, e.Enabled, e.TimeoutMinutes, e.CreatedAt,
+                next = next?.ToString(ScheduleMath.AtFormat, System.Globalization.CultureInfo.InvariantCulture),
+                running = _scheduleRunner.IsRunning(e.Id),
+                last = _schedules.Runs(e.Id).FirstOrDefault(),
+            };
+        }
+
+        app.MapGet("/api/schedules", () => Json(new { entries = _schedules.List().Select(ScheduleView).ToList() }));
+
+        app.MapPost("/api/schedules", async (HttpContext ctx) =>
+        {
+            var e = await ReadBody<ScheduleEntry>(ctx);
+            if (e == null) return Error(400, "요청 본문이 없습니다");
+            if (ScheduleMath.Validate(e) is { } bad) return Error(400, bad);
+            var added = _schedules.Add(e);
+            Log.Info($"schedule {added.Id} ({added.Name}) added: {added.Kind} {added.At ?? added.Time} {added.Agent} in {added.Folder} by {AuthOf(ctx).DeviceId ?? "local"}");
+            return Json(ScheduleView(added));
+        });
+
+        app.MapPut("/api/schedules/{id}", async (HttpContext ctx, string id) =>
+        {
+            var e = await ReadBody<ScheduleEntry>(ctx);
+            if (e == null) return Error(400, "요청 본문이 없습니다");
+            if (_schedules.Get(id) == null) return Error(404, "예약 작업이 없습니다");
+            e.Id = id;
+            if (ScheduleMath.Validate(e) is { } bad) return Error(400, bad);
+            if (!_schedules.Update(e)) return Error(404, "예약 작업이 없습니다");
+            Log.Info($"schedule {id} ({e.Name}) updated: {e.Kind} {e.At ?? e.Time} enabled={e.Enabled} by {AuthOf(ctx).DeviceId ?? "local"}");
+            return Json(ScheduleView(e));
+        });
+
+        app.MapDelete("/api/schedules/{id}", (HttpContext ctx, string id) =>
+        {
+            if (_scheduleRunner.IsRunning(id)) return Error(409, "실행 중인 예약 작업은 끝난 뒤에 지울 수 있습니다");
+            if (!_schedules.Delete(id)) return Error(404, "예약 작업이 없습니다");
+            Log.Info($"schedule {id} deleted by {AuthOf(ctx).DeviceId ?? "local"}");
+            return Json(new { deleted = true });
+        });
+
+        app.MapPost("/api/schedules/{id}/run", (HttpContext ctx, string id) =>
+        {
+            var e = _schedules.Get(id);
+            if (e == null) return Error(404, "예약 작업이 없습니다");
+            try
+            {
+                if (_scheduleRunner.TryStart(e, "manual") == null) return Error(409, "이미 실행 중입니다");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return Error(500, "실행 기록을 저장하지 못했습니다: " + ex.Message); }
+            Log.Info($"schedule {id} ({e.Name}): run now by {AuthOf(ctx).DeviceId ?? "local"}");
+            return Json(new { started = true });
+        });
+
+        app.MapGet("/api/schedules/{id}/runs", (string id) =>
+            _schedules.Get(id) == null ? Error(404, "예약 작업이 없습니다") : Json(new { runs = _schedules.Runs(id) }));
+
+        app.MapGet("/api/schedules/{id}/runs/{runId}/log", (string id, string runId) =>
+        {
+            var log = _schedules.LogPath(id, runId);
+            if (log == null || !File.Exists(log)) return Error(404, "실행 기록이 없습니다");
+            // A running log is still being written: share it.
+            var fs = new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            return Results.File(fs, "text/plain; charset=utf-8");
         });
 
         app.MapPost("/api/external/{pid:int}/adopt", (int pid) =>
