@@ -610,4 +610,22 @@
     <string name="screen_control_on">조작 중</string>
     <string name="screen_control_started">조작 모드: 탭 = 클릭, 길게 = 오른쪽 클릭, 길게 누른 채 끌기 = 드래그, 밀기 = 스크롤, 두 손가락 = 확대·이동</string>
     <string name="screen_keyboard">키보드</string>
+    <!-- Parallel tasks in git worktrees (host ≥ 0.2.193) -->
+    <string name="worktree_new">worktree로 새 작업</string>
+    <string name="worktree_repo">Git 저장소</string>
+    <string name="worktree_name_hint">작업 이름 (영문, 브랜치 이름이 됨)</string>
+    <string name="worktree_preview">새 브랜치 %1$s · 폴더(예상):\n%2$s\n지금 커밋(HEAD)에서 갈라집니다. 커밋하지 않은 변경은 원래 폴더에 남습니다.</string>
+    <string name="worktree_no_repos">Git 저장소 폴더의 세션이 없습니다. 저장소 폴더에서 세션을 연 뒤 다시 시도하세요.</string>
+    <string name="worktree_started">worktree를 만들고 세션을 시작했습니다: %1$s</string>
+    <string name="err_create_worktree">worktree를 만들지 못했습니다</string>
+    <string name="branch_desc">브랜치 %1$s</string>
+    <string name="worktree_remove">worktree 정리</string>
+    <string name="worktree_remove_title">\'%1$s\' worktree를 정리할까요?</string>
+    <string name="worktree_remove_message">git worktree remove로 이 폴더를 지웁니다. 커밋하지 않은 변경이나 새 파일이 있으면 Git이 거절합니다. 브랜치 %1$s는 그대로 남습니다.</string>
+    <string name="worktree_remove_confirm">정리</string>
+    <string name="worktree_removed">worktree를 정리했습니다 (브랜치는 남김)</string>
+    <string name="err_remove_worktree">worktree를 정리하지 못했습니다</string>
+    <!-- AI usage line above the sessions (host ≥ 0.2.193) -->
+    <string name="usage_title">AI 사용량</string>
+    <string name="usage_desc">AI 사용량: %1$s. 눌러서 자세히</string>
 </resources>

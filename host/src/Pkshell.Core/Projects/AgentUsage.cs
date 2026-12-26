@@ -1,0 +1,468 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+
+namespace Pkshell.Core.Projects;
+
+/// <summary>Token counts of Claude Code API calls (the <c>message.usage</c> of assistant entries).</summary>
+public sealed class TokenCountsDto
+{
+    public long Input { get; set; }
+    public long Output { get; set; }
+    public long CacheWrite { get; set; }
+    public long CacheRead { get; set; }
+    /// <summary>All four added up (what ccusage calls total tokens).</summary>
+    public long Total => Input + Output + CacheWrite + CacheRead;
+
+    internal void Add(ClaudeUsageEntry e)
+    {
+        Input += e.Input;
+        Output += e.Output;
+        CacheWrite += e.CacheWrite;
+        CacheRead += e.CacheRead;
+    }
+}
+
+/// <summary>The current 5-hour block, estimated the way ccusage does (Claude's real window is not written locally).</summary>
+public sealed class ClaudeWindowDto
+{
+    public string Start { get; set; } = "";
+    /// <summary>Estimated reset (start + 5 h).</summary>
+    public string End { get; set; } = "";
+    public TokenCountsDto Tokens { get; set; } = new();
+}
+
+public sealed class ClaudeUsageDto
+{
+    public TokenCountsDto Today { get; set; } = new();
+    /// <summary>Null when the last block has ended (no Claude Code call in the last 5 h window).</summary>
+    public ClaudeWindowDto? Window { get; set; }
+    /// <summary>Always true: plan limits are not known locally; the window is an estimate.</summary>
+    public bool Estimated { get; set; } = true;
+}
+
+/// <summary>One Codex rate-limit window (<c>rate_limits.primary|secondary</c> of the newest token_count event).</summary>
+public sealed class CodexLimitDto
+{
+    /// <summary>"primary" | "secondary".</summary>
+    public string Name { get; set; } = "";
+    public double UsedPercent { get; set; }
+    public int WindowMinutes { get; set; }
+    /// <summary>When the window resets (ISO UTC).</summary>
+    public string? ResetsAt { get; set; }
+}
+
+public sealed class CodexUsageDto
+{
+    public List<CodexLimitDto> Limits { get; set; } = new();
+    public string? Plan { get; set; }
+    /// <summary>When Codex wrote these numbers (ISO UTC): they are as of the last Codex reply.</summary>
+    public string? At { get; set; }
+}
+
+public sealed class UsageDto
+{
+    public ClaudeUsageDto? Claude { get; set; }
+    public CodexUsageDto? Codex { get; set; }
+    /// <summary>When this was computed (ISO UTC).</summary>
+    public string At { get; set; } = "";
+}
+
+/// <param name="Key">message.id + requestId (Claude Code writes one line per content block with the same usage); null = no dedup.</param>
+public sealed record ClaudeUsageEntry(DateTime Time, string? Key, long Input, long Output, long CacheWrite, long CacheRead);
+
+/// <summary>
+/// Claude Code usage from the local transcripts (<c>&lt;claude&gt;\projects\**\*.jsonl</c>), read-only and incrementally:
+/// files not written within <see cref="Lookback"/> are skipped, a new file is read backwards from its end only until
+/// entries older than that, and later scans read only what was appended.
+/// </summary>
+public sealed class ClaudeUsageScanner
+{
+    public static readonly TimeSpan Lookback = TimeSpan.FromHours(30);
+    public static readonly TimeSpan BlockLength = TimeSpan.FromHours(5);
+    private const int Chunk = 4 << 20;
+    /// <summary>A single line longer than this is skipped (never a usage line).</summary>
+    private const int MaxLine = 64 << 20;
+
+    private sealed class FileState
+    {
+        public long ReadTo;
+        public long Length;
+        public List<ClaudeUsageEntry> Entries = new();
+    }
+
+    private readonly Dictionary<string, FileState> _files = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Bytes read by the last <see cref="Scan"/> (for the log).</summary>
+    public long LastBytesRead { get; private set; }
+
+    /// <summary>All entries from the last <see cref="Lookback"/> of every transcript under <paramref name="claudeDir"/>.</summary>
+    public List<ClaudeUsageEntry> Scan(string claudeDir, DateTime nowUtc)
+    {
+        LastBytesRead = 0;
+        var cutoff = nowUtc - Lookback;
+        var root = Path.Combine(claudeDir, "projects");
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var all = new List<ClaudeUsageEntry>();
+        IEnumerable<string> files;
+        try { files = Directory.Exists(root) ? Directory.EnumerateFiles(root, "*.jsonl", SearchOption.AllDirectories).ToList() : new List<string>(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { files = new List<string>(); }
+        foreach (var f in files)
+        {
+            try
+            {
+                var info = new FileInfo(f);
+                if (!info.Exists || info.LastWriteTimeUtc < cutoff) continue;
+                seen.Add(f);
+                if (!_files.TryGetValue(f, out var st) || info.Length < st.Length)
+                {
+                    st = new FileState();
+                    _files[f] = st;
+                    ReadBackward(f, st, cutoff);
+                }
+                else if (info.Length > st.ReadTo)
+                {
+                    ReadForward(f, st);
+                }
+                st.Length = info.Length;
+                st.Entries.RemoveAll(e => e.Time < cutoff);
+                all.AddRange(st.Entries);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { _files.Remove(f); }
+        }
+        foreach (var gone in _files.Keys.Where(k => !seen.Contains(k)).ToList()) _files.Remove(gone);
+        return all;
+    }
+
+    /// <summary>First read of a file: from its last complete line backwards, until an entry older than <paramref name="cutoff"/>.</summary>
+    private void ReadBackward(string path, FileState st, DateTime cutoff)
+    {
+        using var fs = Open(path);
+        long len = fs.Length;
+        st.ReadTo = LastLineEnd(fs, len);
+        long end = st.ReadTo;
+        byte[] carry = Array.Empty<byte>(); // the start of a line whose beginning is in the next (earlier) block
+        var found = new List<ClaudeUsageEntry>();
+        while (end > 0)
+        {
+            long start = Math.Max(0, end - Chunk);
+            var buf = new byte[(int)(end - start) + carry.Length];
+            fs.Position = start;
+            fs.ReadExactly(buf, 0, (int)(end - start));
+            LastBytesRead += end - start;
+            carry.CopyTo(buf, (int)(end - start));
+            int first = 0;
+            if (start > 0)
+            {
+                int nl = Array.IndexOf(buf, (byte)'\n');
+                if (nl < 0)
+                {
+                    carry = buf.Length > MaxLine ? Array.Empty<byte>() : buf;
+                    end = start;
+                    continue;
+                }
+                first = nl + 1;
+            }
+            var block = new List<ClaudeUsageEntry>();
+            DateTime oldest = DateTime.MaxValue;
+            ForEachLine(buf, first, buf.Length, (b, o, n) =>
+            {
+                if (TryParseClaude(b, o, n, out var e))
+                {
+                    if (e.Time < oldest) oldest = e.Time;
+                    if (e.Time >= cutoff) block.Add(e);
+                }
+            });
+            found.InsertRange(0, block);
+            carry = buf[..first];
+            end = start;
+            if (oldest < cutoff) break; // appended in time order: everything before is older still
+        }
+        st.Entries = found;
+    }
+
+    /// <summary>Later reads: only the complete lines appended since the last one.</summary>
+    private void ReadForward(string path, FileState st)
+    {
+        using var fs = Open(path);
+        long len = fs.Length;
+        long pos = st.ReadTo;
+        while (pos < len)
+        {
+            int n = (int)Math.Min(Chunk, len - pos);
+            var buf = new byte[n];
+            fs.Position = pos;
+            fs.ReadExactly(buf);
+            LastBytesRead += n;
+            int last = Array.LastIndexOf(buf, (byte)'\n');
+            if (last < 0)
+            {
+                if (pos + n >= len) break; // a line still being written
+                pos = SkipLine(fs, pos + n); // longer than a chunk: not a usage line
+                continue;
+            }
+            ForEachLine(buf, 0, last + 1, (b, o, c) =>
+            {
+                if (TryParseClaude(b, o, c, out var e)) st.Entries.Add(e);
+            });
+            pos += last + 1;
+        }
+        st.ReadTo = pos;
+    }
+
+    private static FileStream Open(string path) =>
+        new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.None);
+
+    /// <summary>Position after the last '\n' (0 when none): a last line without one is still being written.</summary>
+    private static long LastLineEnd(FileStream fs, long len)
+    {
+        long end = len;
+        var block = new byte[64 * 1024];
+        while (end > 0)
+        {
+            long start = Math.Max(0, end - block.Length);
+            int n = (int)(end - start);
+            fs.Position = start;
+            fs.ReadExactly(block, 0, n);
+            int nl = Array.LastIndexOf(block, (byte)'\n', n - 1);
+            if (nl >= 0) return start + nl + 1;
+            end = start;
+        }
+        return 0;
+    }
+
+    private static long SkipLine(FileStream fs, long at)
+    {
+        fs.Position = at;
+        var block = new byte[64 * 1024];
+        int n;
+        while ((n = fs.Read(block, 0, block.Length)) > 0)
+        {
+            int nl = Array.IndexOf(block, (byte)'\n', 0, n);
+            if (nl >= 0) return fs.Position - n + nl + 1;
+        }
+        return fs.Length;
+    }
+
+    private delegate void LineAction(byte[] buf, int offset, int count);
+
+    private static void ForEachLine(byte[] buf, int from, int to, LineAction action)
+    {
+        int pos = from;
+        while (pos < to)
+        {
+            int nl = Array.IndexOf(buf, (byte)'\n', pos, to - pos);
+            int stop = nl < 0 ? to : nl;
+            int n = stop - pos;
+            if (n > 0 && buf[stop - 1] == '\r') n--;
+            if (n > 0) action(buf, pos, n);
+            pos = stop + 1;
+        }
+    }
+
+    private static readonly byte[] AssistantMark = Encoding.UTF8.GetBytes("\"assistant\"");
+    private static readonly byte[] UsageMark = Encoding.UTF8.GetBytes("\"usage\"");
+
+    /// <summary>An assistant entry with usage, else false (also for torn or foreign lines).</summary>
+    public static bool TryParseClaude(string line, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out ClaudeUsageEntry? entry)
+    {
+        var b = Encoding.UTF8.GetBytes(line);
+        return TryParseClaude(b, 0, b.Length, out entry);
+    }
+
+    private static bool TryParseClaude(byte[] buf, int offset, int count, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out ClaudeUsageEntry? entry)
+    {
+        entry = null;
+        var span = new ReadOnlySpan<byte>(buf, offset, count);
+        // Most bytes are tool results in user lines: skip anything that cannot be an assistant entry with usage.
+        if (span.IndexOf(UsageMark) < 0 || span.IndexOf(AssistantMark) < 0) return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(new ReadOnlyMemory<byte>(buf, offset, count));
+            var r = doc.RootElement;
+            if (r.ValueKind != JsonValueKind.Object) return false;
+            if (!r.TryGetProperty("type", out var t) || t.ValueKind != JsonValueKind.String || t.GetString() != "assistant") return false;
+            if (!r.TryGetProperty("timestamp", out var ts) || ts.ValueKind != JsonValueKind.String
+                || !DateTimeOffset.TryParse(ts.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var time)) return false;
+            if (!r.TryGetProperty("message", out var m) || m.ValueKind != JsonValueKind.Object) return false;
+            if (!m.TryGetProperty("usage", out var u) || u.ValueKind != JsonValueKind.Object) return false;
+            string? id = m.TryGetProperty("id", out var mid) && mid.ValueKind == JsonValueKind.String ? mid.GetString() : null;
+            string? req = r.TryGetProperty("requestId", out var rq) && rq.ValueKind == JsonValueKind.String ? rq.GetString() : null;
+            entry = new ClaudeUsageEntry(time.UtcDateTime, id != null && req != null ? id + ":" + req : null,
+                Num(u, "input_tokens"), Num(u, "output_tokens"), Num(u, "cache_creation_input_tokens"), Num(u, "cache_read_input_tokens"));
+            return true;
+        }
+        catch (JsonException) { return false; }
+    }
+
+    private static long Num(JsonElement o, string name) =>
+        o.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out var n) && n > 0 ? n : 0;
+
+    /// <summary>
+    /// Today's totals (since <paramref name="todayStartUtc"/>, local midnight) and the active 5-hour block, ccusage's
+    /// way: entries in time order (duplicates by message + request id once); an entry after the current block's end
+    /// opens a new block starting at its hour (or at the entry itself when that hour is still inside the previous
+    /// block); the block is active while <paramref name="nowUtc"/> is before its end. Null when there is no data.
+    /// </summary>
+    public static ClaudeUsageDto? Summarize(IEnumerable<ClaudeUsageEntry> entries, DateTime nowUtc, DateTime todayStartUtc)
+    {
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        var list = entries.Where(e => e.Time <= nowUtc && (e.Key == null || keys.Add(e.Key))).OrderBy(e => e.Time).ToList();
+        var today = new TokenCountsDto();
+        DateTime? blockStart = null, blockEnd = null, first = null;
+        var block = new TokenCountsDto();
+        foreach (var e in list)
+        {
+            if (e.Time >= todayStartUtc) today.Add(e);
+            if (blockEnd == null || e.Time > blockEnd)
+            {
+                var hour = new DateTime(e.Time.Year, e.Time.Month, e.Time.Day, e.Time.Hour, 0, 0, DateTimeKind.Utc);
+                var start = blockEnd != null && hour < blockEnd ? e.Time : hour;
+                blockStart = start;
+                blockEnd = start + BlockLength;
+                first = e.Time;
+                block = new TokenCountsDto();
+            }
+            block.Add(e);
+        }
+        ClaudeWindowDto? window = null;
+        if (blockStart is { } bs && blockEnd is { } be && first <= nowUtc && nowUtc < be)
+            window = new ClaudeWindowDto { Start = Util.Ids.IsoUtc(bs), End = Util.Ids.IsoUtc(be), Tokens = block };
+        if (today.Total == 0 && window == null) return null;
+        return new ClaudeUsageDto { Today = today, Window = window };
+    }
+}
+
+/// <summary>Codex plan limits: the <c>rate_limits</c> of the newest <c>token_count</c> event in the rollouts.</summary>
+public static class CodexUsage
+{
+    private const int TailBytes = 2 << 20;
+    private const int FilesToTry = 3;
+
+    /// <summary>Limits from the most recently written rollouts (tail only), windows already reset dropped. Null when none.</summary>
+    public static CodexUsageDto? Latest(string codexDir, DateTime nowUtc)
+    {
+        var root = Path.Combine(codexDir, "sessions");
+        if (!Directory.Exists(root)) return null;
+        List<(string Path, DateTime Written)> files;
+        try
+        {
+            files = Directory.EnumerateFiles(root, "rollout-*.jsonl", SearchOption.AllDirectories)
+                .Select(f => (f, File.GetLastWriteTimeUtc(f))).OrderByDescending(x => x.Item2).Take(FilesToTry).ToList();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+        foreach (var (path, _) in files)
+        {
+            string text;
+            try { text = Tail(path); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { continue; }
+            var lines = text.Split('\n');
+            for (int i = lines.Length - 1; i >= 0; i--)
+            {
+                if (!lines[i].Contains("\"rate_limits\"", StringComparison.Ordinal)) continue;
+                if (ParseRateLimits(lines[i], nowUtc) is { } dto) return dto.Limits.Count > 0 ? dto : null;
+            }
+        }
+        return null;
+    }
+
+    private static string Tail(string path)
+    {
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        long start = Math.Max(0, fs.Length - TailBytes);
+        var buf = new byte[fs.Length - start];
+        fs.Position = start;
+        fs.ReadExactly(buf);
+        return Encoding.UTF8.GetString(buf);
+    }
+
+    /// <summary>
+    /// A token_count event line → its limits; null when the line is not one or has no rate_limits (older Codex).
+    /// A window whose reset time has passed is left out (its percent is from before the reset).
+    /// </summary>
+    public static CodexUsageDto? ParseRateLimits(string line, DateTime nowUtc)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(line);
+            var r = doc.RootElement;
+            if (r.ValueKind != JsonValueKind.Object || !r.TryGetProperty("payload", out var p) || p.ValueKind != JsonValueKind.Object) return null;
+            if (!p.TryGetProperty("type", out var t) || t.ValueKind != JsonValueKind.String || t.GetString() != "token_count") return null;
+            if (!p.TryGetProperty("rate_limits", out var rl) || rl.ValueKind != JsonValueKind.Object) return null;
+            var dto = new CodexUsageDto
+            {
+                Plan = rl.TryGetProperty("plan_type", out var pt) && pt.ValueKind == JsonValueKind.String ? pt.GetString() : null,
+                At = r.TryGetProperty("timestamp", out var ts) && ts.ValueKind == JsonValueKind.String
+                     && DateTimeOffset.TryParse(ts.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var at)
+                    ? Util.Ids.IsoUtc(at.UtcDateTime) : null,
+            };
+            foreach (var name in new[] { "primary", "secondary" })
+            {
+                if (!rl.TryGetProperty(name, out var w) || w.ValueKind != JsonValueKind.Object) continue;
+                if (!w.TryGetProperty("used_percent", out var up) || up.ValueKind != JsonValueKind.Number) continue;
+                var limit = new CodexLimitDto
+                {
+                    Name = name,
+                    UsedPercent = Math.Clamp(up.GetDouble(), 0, 100),
+                    WindowMinutes = w.TryGetProperty("window_minutes", out var wm) && wm.ValueKind == JsonValueKind.Number && wm.TryGetInt32(out var m) ? m : 0,
+                };
+                if (w.TryGetProperty("resets_at", out var ra) && ra.ValueKind == JsonValueKind.Number && ra.TryGetInt64(out var sec))
+                {
+                    var reset = DateTimeOffset.FromUnixTimeSeconds(sec).UtcDateTime;
+                    if (reset <= nowUtc) continue;
+                    limit.ResetsAt = Util.Ids.IsoUtc(reset);
+                }
+                dto.Limits.Add(limit);
+            }
+            return dto;
+        }
+        catch (Exception ex) when (ex is JsonException or ArgumentOutOfRangeException or FormatException) { return null; }
+    }
+}
+
+/// <summary>
+/// <c>GET /api/usage</c>: Claude Code tokens (today, current 5-hour block estimate) and Codex plan limits, computed at
+/// most every <see cref="Ttl"/> (callers in between get the last result).
+/// </summary>
+public sealed class AgentUsageService
+{
+    public static readonly TimeSpan Ttl = TimeSpan.FromSeconds(45);
+    private readonly ClaudeUsageScanner _claude = new();
+    private readonly SemaphoreSlim _gate = new(1, 1);
+    private UsageDto? _last;
+    private DateTime _lastAt;
+    private readonly Func<string> _claudeDir, _codexDir;
+
+    public AgentUsageService(Func<string> claudeDir, Func<string> codexDir)
+    {
+        _claudeDir = claudeDir;
+        _codexDir = codexDir;
+    }
+
+    public async Task<UsageDto> GetAsync()
+    {
+        await _gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            var now = DateTime.UtcNow;
+            if (_last != null && now - _lastAt < Ttl) return _last;
+            _last = await Task.Run(() => Compute(now)).ConfigureAwait(false);
+            _lastAt = now;
+            return _last;
+        }
+        finally { _gate.Release(); }
+    }
+
+    private UsageDto Compute(DateTime nowUtc)
+    {
+        var sw = Stopwatch.StartNew();
+        var entries = _claude.Scan(_claudeDir(), nowUtc);
+        long claudeMs = sw.ElapsedMilliseconds;
+        var claude = ClaudeUsageScanner.Summarize(entries, nowUtc, DateTime.Today.ToUniversalTime());
+        var codex = CodexUsage.Latest(_codexDir(), nowUtc);
+        if (sw.ElapsedMilliseconds > 500 || _last == null)
+            Util.Log.Info($"usage: scanned in {sw.ElapsedMilliseconds} ms (claude {claudeMs} ms, {_claude.LastBytesRead / 1048576.0:F1} MB read, {entries.Count} entries)");
+        return new UsageDto { Claude = claude, Codex = codex, At = Util.Ids.IsoUtc(nowUtc) };
+    }
+}

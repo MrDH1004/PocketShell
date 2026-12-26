@@ -1,0 +1,88 @@
+package com.neststudio.pocketshell
+
+import com.neststudio.pocketshell.core.AgentUsage
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.Instant
+import java.time.ZoneId
+
+class AgentUsageTest {
+    private val zone = ZoneId.of("Asia/Seoul")
+    private val now = Instant.parse("2026-12-26T03:30:00Z").toEpochMilli() // 12:30 KST
+
+    private val json = """
+        {"claude":{"today":{"input":10,"output":200000,"cacheWrite":300000,"cacheRead":700000,"total":1200010},
+                   "window":{"start":"2026-12-26T00:00:00.000Z","end":"2026-12-26T05:00:00.000Z",
+                             "tokens":{"input":5,"output":100000,"cacheWrite":100000,"cacheRead":1000000}},"estimated":true},
+         "codex":{"limits":[{"name":"primary","usedPercent":34.4,"windowMinutes":300,"resetsAt":"2026-12-26T06:00:00.000Z"},
+                            {"name":"secondary","usedPercent":12.0,"windowMinutes":10080,"resetsAt":"2026-12-30T00:00:00.000Z"}],
+                  "plan":"plus","at":"2026-12-26T03:20:00.000Z"},
+         "at":"2026-12-26T03:30:00.000Z"}
+    """.trimIndent()
+
+    @Test
+    fun tokenUnits() {
+        assertEquals("950", AgentUsage.tokens(950))
+        assertEquals("1k", AgentUsage.tokens(1_000))
+        assertEquals("34k", AgentUsage.tokens(34_400))
+        assertEquals("1.2M", AgentUsage.tokens(1_200_010))
+        assertEquals("41M", AgentUsage.tokens(40_692_770))
+        assertEquals("1.5B", AgentUsage.tokens(1_500_000_000))
+        assertEquals("0", AgentUsage.tokens(-3))
+    }
+
+    @Test
+    fun windowNames() {
+        assertEquals("5h", AgentUsage.windowName(300))
+        assertEquals("주", AgentUsage.windowName(10080))
+        assertEquals("1일", AgentUsage.windowName(1440))
+        assertEquals("45m", AgentUsage.windowName(45))
+    }
+
+    @Test
+    fun compactLineWithBothAgents() {
+        val u = AgentUsage.parse(json)
+        assertEquals("Claude 5h 1.2M · 리셋 14:00(추정)  |  Codex 5h 34% · 주 12%", AgentUsage.compact(u, now, zone))
+        assertFalse(u.isEmpty)
+    }
+
+    @Test
+    fun agentsWithoutDataAreLeftOut() {
+        val onlyCodex = AgentUsage.parse("""{"codex":{"limits":[{"usedPercent":95,"windowMinutes":10080,"resetsAt":"2026-12-28T00:00:00Z"}]}}""")
+        assertNull(onlyCodex.claude)
+        assertEquals("Codex 주 95%", AgentUsage.compact(onlyCodex, now, zone))
+        val none = AgentUsage.parse("""{"claude":null,"codex":null,"at":"x"}""")
+        assertTrue(none.isEmpty)
+        assertEquals("", AgentUsage.compact(none, now, zone))
+    }
+
+    @Test
+    fun claudeWithoutAnActiveWindowShowsToday() {
+        val u = AgentUsage.parse("""{"claude":{"today":{"input":0,"output":5000,"cacheWrite":0,"cacheRead":0}}}""")
+        assertEquals("Claude 오늘 5k", AgentUsage.compact(u, now, zone))
+    }
+
+    @Test
+    fun aResetInThePastIsNotShown() {
+        val u = AgentUsage.parse("""{"codex":{"limits":[{"usedPercent":50,"windowMinutes":300,"resetsAt":"2026-12-26T03:00:00Z"}]}}""")
+        assertEquals("", AgentUsage.compact(u, now, zone))
+    }
+
+    @Test
+    fun otherDayTimesCarryTheDate() {
+        assertEquals("12/30 09:00", AgentUsage.time(Instant.parse("2026-12-30T00:00:00Z").toEpochMilli(), now, zone))
+    }
+
+    @Test
+    fun detailSaysWhatIsEstimated() {
+        val d = AgentUsage.detail(AgentUsage.parse(json), now, zone)
+        assertTrue(d, d.contains("리셋 14:00 (추정)"))
+        assertTrue(d, d.contains("09:00 시작"))
+        assertTrue(d, d.contains("Codex (plus)"))
+        assertTrue(d, d.contains("주 한도: 12% 사용 · 리셋 12/30 09:00"))
+        assertTrue(d, d.contains("알 수 없음"))
+    }
+}

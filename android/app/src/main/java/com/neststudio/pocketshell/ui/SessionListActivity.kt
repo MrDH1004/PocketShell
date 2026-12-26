@@ -63,6 +63,11 @@ class SessionListActivity : AppCompatActivity() {
     private var autoRefresh: kotlinx.coroutines.Job? = null
     private var loadRefresh: kotlinx.coroutines.Job? = null
     private lateinit var pcLoad: View
+    private var usageRefresh: kotlinx.coroutines.Job? = null
+    private lateinit var agentUsage: TextView
+    private var lastUsage: com.neststudio.pocketshell.core.AgentUsage? = null
+    /** Sessions of the last list (folders for "worktree로 새 작업"). */
+    private var lastSessions: List<SessionInfo> = emptyList()
     private var loading = false
 
     /** This PC shared one session with this phone: only that session, nothing of the owner's (no new sessions, files). */
@@ -176,6 +181,8 @@ class SessionListActivity : AppCompatActivity() {
         hostUpdateApply = findViewById(R.id.hostUpdateApply)
         hostUpdateApply.setOnClickListener { confirmHostUpdate() }
         pcLoad = findViewById(R.id.pcLoad)
+        agentUsage = findViewById(R.id.agentUsage)
+        agentUsage.setOnClickListener { showUsageDetail() }
         listOf(R.id.loadCpu to "CPU", R.id.loadGpu to "GPU", R.id.loadRam to "RAM").forEach { (id, name) ->
             pcLoad.findViewById<View>(id).findViewById<TextView>(R.id.loadName).text = name
         }
@@ -189,6 +196,7 @@ class SessionListActivity : AppCompatActivity() {
         // A PC paired just now lands here without passing the PC list: make sure its notifications are being watched.
         com.neststudio.pocketshell.notify.AgentWatchService.apply(this)
         startPcLoad()
+        startUsage()
         // Agent states (작업 중 / 입력 대기) change on their own: keep the cards current while the list is shown.
         autoRefresh = lifecycleScope.launch {
             while (true) {
@@ -206,6 +214,55 @@ class SessionListActivity : AppCompatActivity() {
         autoRefresh = null
         loadRefresh?.cancel()
         loadRefresh = null
+        usageRefresh?.cancel()
+        usageRefresh = null
+    }
+
+    /**
+     * AI usage under the PC load (same ⋮ toggle, not for a guest): `GET /api/usage` every [USAGE_REFRESH_MS]. Hidden
+     * when the PC has no data or is older than 0.2.193.
+     */
+    private fun startUsage() {
+        usageRefresh?.cancel()
+        usageRefresh = null
+        val api = (application as PkshellApp).api()
+        if (api == null || guest != null || !UiPrefs(this).pcLoad) {
+            showUsage(null)
+            return
+        }
+        usageRefresh = lifecycleScope.launch {
+            while (true) {
+                try {
+                    showUsage(api.usage())
+                } catch (e: ApiException) {
+                    showUsage(null)
+                    if (e.code == 404 || e.code == 403) return@launch // host before 0.2.193, or not allowed
+                } catch (e: IOException) {
+                    // PC unreachable for a moment: keep the last line
+                } catch (e: org.json.JSONException) {
+                    showUsage(null)
+                    return@launch
+                }
+                delay(USAGE_REFRESH_MS)
+            }
+        }
+    }
+
+    private fun showUsage(u: com.neststudio.pocketshell.core.AgentUsage?) {
+        lastUsage = u
+        val line = u?.let { com.neststudio.pocketshell.core.AgentUsage.compact(it, System.currentTimeMillis(), ZoneId.systemDefault()) }.orEmpty()
+        agentUsage.text = line
+        agentUsage.contentDescription = getString(R.string.usage_desc, line)
+        agentUsage.visibility = if (line.isEmpty()) View.GONE else View.VISIBLE
+    }
+
+    private fun showUsageDetail() {
+        val u = lastUsage ?: return
+        AlertDialog.Builder(this)
+            .setTitle(R.string.usage_title)
+            .setMessage(com.neststudio.pocketshell.core.AgentUsage.detail(u, System.currentTimeMillis(), ZoneId.systemDefault()))
+            .setPositiveButton(R.string.confirm, null)
+            .show()
     }
 
     /** PC load above the sessions, every [LOAD_REFRESH_MS] while shown. Off (⋮ menu), a guest or an older host: hidden. */
@@ -268,6 +325,7 @@ class SessionListActivity : AppCompatActivity() {
                     try {
                         val (list, favs) = api.sessionList()
                         favorites = favs
+                        lastSessions = list
                         submit(sectionsOf(list, favs))
                     } catch (e: IOException) {
                         // keep showing what we have
@@ -278,6 +336,7 @@ class SessionListActivity : AppCompatActivity() {
 
                 val (all, favs) = api.sessionList()
                 favorites = favs
+                lastSessions = all
                 submit(sectionsOf(all, favs))
                 val empty = if (guest != null) R.string.guest_session_closed else R.string.sessions_empty
                 showMessage(if (adapter.itemCount == 0) getString(empty) else null)
@@ -480,9 +539,117 @@ class SessionListActivity : AppCompatActivity() {
 
     private fun showNewChooser() {
         AlertDialog.Builder(this)
-            .setItems(arrayOf(getString(R.string.new_project), getString(R.string.new_terminal))) { _, which ->
-                if (which == 0) loadProjectOptions() else showNewSessionDialog()
+            .setItems(arrayOf(getString(R.string.new_project), getString(R.string.worktree_new), getString(R.string.new_terminal))) { _, which ->
+                when (which) {
+                    0 -> loadProjectOptions()
+                    1 -> startWorktree(null)
+                    else -> showNewSessionDialog()
+                }
             }
+            .show()
+    }
+
+    /** Git folders of the listed sessions ([preferred] first), one per folder. */
+    private fun repoFolders(preferred: String?): List<String> {
+        val seen = HashSet<String>()
+        return (listOfNotNull(preferred) + lastSessions.filter { it.branch != null && it.cwd.isNotBlank() }.map { it.cwd })
+            .filter { seen.add(SessionSections.dirKey(it)) }
+    }
+
+    /** "worktree로 새 작업": the AI CLIs from /api/projects, then the dialog. */
+    private fun startWorktree(cwd: String?) {
+        val repos = repoFolders(cwd)
+        if (repos.isEmpty()) {
+            AlertDialog.Builder(this).setTitle(R.string.worktree_new).setMessage(R.string.worktree_no_repos).setPositiveButton(R.string.confirm, null).show()
+            return
+        }
+        val api = (application as PkshellApp).api() ?: return
+        lifecycleScope.launch {
+            val agents = try {
+                api.projectOptions().agents
+            } catch (e: IOException) {
+                showMessage(ErrorText.of(this@SessionListActivity, R.string.err_project_options, e))
+                return@launch
+            } catch (e: org.json.JSONException) {
+                showMessage(ErrorText.of(this@SessionListActivity, R.string.err_project_options, e))
+                return@launch
+            }
+            if (agents.isEmpty()) {
+                AlertDialog.Builder(this@SessionListActivity).setTitle(R.string.worktree_new).setMessage(R.string.project_no_agents)
+                    .setPositiveButton(R.string.confirm, null).show()
+                return@launch
+            }
+            showWorktreeDialog(repos, agents)
+        }
+    }
+
+    private fun showWorktreeDialog(repos: List<String>, agents: List<com.neststudio.pocketshell.core.ProjectAgent>) {
+        if (isFinishing) return
+        val view = LayoutInflater.from(this).inflate(R.layout.dialog_new_project, null)
+        view.findViewById<TextView>(R.id.rootLabel).setText(R.string.worktree_repo)
+        val repoSpinner = view.findViewById<Spinner>(R.id.rootSpinner)
+        repoSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, repos)
+        val nameInput = view.findViewById<EditText>(R.id.nameInput)
+        nameInput.setHint(R.string.worktree_name_hint)
+        val preview = view.findViewById<TextView>(R.id.pathPreview)
+        val agentGroup = view.findViewById<RadioGroup>(R.id.agentGroup)
+        agents.forEachIndexed { i, a ->
+            agentGroup.addView(RadioButton(this).apply { id = View.generateViewId(); text = a.name; tag = a.id; isChecked = i == 0 })
+        }
+        fun selectedRepo(): String = repos[repoSpinner.selectedItemPosition.coerceIn(0, repos.size - 1)]
+        fun updatePreview() {
+            // The PC decides the real names (repository root, slug rules); this is the likely result.
+            val slug = nameInput.text?.toString()?.trim()?.lowercase()?.replace(Regex("\\s+"), "-").orEmpty().ifEmpty { "…" }
+            preview.text = getString(R.string.worktree_preview, slug, selectedRepo().trimEnd('\\', '/') + "-" + slug)
+        }
+        nameInput.doAfterTextChanged { updatePreview() }
+        repoSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, v: View?, position: Int, id: Long) = updatePreview()
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+        updatePreview()
+        AlertDialog.Builder(this)
+            .setTitle(R.string.worktree_new)
+            .setView(view)
+            .setPositiveButton(R.string.create) { _, _ ->
+                val agent = agentGroup.findViewById<RadioButton>(agentGroup.checkedRadioButtonId)?.tag as? String ?: agents[0].id
+                createWorktree(selectedRepo(), nameInput.text?.toString()?.trim().orEmpty(), agent)
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun createWorktree(cwd: String, name: String, agent: String) {
+        val api = (application as PkshellApp).api() ?: return
+        lifecycleScope.launch {
+            try {
+                val s = api.createWorktree(cwd, name, agent, UiPrefs(this@SessionListActivity).lastGrid)
+                Toast.makeText(this@SessionListActivity, getString(R.string.worktree_started, s.cwd), Toast.LENGTH_LONG).show()
+                openSession(s)
+            } catch (e: ApiException) {
+                // git's own message (branch exists, not a repository …) or the host's reason.
+                val text = if (e.code == 404 || e.code == 405) getString(R.string.err_format, getString(R.string.err_create_worktree), getString(R.string.err_hint_update_pc))
+                    else e.message?.takeIf { it.isNotBlank() } ?: ErrorText.of(this@SessionListActivity, R.string.err_create_worktree, e)
+                AlertDialog.Builder(this@SessionListActivity).setTitle(R.string.err_create_worktree).setMessage(text).setPositiveButton(R.string.confirm, null).show()
+            } catch (e: IOException) {
+                showMessage(ErrorText.of(this@SessionListActivity, R.string.err_create_worktree, e))
+            } catch (e: org.json.JSONException) {
+                showMessage(ErrorText.of(this@SessionListActivity, R.string.err_create_worktree, e))
+            }
+        }
+    }
+
+    private fun confirmRemoveWorktree(s: SessionInfo) {
+        AlertDialog.Builder(this)
+            .setTitle(getString(R.string.worktree_remove_title, nameOf(s)))
+            .setMessage(getString(R.string.worktree_remove_message, s.branch ?: "?"))
+            .setPositiveButton(R.string.worktree_remove_confirm) { _, _ ->
+                runSessionAction(R.string.err_remove_worktree) {
+                    it.removeWorktree(s.cwd)
+                    Toast.makeText(this, R.string.worktree_removed, Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
             .show()
     }
 
@@ -666,6 +833,8 @@ class SessionListActivity : AppCompatActivity() {
         for (action in actions) {
             val (icon, label) = when (action) {
                 SessionAction.GIT -> R.drawable.ic_git to R.string.git_menu
+                SessionAction.WORKTREE_NEW -> R.drawable.ic_git to R.string.worktree_new
+                SessionAction.WORKTREE_REMOVE -> R.drawable.ic_folder_delete to R.string.worktree_remove
                 SessionAction.END -> R.drawable.ic_stop to R.string.session_end
                 SessionAction.NEW_TERMINAL -> R.drawable.ic_new_terminal_here to R.string.new_terminal_here
                 SessionAction.FAVORITE -> if (SessionSections.isFavorite(favorites, s.cwd)) R.drawable.ic_star to R.string.favorite_remove
@@ -680,6 +849,8 @@ class SessionListActivity : AppCompatActivity() {
                 sheet.dismiss()
                 when (action) {
                     SessionAction.GIT -> startActivity(GitChangesActivity.intent(this, s.cwd, nameOf(s)))
+                    SessionAction.WORKTREE_NEW -> startWorktree(s.cwd)
+                    SessionAction.WORKTREE_REMOVE -> confirmRemoveWorktree(s)
                     SessionAction.END -> confirmEnd(s)
                     SessionAction.NEW_TERMINAL -> newTerminalHere(s)
                     SessionAction.FAVORITE -> toggleFavorite(s)
@@ -774,6 +945,8 @@ class SessionListActivity : AppCompatActivity() {
         const val HOST_RESTART_WAIT_MS = 5000L
         const val AUTO_REFRESH_MS = 5000L
         const val LOAD_REFRESH_MS = 2000L
+        /** The PC recomputes usage at most every 45 s. */
+        const val USAGE_REFRESH_MS = 60_000L
         /** A value at or above this percent turns amber. */
         const val LOAD_HIGH = 85.0
     }
@@ -1004,6 +1177,11 @@ private class SessionAdapter(
                 }
                 mark.visibility = if (markRes == 0) View.GONE else View.VISIBLE
                 if (markRes != 0) mark.setImageResource(markRes)
+                v.findViewById<TextView>(R.id.branch).apply {
+                    text = s.branch.orEmpty()
+                    visibility = if (s.branch != null) View.VISIBLE else View.GONE
+                    contentDescription = s.branch?.let { context.getString(R.string.branch_desc, it) }
+                }
                 val detail = v.findViewById<TextView>(R.id.detail)
                 detail.text = if (s.isFavoriteStub) s.cwd + " · " + v.context.getString(R.string.favorite_no_record)
                     else s.cwd.ifBlank { if (s.isExternal) "" else s.shell }

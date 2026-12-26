@@ -1,0 +1,417 @@
+using System.Text.Json;
+using Pkshell.Core.Files;
+using Pkshell.Core.Projects;
+
+namespace Pkshell.Tests;
+
+public class WorktreeTests
+{
+    /// <summary>Records git calls and answers from a script (first matching prefix).</summary>
+    private sealed class FakeGit : IGitRunner
+    {
+        public readonly List<(string Dir, string Args)> Calls = new();
+        public readonly List<(string Prefix, GitRun Result)> Script = new();
+
+        public GitRun Run(string dir, params string[] args)
+        {
+            var joined = string.Join(' ', args);
+            Calls.Add((dir, joined));
+            foreach (var (prefix, result) in Script)
+                if (joined.StartsWith(prefix, StringComparison.Ordinal)) return result;
+            return new GitRun(0, "", "");
+        }
+    }
+
+    private static string Temp(string tag)
+    {
+        var d = Path.Combine(Path.GetTempPath(), $"pkshell-{tag}-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(d);
+        return d;
+    }
+
+    [Theory]
+    [InlineData("fix-login", "fix-login")]
+    [InlineData("  Fix Login Bug ", "fix-login-bug")]
+    [InlineData("v2.1_api", "v2.1_api")]
+    public void SlugNormalizesValidNames(string input, string expected)
+    {
+        var (slug, why) = GitWorktrees.Slug(input);
+        Assert.Null(why);
+        Assert.Equal(expected, slug);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("로그인")]
+    [InlineData("-leading")]
+    [InlineData("a..b")]
+    [InlineData("trailing.")]
+    [InlineData("name.lock")]
+    [InlineData("has/slash")]
+    [InlineData("tilde~1")]
+    [InlineData("colon:x")]
+    public void SlugRejectsUnsafeNames(string input)
+    {
+        var (slug, why) = GitWorktrees.Slug(input);
+        Assert.Null(slug);
+        Assert.False(string.IsNullOrEmpty(why));
+    }
+
+    [Fact]
+    public void SlugRejectsTooLong() => Assert.Null(GitWorktrees.Slug(new string('a', GitWorktrees.MaxSlug + 1)).Slug);
+
+    [Fact]
+    public void WorktreePathIsASiblingNamedAfterTheRepo()
+    {
+        Assert.Equal(@"E:\AIWork\UTIL\PocketShell-fix-login", GitWorktrees.WorktreePath(@"E:\AIWork\UTIL\PocketShell\", "fix-login"));
+    }
+
+    [Fact]
+    public void AddRunsWorktreeAddFromHeadBesideTheMainCheckout()
+    {
+        var tmp = Temp("wt");
+        try
+        {
+            var main = Path.Combine(tmp, "repo");
+            var sub = Directory.CreateDirectory(Path.Combine(main, "src")).FullName;
+            var git = new FakeGit();
+            git.Script.Add(("rev-parse --path-format=absolute --git-common-dir", new GitRun(0, main.Replace('\\', '/') + "/.git\n", "")));
+            git.Script.Add(("rev-parse --verify -q HEAD", new GitRun(0, "abc\n", "")));
+            var path = GitWorktrees.Add(git, sub, "task-1", _ => false);
+            Assert.Equal(Path.Combine(tmp, "repo-task-1"), path);
+            var add = Assert.Single(git.Calls, c => c.Args.StartsWith("worktree", StringComparison.Ordinal));
+            Assert.Equal(sub, add.Dir); // HEAD of the folder the person picked
+            Assert.Equal($"worktree add -b task-1 {path} HEAD", add.Args);
+        }
+        finally { Directory.Delete(tmp, true); }
+    }
+
+    [Fact]
+    public void AddRefusesAnExistingFolderBeforeRunningGit()
+    {
+        var tmp = Temp("wt");
+        try
+        {
+            var git = new FakeGit();
+            git.Script.Add(("rev-parse --path-format=absolute --git-common-dir", new GitRun(0, Path.Combine(tmp, "repo", ".git"), "")));
+            var ex = Assert.Throws<WorktreeException>(() => GitWorktrees.Add(git, tmp, "x", _ => true));
+            Assert.Equal(409, ex.Status);
+            Assert.DoesNotContain(git.Calls, c => c.Args.StartsWith("worktree", StringComparison.Ordinal));
+        }
+        finally { Directory.Delete(tmp, true); }
+    }
+
+    [Fact]
+    public void AddPassesGitsErrorOn()
+    {
+        var tmp = Temp("wt");
+        try
+        {
+            var git = new FakeGit();
+            git.Script.Add(("rev-parse --path-format=absolute --git-common-dir", new GitRun(0, Path.Combine(tmp, "repo", ".git"), "")));
+            git.Script.Add(("worktree add", new GitRun(128, "", "fatal: a branch named 'x' already exists\n")));
+            var ex = Assert.Throws<WorktreeException>(() => GitWorktrees.Add(git, tmp, "x", _ => false));
+            Assert.Equal(409, ex.Status);
+            Assert.Contains("a branch named 'x' already exists", ex.Message);
+        }
+        finally { Directory.Delete(tmp, true); }
+    }
+
+    [Fact]
+    public void AddOutsideARepositoryIs400()
+    {
+        var tmp = Temp("wt");
+        try
+        {
+            var git = new FakeGit();
+            git.Script.Add(("rev-parse", new GitRun(128, "", "fatal: not a git repository")));
+            Assert.Equal(400, Assert.Throws<WorktreeException>(() => GitWorktrees.Add(git, tmp, "x", _ => false)).Status);
+        }
+        finally { Directory.Delete(tmp, true); }
+    }
+
+    [Fact]
+    public void RemoveRunsInTheMainCheckoutWithoutForce()
+    {
+        var git = new FakeGit();
+        git.Script.Add(("rev-parse --path-format=absolute --git-common-dir", new GitRun(0, "C:/r/repo/.git", "")));
+        git.Script.Add(("worktree remove", new GitRun(128, "", "fatal: 'C:/r/repo-x' contains modified or untracked files, use --force to delete it")));
+        var ex = Assert.Throws<WorktreeException>(() => GitWorktrees.Remove(git, @"C:\r\repo-x"));
+        Assert.Equal(409, ex.Status);
+        Assert.Contains("modified or untracked", ex.Message);
+        var rm = Assert.Single(git.Calls, c => c.Args.StartsWith("worktree", StringComparison.Ordinal));
+        Assert.Equal(@"C:\r\repo", rm.Dir);
+        Assert.Equal(@"worktree remove C:\r\repo-x", rm.Args);
+        Assert.DoesNotContain("--force", rm.Args);
+        Assert.DoesNotContain(git.Calls, c => c.Args.StartsWith("branch", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("ref: refs/heads/main\n", "main")]
+    [InlineData("ref: refs/heads/feature/x", "feature/x")]
+    [InlineData("0123456789abcdef0123456789abcdef01234567\n", "0123456")]
+    [InlineData("garbage", null)]
+    public void ParseHead(string text, string? expected) => Assert.Equal(expected, GitWorktrees.ParseHead(text));
+
+    [Fact]
+    public void HeadReadsMainCheckoutsAndLinkedWorktrees()
+    {
+        var tmp = Temp("head");
+        try
+        {
+            // Main checkout: .git folder.
+            var main = Path.Combine(tmp, "repo");
+            var gitDir = Directory.CreateDirectory(Path.Combine(main, ".git")).FullName;
+            File.WriteAllText(Path.Combine(gitDir, "HEAD"), "ref: refs/heads/main\n");
+            var deep = Directory.CreateDirectory(Path.Combine(main, "a", "b")).FullName;
+            var h = GitWorktrees.Head(deep);
+            Assert.NotNull(h);
+            Assert.Equal("main", h.Branch);
+            Assert.False(h.Worktree);
+            Assert.Equal(main, h.Top);
+
+            // Linked worktree: .git file → .git\worktrees\<name> with commondir.
+            var wtGit = Directory.CreateDirectory(Path.Combine(gitDir, "worktrees", "repo-x")).FullName;
+            File.WriteAllText(Path.Combine(wtGit, "HEAD"), "ref: refs/heads/x\n");
+            File.WriteAllText(Path.Combine(wtGit, "commondir"), "../..\n");
+            var wt = Directory.CreateDirectory(Path.Combine(tmp, "repo-x")).FullName;
+            File.WriteAllText(Path.Combine(wt, ".git"), "gitdir: " + wtGit.Replace('\\', '/') + "\n");
+            var w = GitWorktrees.Head(wt);
+            Assert.NotNull(w);
+            Assert.Equal("x", w.Branch);
+            Assert.True(w.Worktree);
+
+            // Submodule: .git file without commondir is not a worktree.
+            var modGit = Directory.CreateDirectory(Path.Combine(gitDir, "modules", "lib")).FullName;
+            File.WriteAllText(Path.Combine(modGit, "HEAD"), "ref: refs/heads/dev\n");
+            var lib = Directory.CreateDirectory(Path.Combine(main, "lib")).FullName;
+            File.WriteAllText(Path.Combine(lib, ".git"), "gitdir: ../.git/modules/lib\n");
+            var m = GitWorktrees.Head(lib);
+            Assert.NotNull(m);
+            Assert.Equal("dev", m.Branch);
+            Assert.False(m.Worktree);
+
+            Assert.Null(GitWorktrees.Head(Path.Combine(tmp, "missing")));
+        }
+        finally { Directory.Delete(tmp, true); }
+    }
+}
+
+public class AgentUsageTests
+{
+    private static readonly DateTime Now = new(2026, 12, 26, 7, 30, 0, DateTimeKind.Utc);
+
+    private static ClaudeUsageEntry E(DateTime t, long output, string? key = null, long cacheRead = 0) =>
+        new(t, key, 1, output, 0, cacheRead);
+
+    private static string AssistantLine(DateTime t, string msg, string req, int input, int output, int cacheWrite = 0, int cacheRead = 0) =>
+        JsonSerializer.Serialize(new
+        {
+            type = "assistant",
+            timestamp = t.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'"),
+            requestId = req,
+            message = new
+            {
+                id = msg, model = "test-model", content = new[] { new { type = "text", text = "synthetic" } },
+                usage = new { input_tokens = input, output_tokens = output, cache_creation_input_tokens = cacheWrite, cache_read_input_tokens = cacheRead },
+            },
+        });
+
+    [Fact]
+    public void ParsesAssistantUsageAndIgnoresOtherLines()
+    {
+        Assert.True(ClaudeUsageScanner.TryParseClaude(AssistantLine(Now, "m1", "r1", 3, 40, 500, 7000), out var e));
+        Assert.NotNull(e);
+        Assert.Equal(Now, e.Time);
+        Assert.Equal("m1:r1", e.Key);
+        Assert.Equal((3, 40, 500, 7000), (e.Input, e.Output, e.CacheWrite, e.CacheRead));
+        Assert.False(ClaudeUsageScanner.TryParseClaude(JsonSerializer.Serialize(new { type = "user", message = new { content = "usage" } }), out _));
+        Assert.False(ClaudeUsageScanner.TryParseClaude("{\"type\":\"assistant\",\"usage\":", out _));
+    }
+
+    [Fact]
+    public void DuplicateMessageLinesCountOnce()
+    {
+        var s = ClaudeUsageScanner.Summarize(new[] { E(Now.AddMinutes(-5), 100, "a:1"), E(Now.AddMinutes(-4), 100, "a:1"), E(Now.AddMinutes(-3), 50, "b:1") },
+            Now, Now.Date);
+        Assert.NotNull(s);
+        Assert.Equal(150, s.Today.Output);
+    }
+
+    [Fact]
+    public void TodayStartsAtLocalMidnight()
+    {
+        var midnight = new DateTime(2026, 12, 25, 15, 0, 0, DateTimeKind.Utc); // 00:00 KST
+        var s = ClaudeUsageScanner.Summarize(new[] { E(midnight.AddMinutes(-1), 1000), E(midnight.AddMinutes(1), 10) }, Now, midnight);
+        Assert.NotNull(s);
+        Assert.Equal(10, s.Today.Output);
+    }
+
+    [Fact]
+    public void WindowStartsAtTheHourOfTheFirstMessageAndEndsFiveHoursLater()
+    {
+        var s = ClaudeUsageScanner.Summarize(new[] { E(Now.AddHours(-2).AddMinutes(-10), 5), E(Now.AddMinutes(-1), 7) }, Now, Now.Date);
+        Assert.NotNull(s);
+        var w = s.Window;
+        Assert.NotNull(w);
+        Assert.Equal("2026-12-26T05:00:00.000Z", w.Start); // 05:20 floored
+        Assert.Equal("2026-12-26T10:00:00.000Z", w.End);
+        Assert.Equal(12, w.Tokens.Output);
+    }
+
+    [Fact]
+    public void AMessageAfterTheBlockEndOpensANewBlock()
+    {
+        // 00:10 → block 00:00–05:00; 05:20 is after it → new block at 05:00 (that hour is not inside the old block).
+        var entries = new[] { E(new DateTime(2026, 12, 26, 0, 10, 0, DateTimeKind.Utc), 100), E(new DateTime(2026, 12, 26, 5, 20, 0, DateTimeKind.Utc), 3) };
+        var w = ClaudeUsageScanner.Summarize(entries, Now, Now.Date)?.Window;
+        Assert.NotNull(w);
+        Assert.Equal("2026-12-26T05:00:00.000Z", w.Start);
+        Assert.Equal(3, w.Tokens.Output);
+    }
+
+    [Fact]
+    public void BlocksChainWhileUseContinues()
+    {
+        // 20:10 → block 20:00–01:00; 01:30 is past it → 01:00–06:00; 06:01 → 06:00–11:00 (the active one at 07:30).
+        var a = new DateTime(2026, 12, 25, 20, 0, 0, DateTimeKind.Utc);
+        var entries = new[] { E(a.AddMinutes(10), 1), E(a.AddHours(5).AddMinutes(30), 2), E(a.AddHours(10).AddMinutes(1), 4) };
+        var w = ClaudeUsageScanner.Summarize(entries, Now, Now.Date)?.Window;
+        Assert.NotNull(w);
+        Assert.Equal("2026-12-26T06:00:00.000Z", w.Start);
+        Assert.Equal("2026-12-26T11:00:00.000Z", w.End);
+        Assert.Equal(4, w.Tokens.Output);
+    }
+
+    [Fact]
+    public void NoWindowAfterTheBlockEnds()
+    {
+        var s = ClaudeUsageScanner.Summarize(new[] { E(Now.AddHours(-6), 9) }, Now, Now.Date);
+        Assert.NotNull(s); // today still has tokens
+        Assert.Null(s.Window);
+        Assert.Null(ClaudeUsageScanner.Summarize(new[] { E(Now.AddHours(-26), 9) }, Now, Now.Date));
+        Assert.Null(ClaudeUsageScanner.Summarize(Array.Empty<ClaudeUsageEntry>(), Now, Now.Date));
+    }
+
+    [Fact]
+    public void ScannerReadsRecentEntriesAndThenOnlyAppendedLines()
+    {
+        var tmp = Path.Combine(Path.GetTempPath(), "pkshell-usage-" + Guid.NewGuid().ToString("N"));
+        var dir = Directory.CreateDirectory(Path.Combine(tmp, "projects", "C--proj")).FullName;
+        try
+        {
+            var f = Path.Combine(dir, "s.jsonl");
+            var now = DateTime.UtcNow;
+            var lines = new List<string>
+            {
+                AssistantLine(now.AddHours(-40), "old", "r", 1, 1000), // before the lookback
+                JsonSerializer.Serialize(new { type = "user", message = new { content = new string('x', 5000) } }),
+                AssistantLine(now.AddHours(-1), "m1", "r1", 1, 10),
+                AssistantLine(now.AddHours(-1), "m1", "r1", 1, 10), // same message, another content block
+            };
+            File.WriteAllText(f, string.Join("\n", lines) + "\n");
+            var sc = new ClaudeUsageScanner();
+            var first = sc.Scan(tmp, now);
+            Assert.Equal(2, first.Count);
+            Assert.Equal(10, ClaudeUsageScanner.Summarize(first, now, now.AddHours(-12))?.Today.Output);
+
+            // Appended: one complete line and one still being written.
+            File.AppendAllText(f, AssistantLine(now.AddMinutes(-1), "m2", "r2", 1, 5) + "\n" + "{\"type\":\"assistant\",\"usa");
+            var second = sc.Scan(tmp, now);
+            Assert.Equal(3, second.Count);
+            Assert.True(sc.LastBytesRead < 2000);
+            Assert.Equal(15, ClaudeUsageScanner.Summarize(second, now, now.AddHours(-12))?.Today.Output);
+        }
+        finally { Directory.Delete(tmp, true); }
+    }
+
+    [Fact]
+    public void ScannerSkipsFilesNotWrittenRecently()
+    {
+        var tmp = Path.Combine(Path.GetTempPath(), "pkshell-usage-" + Guid.NewGuid().ToString("N"));
+        var dir = Directory.CreateDirectory(Path.Combine(tmp, "projects", "C--proj")).FullName;
+        try
+        {
+            var f = Path.Combine(dir, "s.jsonl");
+            File.WriteAllText(f, AssistantLine(DateTime.UtcNow, "m", "r", 1, 1) + "\n");
+            File.SetLastWriteTimeUtc(f, DateTime.UtcNow.AddDays(-3));
+            var sc = new ClaudeUsageScanner();
+            Assert.Empty(sc.Scan(tmp, DateTime.UtcNow));
+            Assert.Equal(0, sc.LastBytesRead);
+        }
+        finally { Directory.Delete(tmp, true); }
+    }
+
+    private static string TokenCount(object? rateLimits) => JsonSerializer.Serialize(new
+    {
+        timestamp = "2026-12-26T07:00:00.000Z",
+        type = "event_msg",
+        payload = new { type = "token_count", info = new { total_token_usage = new { input_tokens = 10 } }, rate_limits = rateLimits },
+    });
+
+    [Fact]
+    public void CodexRateLimitsParsePrimaryAndSecondary()
+    {
+        var reset1 = new DateTimeOffset(Now.AddHours(2)).ToUnixTimeSeconds();
+        var reset2 = new DateTimeOffset(Now.AddDays(3)).ToUnixTimeSeconds();
+        var line = TokenCount(new
+        {
+            limit_id = "codex",
+            primary = new { used_percent = 34.0, window_minutes = 300, resets_at = reset1 },
+            secondary = new { used_percent = 12.5, window_minutes = 10080, resets_at = reset2 },
+            plan_type = "plus",
+        });
+        var d = CodexUsage.ParseRateLimits(line, Now);
+        Assert.NotNull(d);
+        Assert.Equal("plus", d.Plan);
+        Assert.Equal("2026-12-26T07:00:00.000Z", d.At);
+        Assert.Equal(2, d.Limits.Count);
+        Assert.Equal(("primary", 34.0, 300), (d.Limits[0].Name, d.Limits[0].UsedPercent, d.Limits[0].WindowMinutes));
+        Assert.Equal(("secondary", 12.5, 10080), (d.Limits[1].Name, d.Limits[1].UsedPercent, d.Limits[1].WindowMinutes));
+        Assert.Equal("2026-12-26T09:30:00.000Z", d.Limits[0].ResetsAt);
+    }
+
+    [Fact]
+    public void CodexDropsWindowsAlreadyResetAndNullSecondary()
+    {
+        var line = TokenCount(new
+        {
+            primary = new { used_percent = 95.0, window_minutes = 10080, resets_at = new DateTimeOffset(Now.AddMinutes(-1)).ToUnixTimeSeconds() },
+            secondary = (object?)null,
+        });
+        var d = CodexUsage.ParseRateLimits(line, Now);
+        Assert.NotNull(d);
+        Assert.Empty(d.Limits);
+    }
+
+    [Fact]
+    public void CodexWithoutRateLimitsIsNull()
+    {
+        Assert.Null(CodexUsage.ParseRateLimits(TokenCount(null), Now));
+        Assert.Null(CodexUsage.ParseRateLimits("{\"type\":\"event_msg\",\"payload\":{\"type\":\"agent_message\"}}", Now));
+        Assert.Null(CodexUsage.ParseRateLimits("not json", Now));
+    }
+
+    [Fact]
+    public void CodexLatestReadsTheNewestRollout()
+    {
+        var tmp = Path.Combine(Path.GetTempPath(), "pkshell-codexu-" + Guid.NewGuid().ToString("N"));
+        var dir = Directory.CreateDirectory(Path.Combine(tmp, "sessions", "2026", "12", "26")).FullName;
+        try
+        {
+            var now = DateTime.UtcNow;
+            long reset = new DateTimeOffset(now.AddHours(3)).ToUnixTimeSeconds();
+            string Limits(double p) => TokenCount(new { primary = new { used_percent = p, window_minutes = 300, resets_at = reset } });
+            var older = Path.Combine(dir, "rollout-a.jsonl");
+            File.WriteAllLines(older, new[] { Limits(80) });
+            File.SetLastWriteTimeUtc(older, now.AddHours(-1));
+            var newer = Path.Combine(dir, "rollout-b.jsonl");
+            File.WriteAllLines(newer, new[] { Limits(10), Limits(20), "{\"type\":\"event_msg\",\"payload\":{\"type\":\"agent_message\"}}" });
+            var d = CodexUsage.Latest(tmp, now);
+            Assert.NotNull(d);
+            Assert.Equal(20, Assert.Single(d.Limits).UsedPercent);
+        }
+        finally { Directory.Delete(tmp, true); }
+    }
+}

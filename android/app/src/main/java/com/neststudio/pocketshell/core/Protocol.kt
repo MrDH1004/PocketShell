@@ -32,6 +32,10 @@ data class SessionInfo(
     val shares: Int = 0,
     /** Answer to a new AI session: one was already open in that folder, this is it (host ≥ 0.2.136). */
     val reused: Boolean = false,
+    /** Git branch of the folder (owner's list, host ≥ 0.2.193); null outside a repository. */
+    val branch: String? = null,
+    /** The folder is a linked git worktree (host ≥ 0.2.193). */
+    val worktree: Boolean = false,
 ) {
     val isExternal: Boolean get() = kind == KIND_EXTERNAL
 
@@ -84,6 +88,8 @@ data class SessionInfo(
             webPorts = o.optJSONArray("webPorts")?.let { a -> (0 until a.length()).map { a.optInt(it) }.filter { it in 1..65535 } }.orEmpty(),
             shares = o.optInt("shares", 0).coerceAtLeast(0),
             reused = o.optBoolean("reused", false),
+            branch = if (o.has("branch") && !o.isNull("branch")) o.optString("branch").ifBlank { null } else null,
+            worktree = o.optBoolean("worktree", false),
         )
 
         /** Starred folders in `GET /api/sessions` (host ≥ 0.2.133; older hosts: none). */
@@ -106,7 +112,7 @@ data class SessionInfo(
 }
 
 /** What a long press on a session row offers. */
-enum class SessionAction { GIT, END, NEW_TERMINAL, FAVORITE, DELETE, DELETE_WITH_FOLDER }
+enum class SessionAction { GIT, WORKTREE_NEW, WORKTREE_REMOVE, END, NEW_TERMINAL, FAVORITE, DELETE, DELETE_WITH_FOLDER }
 
 object SessionActions {
     /**
@@ -122,6 +128,9 @@ object SessionActions {
             if (s.isExternal) add(SessionAction.NEW_TERMINAL) // a new PocketShell terminal in that console's folder
         }
         if (s.cwd.isNotBlank()) add(SessionAction.GIT)
+        // A git folder: a parallel task in a new worktree; an ended worktree session: remove that worktree.
+        if (s.branch != null && s.cwd.isNotBlank()) add(SessionAction.WORKTREE_NEW)
+        if (s.worktree && s.isHistory && s.cwd.isNotBlank()) add(SessionAction.WORKTREE_REMOVE)
         if (s.cwd.isNotBlank()) add(SessionAction.FAVORITE) // 즐겨찾기 추가 / 해제
         addAll(manage(s))
     }

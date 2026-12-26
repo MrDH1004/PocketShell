@@ -49,6 +49,12 @@ public sealed class SessionDto
     /// session (PocketShell's or a console opened on the PC) instead of a new one.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool Reused { get; set; }
+    /// <summary>Git branch of the session's folder (owner's list only, 0.2.193+); null when not in a repository.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Branch { get; set; }
+    /// <summary>The folder is a linked git worktree (0.2.193+): "worktree 정리" can remove it once nothing runs there.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Worktree { get; set; }
     /// <summary>What the agent wrote last (for the "done" event); not part of the session JSON.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public string? AgentPreview { get; set; }

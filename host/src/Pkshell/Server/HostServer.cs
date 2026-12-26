@@ -115,6 +115,7 @@ public sealed class HostServer : IDisposable
     private RemoteControl _remote = null!;
     private UpdateService _update = null!;
     private readonly Pkshell.Core.Native.SystemStats _stats = new();
+    private readonly AgentUsageService _usage = new(AgentHistory.ClaudeDir, AgentHistory.CodexDir);
     private DiscoveryResponder? _discovery;
     private X509Certificate2 _cert = null!;
     /// <summary>Tailscale name certificate for browsers (SNI = that name); null when unavailable. See TailscaleCert.</summary>
@@ -993,6 +994,9 @@ public sealed class HostServer : IDisposable
             var s = await _stats.ReadAsync();
             return Json(new { cpu = s.Cpu, gpu = s.Gpu, memUsed = s.MemUsed, memTotal = s.MemTotal });
         });
+        // AI CLI usage (0.2.193+): Claude Code tokens today and in the estimated 5-hour block, Codex plan limits; from
+        // the local transcripts only (no network), computed at most every 45 s. Not for share guests (like /api/system).
+        app.MapGet("/api/usage", async () => Json(await _usage.GetAsync()));
         app.MapPost("/api/update/check", async () => Json(await _update.CheckAsync()));
         app.MapPost("/api/update/apply", async (HttpContext ctx) =>
         {
@@ -1037,6 +1041,13 @@ public sealed class HostServer : IDisposable
             }
             foreach (var s in list)
                 if (s.State == "running" || s.Kind == "external") s.Shares = ShareCount(s.Id);
+            // Git branch of each folder (from .git / HEAD, cached a few seconds): shown on the card; worktrees can be cleaned up.
+            foreach (var s in list)
+            {
+                if (GitWorktrees.CachedHead(s.Cwd) is not { } head) continue;
+                s.Branch = head.Branch;
+                s.Worktree = head.Worktree;
+            }
             return Json(new { sessions = list, favorites = Favorites.Load(_home) });
         });
 
@@ -1216,6 +1227,67 @@ public sealed class HostServer : IDisposable
                 Log.Error($"project create failed ({dir}): {ex.Message}");
                 return Error(400, ex.Message);
             }
+        });
+
+        // Parallel task (0.2.193+): `git worktree add -b <task> <repo>-<task> HEAD` beside the repository of `cwd`, then
+        // a host session there running the chosen AI CLI. Uncommitted changes stay in the original folder.
+        app.MapPost("/api/worktrees", async (HttpContext ctx) =>
+        {
+            var req = await ReadBody<WorktreeRequest>(ctx) ?? new WorktreeRequest();
+            var cwd = req.Cwd?.Trim() ?? "";
+            if (cwd.Length == 0 || cwd.StartsWith('/') || !Directory.Exists(cwd)) return Error(400, $"폴더가 없습니다: {cwd}");
+            var (slug, why) = GitWorktrees.Slug(req.Name);
+            if (slug == null) return Error(400, why ?? "작업 이름을 확인하세요");
+            var agent = ProjectStore.DetectAgents().FirstOrDefault(a => string.Equals(a.Id, req.Agent, StringComparison.OrdinalIgnoreCase));
+            if (agent == null) return Error(400, "PC에서 선택한 AI CLI를 찾을 수 없습니다");
+            var by = AuthOf(ctx).DeviceId ?? "local";
+            string path;
+            try { path = await Task.Run(() => GitWorktrees.Add(ProcessGitRunner.Instance, cwd, slug)); }
+            catch (WorktreeException ex)
+            {
+                Log.Warn($"worktree {slug} from {cwd} failed (by {by}): {ex.Message}");
+                return Error(ex.Status, ex.Message);
+            }
+            GitWorktrees.Forget(path);
+            Log.Info($"worktree: added {path} (branch {slug}) from {cwd} by {by}");
+            try
+            {
+                var s = _sessions.Create(new CreateSessionRequest { Cwd = path, Title = Path.GetFileName(path), Cols = req.Cols, Rows = req.Rows });
+                s.WriteWhenSized(Encoding.UTF8.GetBytes(agent.Command + "\r")); // once the phone / PC tab sizes settle
+                Log.Info($"worktree: session {s.Id} with {agent.Id} in {path}");
+                return Json(s.Snapshot());
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+                Log.Error($"worktree session failed ({path}): {ex.Message}");
+                return Error(400, $"worktree는 만들었지만 세션을 시작하지 못했습니다: {ex.Message}");
+            }
+        });
+
+        // Removes a linked worktree once nothing runs there: `git worktree remove` without --force (git refuses one with
+        // changes or untracked files; its message is passed on). The branch is kept.
+        app.MapPost("/api/worktrees/remove", async (HttpContext ctx) =>
+        {
+            var req = await ReadBody<WorktreeRequest>(ctx);
+            var cwd = req?.Cwd?.Trim() ?? "";
+            if (GitWorktrees.Head(cwd) is not { Worktree: true } head) return Error(400, $"git worktree 폴더가 아닙니다: {cwd}");
+            var top = head.Top;
+            var users = _sessions.All.Where(s => s.IsRunning).Select(s => s.Snapshot())
+                .Concat(_externals.List())
+                .Where(s => ProjectFolders.IsInside(top, s.Cwd))
+                .Select(s => s.Title.Length > 0 ? s.Title : s.Id).ToList();
+            if (users.Count > 0) return Error(409, $"이 worktree를 쓰는 세션이 있습니다: {string.Join(", ", users)}. 먼저 종료하세요");
+            var by = AuthOf(ctx).DeviceId ?? "local";
+            try { await Task.Run(() => GitWorktrees.Remove(ProcessGitRunner.Instance, top)); }
+            catch (WorktreeException ex)
+            {
+                Log.Warn($"worktree remove {top} refused (by {by}): {ex.Message}");
+                return Error(ex.Status, ex.Message);
+            }
+            GitWorktrees.Forget(cwd);
+            GitWorktrees.Forget(top);
+            Log.Info($"worktree: removed {top} (branch {head.Branch} kept) by {by}");
+            return Json(new { removed = top, branch = head.Branch });
         });
 
         app.MapPost("/api/sessions/{id}/resume", (string id) =>
@@ -1707,6 +1779,16 @@ public sealed class HostServer : IDisposable
     {
         public string? Text { get; set; }
         public bool Enter { get; set; }
+    }
+
+    private sealed class WorktreeRequest
+    {
+        public string? Cwd { get; set; }
+        /// <summary>Task name → branch and folder suffix (<see cref="GitWorktrees.Slug"/>).</summary>
+        public string? Name { get; set; }
+        public string? Agent { get; set; }
+        public int? Cols { get; set; }
+        public int? Rows { get; set; }
     }
 
     private sealed class FavoriteRequest

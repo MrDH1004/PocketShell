@@ -297,6 +297,22 @@ class ApiClient(
         return SessionInfo.fromJson(JSONObject(request("POST", "/api/projects", body)))
     }
 
+    /** `POST /api/worktrees` (host ≥ 0.2.193): a git worktree for [name] beside [cwd]'s repository + an AI session in it. */
+    suspend fun createWorktree(cwd: String, name: String, agent: String, grid: Pair<Int, Int>? = null): SessionInfo {
+        val body = JSONObject().put("cwd", cwd).put("name", name).put("agent", agent)
+        if (grid != null) body.put("cols", grid.first).put("rows", grid.second)
+        return SessionInfo.fromJson(JSONObject(request("POST", "/api/worktrees", body)))
+    }
+
+    /** `POST /api/worktrees/remove`: `git worktree remove` (never forced; the branch stays). */
+    suspend fun removeWorktree(cwd: String) {
+        request("POST", "/api/worktrees/remove", JSONObject().put("cwd", cwd))
+    }
+
+    /** `GET /api/usage` (host ≥ 0.2.193): Claude Code tokens and Codex plan limits from the PC's local records. */
+    suspend fun usage(): com.neststudio.pocketshell.core.AgentUsage =
+        com.neststudio.pocketshell.core.AgentUsage.parse(request("GET", "/api/usage"))
+
     suspend fun resume(historyId: String): SessionInfo =
         SessionInfo.fromJson(JSONObject(request("POST", "/api/sessions/${historyId}/resume")))
 

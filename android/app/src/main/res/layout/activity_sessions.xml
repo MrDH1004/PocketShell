@@ -85,6 +85,22 @@
                 android:layout_marginStart="16dp" />
         </LinearLayout>
 
+        <!-- AI CLI usage (Claude tokens / Codex limits), /api/usage every 60 s; tap for details -->
+        <TextView
+            android:id="@+id/agentUsage"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="?attr/selectableItemBackground"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:minHeight="32dp"
+            android:gravity="center_vertical"
+            android:paddingStart="20dp"
+            android:paddingEnd="20dp"
+            android:textColor="@color/text_secondary"
+            android:textSize="12sp"
+            android:visibility="gone" />
+
         <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
             android:id="@+id/swipe"
             android:layout_width="match_parent"
