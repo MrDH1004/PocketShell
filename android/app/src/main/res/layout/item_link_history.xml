@@ -30,6 +30,7 @@
         android:layout_marginStart="4dp"
         android:background="?attr/selectableItemBackgroundBorderless"
         android:contentDescription="@string/link_history_delete"
+        android:focusable="false"
         android:src="@drawable/ic_delete"
         android:tint="@color/text_secondary"
         android:tooltipText="@string/link_history_delete" />

@@ -1562,22 +1562,27 @@ class TerminalActivity : AppCompatActivity() {
         lateinit var dialog: androidx.appcompat.app.AlertDialog
         val items = list.toMutableList()
         // Each row: the address (tap = open) and a delete icon; deleting keeps the dialog open with the rest.
+        // The row handles its own taps: a clickable child (the delete icon) stops ListView's item click.
         val adapter = object : android.widget.ArrayAdapter<String>(this, R.layout.item_link_history, R.id.url, items) {
             override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View {
                 val row = super.getView(position, convertView, parent)
                 val url = getItem(position) ?: return row
+                row.setOnClickListener {
+                    dialog.dismiss()
+                    openLocal(url)
+                }
+                row.setOnLongClickListener {
+                    removeLink(this, url, dialog)
+                    true
+                }
                 row.findViewById<View>(R.id.delete).setOnClickListener { removeLink(this, url, dialog) }
                 return row
             }
         }
         dialog = builder
-            .setAdapter(adapter) { _, which -> adapter.getItem(which)?.let(::openLocal) }
+            .setAdapter(adapter, null)
             .setNeutralButton(R.string.link_history_clear) { _, _ -> uiPrefs.linkHistory = emptyList() }
             .show()
-        dialog.listView.setOnItemLongClickListener { _, _, position, _ ->
-            adapter.getItem(position)?.let { removeLink(adapter, it, dialog) }
-            true
-        }
     }
 
     private fun removeLink(adapter: android.widget.ArrayAdapter<String>, url: String, dialog: androidx.appcompat.app.AlertDialog) {
