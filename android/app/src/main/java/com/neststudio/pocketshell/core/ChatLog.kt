@@ -33,6 +33,8 @@ data class ChatPage(
     companion object {
         const val STATUS_OK = "ok"
         const val STATUS_UNKNOWN = "unknown"
+        /** Host reason when the CLI runs but has not written a conversation file yet. */
+        const val REASON_NO_CONVERSATION = "no conversation yet"
         const val STATUS_NONE = "none"
 
         fun parse(text: String): ChatPage {

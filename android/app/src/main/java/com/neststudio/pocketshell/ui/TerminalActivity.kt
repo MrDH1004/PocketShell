@@ -550,7 +550,7 @@ class TerminalActivity : AppCompatActivity() {
                 if (!readOnly) row(getString(R.string.snippets_title), null) { go { showSnippets(anchor) } }
             }
             cards.section(getString(R.string.term_options_session)) {
-                if (chatOffered) row(getString(if (chatOn) R.string.chat_show_terminal else R.string.chat_show), getString(R.string.chat_show_sub)) {
+                if (chatOffered) row(getString(if (chatOn) R.string.chat_show_terminal else R.string.chat_show), getString(if (chatOn) R.string.chat_show_terminal_sub else R.string.chat_show_sub)) {
                     go { setChat(!chatOn, remember = true) }
                 }
                 if (!readOnly) switchRow(getString(R.string.quick_reply_toggle), null, uiPrefs.quickReplies) {

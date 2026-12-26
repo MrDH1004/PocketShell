@@ -43,6 +43,8 @@ class ChatLogTest {
         assertNull(unknown.cursor)
         assertEquals(0, unknown.messages.size)
         assertEquals(ChatPage.STATUS_NONE, ChatPage.parse("""{"status":"none","reason":"x"}""").status)
+        // The host's wording for "CLI started, nothing sent yet" (AgentTranscripts): the phone says so instead of "not found".
+        assertEquals(ChatPage.REASON_NO_CONVERSATION, ChatPage.parse("""{"status":"unknown","agent":"claude","reason":"no conversation yet"}""").reason)
         // Entries without id or role are dropped, not shown as empty bubbles.
         val odd = ChatPage.parse("""{"status":"ok","cursor":"k:1","messages":[{"role":"user","text":"x"},{"id":"1.0","text":"y"},{"id":"2.0","role":"user","text":"z"}]}""")
         assertEquals(listOf("2.0"), odd.messages.map { it.id })

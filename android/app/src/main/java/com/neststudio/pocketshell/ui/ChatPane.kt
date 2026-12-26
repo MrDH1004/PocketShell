@@ -112,7 +112,13 @@ class ChatPane(
         val changed = log.apply(page)
         loaded = true
         when {
-            !page.ok -> showStatus(if (page.status == ChatPage.STATUS_NONE) R.string.chat_none else R.string.chat_unknown)
+            !page.ok -> showStatus(
+                when {
+                    page.status == ChatPage.STATUS_NONE -> R.string.chat_none
+                    page.reason == ChatPage.REASON_NO_CONVERSATION -> R.string.chat_not_started // CLI started, nothing sent yet
+                    else -> R.string.chat_unknown
+                },
+            )
             log.messages.isEmpty() -> showStatus(R.string.chat_empty)
             else -> status.visibility = View.GONE
         }
@@ -226,7 +232,7 @@ class ChatPane(
             when {
                 m.isTool -> {
                     val open = m.id in expanded
-                    h.text.text = "▸ " + m.text
+                    h.text.text = (if (open) "▾ " else "▸ ") + m.text
                     h.text.maxLines = if (open) Int.MAX_VALUE else 1
                     h.text.ellipsize = if (open) null else TextUtils.TruncateAt.END
                     h.text.setOnClickListener {
