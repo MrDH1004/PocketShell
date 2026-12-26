@@ -131,4 +131,124 @@ public sealed class RecentExternalsTests : IDisposable
         Assert.Equal("qwen --continue", RecentExternals.ResumeCommand("qwen"));
         Assert.Null(RecentExternals.ResumeCommand(null));
     }
+    // ---- filter (0.2.197)
+
+    private static readonly RecentFilter.KnownFolders Known = new(
+        Exact: new[] { @"C:\Users\me", @"C:\Users\me\OneDrive\바탕 화면", @"C:\Users\me\OneDrive\Documents", @"C:\Users\me\Downloads" },
+        Trees: new[] { @"C:\Windows", @"C:\Program Files", @"C:\Program Files (x86)", @"C:\Users\me\AppData" },
+        Temp: new[] { @"C:\Users\me\AppData\Local\Temp\" });
+
+    // E:\Work\repo is a git repo (subfolders too); the home folder and Documents are inside one as well
+    private static bool IsProject(string dir) =>
+        dir.StartsWith(@"E:\Work\repo", StringComparison.OrdinalIgnoreCase) || dir.StartsWith(@"C:\Users\me", StringComparison.OrdinalIgnoreCase);
+
+    [Theory]
+    [InlineData(@"C:\Users\me\OneDrive\바탕 화면", null, false)] // .bat run from the desktop
+    [InlineData(@"C:\Windows\System32", null, false)]
+    [InlineData(@"C:\Windows\SysWOW64", null, false)]
+    [InlineData(@"C:\Users\me", null, false)]
+    [InlineData(@"C:\Users\me\OneDrive\Documents", null, false)]
+    [InlineData(@"C:\Users\me\Downloads", null, false)]
+    [InlineData(@"C:\Users\me\AppData\Local\Temp\x1", null, false)]
+    [InlineData(@"C:\Users\me\AppData\Local\Programs\Microsoft VS Code", null, false)]
+    [InlineData(@"C:\Program Files\Git", null, false)]
+    [InlineData(@"C:\Program Files (x86)\Steam", null, false)]
+    [InlineData(@"D:\", null, false)]
+    [InlineData(@"D:", null, false)]
+    [InlineData(@"E:\Work\repo", null, true)]
+    [InlineData(@"E:\Work\repo\src", null, true)]
+    [InlineData(@"C:\Users\me\OneDrive\Desktop2\proj", null, true)] // a project below an excluded exact folder
+    [InlineData(@"E:\Work\plain", null, false)]
+    [InlineData(@"E:\Work\plain", "claude", true)]
+    [InlineData(@"C:\Users\me", "claude", true)] // AI CLIs are kept anywhere...
+    [InlineData(@"C:\Windows\System32", "gpt", true)]
+    [InlineData(@"D:\", "qwen", true)]
+    [InlineData(@"C:\Users\me\AppData\Local\Temp\x1", "claude", false)] // ...but in temp
+    [InlineData(@"c:\windows\system32\", null, false)] // case and trailing separators ignored
+    [InlineData(@"c:/users/ME/", null, false)]
+    [InlineData(@"c:\users\me\appdata\local\temp", "claude", false)]
+    [InlineData(@"e:\work\REPO\", null, true)]
+    [InlineData(@"C:\Windowsx\tool", null, false)] // not under C:\Windows (and not a project)
+    [InlineData("  ", "claude", false)]
+    public void FilterKeepsOnlyUsefulFolders(string cwd, string? agent, bool keep) =>
+        Assert.Equal(keep, RecentFilter.ShouldRemember(cwd, agent, Known, IsProject));
+
+    [Fact]
+    public void RegisteredFoldersCountAsProjects()
+    {
+        var roots = new[] { @"E:\Projects\" };
+        var favs = new[] { @"F:\Notes" };
+        Assert.True(RecentFilter.IsRegistered(@"E:\Projects", roots, favs));
+        Assert.True(RecentFilter.IsRegistered(@"e:\projects\new-app\", roots, favs));
+        Assert.True(RecentFilter.IsRegistered(@"f:\notes\", roots, favs));
+        Assert.False(RecentFilter.IsRegistered(@"F:\Notes\sub", roots, favs)); // favorites are exact folders
+        Assert.False(RecentFilter.IsRegistered(@"E:\ProjectsOld", roots, favs));
+        bool registered(string d) => RecentFilter.IsRegistered(d, roots, favs);
+        Assert.True(RecentFilter.ShouldRemember(@"E:\Projects\app", null, Known, registered));
+        Assert.False(RecentFilter.ShouldRemember(@"E:\Other", null, Known, registered));
+    }
+
+    [Fact]
+    public void GitCheckFindsDotGitFolderOrFileAbove()
+    {
+        var repo = Path.Combine(_dir, "repo");
+        var wt = Path.Combine(_dir, "wt");
+        var plain = Path.Combine(_dir, "plain");
+        Directory.CreateDirectory(Path.Combine(repo, ".git"));
+        Directory.CreateDirectory(Path.Combine(repo, "src", "deep"));
+        Directory.CreateDirectory(wt);
+        File.WriteAllText(Path.Combine(wt, ".git"), "gitdir: x");
+        Directory.CreateDirectory(plain);
+        Assert.True(RecentFilter.InGitRepo(repo));
+        Assert.True(RecentFilter.InGitRepo(Path.Combine(repo, "src", "deep")));
+        Assert.True(RecentFilter.InGitRepo(wt));
+        Assert.Equal(RecentFilter.InGitRepo(Path.GetTempPath()), RecentFilter.InGitRepo(plain)); // nothing added by plain itself
+    }
+
+    private static bool Keep(string cwd, string? agent) => RecentFilter.ShouldRemember(cwd, agent, Known, IsProject);
+
+    [Fact]
+    public void ObserveSkipsJunkAndRecordsOnceAnAgentAppears()
+    {
+        var r = new RecentExternals(FilePath, Keep);
+        var desk = new SessionDto { Kind = "external", Cwd = @"C:\Users\me\OneDrive\바탕 화면", Shell = "cmd", Pid = 1, CreatedAt = "t1" };
+        r.Observe(new[] { desk, Ext(@"E:\Work\repo"), Ext(@"C:\Windows\System32") });
+        r.Observe(Array.Empty<SessionDto>());
+        Assert.Equal(@"E:\Work\repo", Assert.Single(r.Closed()).Cwd);
+
+        desk.Agent = "claude"; // an AI CLI started on the desktop: worth reopening
+        desk.CreatedAt = "t2";
+        r.Observe(new[] { desk });
+        r.Observe(Array.Empty<SessionDto>());
+        Assert.Equal(2, r.Closed().Count);
+    }
+
+    [Fact]
+    public void ConsoleMovingIntoJunkIsForgotten()
+    {
+        static SessionDto W(string cwd) => new() { Kind = "external", Cwd = cwd, Shell = "pwsh", Pid = 7, CreatedAt = "t" };
+        var r = new RecentExternals(FilePath, Keep);
+        r.Observe(new[] { W(@"E:\Work\repo") });
+        r.Observe(new[] { W(@"C:\Program Files") });
+        r.Observe(Array.Empty<SessionDto>());
+        Assert.Empty(r.Closed());
+    }
+
+    [Fact]
+    public void LoadRemovesJunkOnceWithBackup()
+    {
+        var all = new RecentExternals(FilePath); // no filter: writes the old-style file
+        all.Observe(new[] { Ext(@"C:\Users\me"), Ext(@"C:\Windows\System32"), Ext(@"E:\Work\repo"), Ext(@"E:\Work\plain", "claude"), Ext(@"C:\Users\me\AppData\Local\Temp\a", "gpt") });
+        all.Observe(Array.Empty<SessionDto>());
+        Assert.Equal(5, all.Closed().Count);
+
+        var cleaned = new RecentExternals(FilePath, Keep);
+        Assert.Equal(new[] { @"E:\Work\plain", @"E:\Work\repo" }, cleaned.Closed().Select(e => e.Cwd).OrderBy(c => c, StringComparer.Ordinal));
+        var backup = Assert.Single(Directory.GetFiles(_dir, "recent-externals.json.bak-*"));
+        Assert.Equal(5, new RecentExternals(backup).Closed().Count);
+        Assert.Equal(2, new RecentExternals(FilePath).Closed().Count); // saved
+
+        _ = new RecentExternals(FilePath, Keep); // second load: nothing to drop, no new backup
+        Assert.Single(Directory.GetFiles(_dir, "recent-externals.json.bak-*"));
+    }
 }

@@ -9,7 +9,7 @@ namespace Pkshell.Core.External;
 /// <summary>
 /// External consoles seen while the host runs, remembered after they close (recent-externals.json) so the phone's
 /// 최근 list can reopen the folder and continue the AI CLI. Entries are per console window (pid + start time) while
-/// alive, and every closed one is kept (newest <see cref="MaxEntries"/>).
+/// alive, and every closed one is kept (newest <see cref="MaxEntries"/>) that passes the filter (<see cref="RecentFilter"/>).
 /// </summary>
 public sealed class RecentExternals
 {
@@ -31,10 +31,13 @@ public sealed class RecentExternals
     private readonly object _gate = new();
     private readonly Dictionary<string, Entry> _entries = new(StringComparer.Ordinal);
     private HashSet<string> _alive = new(StringComparer.Ordinal);
+    private readonly Func<string, string?, bool> _keep;
 
-    public RecentExternals(string path)
+    /// <param name="shouldRemember">(cwd, agent) =&gt; keep the console (<see cref="RecentFilter.ForThisPc"/>); null keeps all.</param>
+    public RecentExternals(string path, Func<string, string?, bool>? shouldRemember = null)
     {
         _path = path;
+        _keep = shouldRemember ?? ((_, _) => true);
         Load();
     }
 
@@ -98,9 +101,16 @@ public sealed class RecentExternals
             {
                 if (string.IsNullOrWhiteSpace(s.Cwd)) continue;
                 var id = KeyFor(s);
+                _entries.TryGetValue(id, out var e);
+                if (!_keep(s.Cwd, s.Agent ?? e?.Agent))
+                {
+                    // not useful (yet): an AI CLI starting later or a cd into a project records it then
+                    if (e != null) { _entries.Remove(id); dirty = true; }
+                    continue;
+                }
                 aliveIds.Add(id);
                 var title = CleanTitle(s.Title);
-                if (!_entries.TryGetValue(id, out var e))
+                if (e == null)
                 {
                     _entries[id] = e = new Entry { Id = id, Cwd = s.Cwd, Agent = s.Agent, Title = title.Length > 0 ? title : FolderName(s.Cwd) };
                     dirty = true;
@@ -193,7 +203,33 @@ public sealed class RecentExternals
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
         {
             Log.Error($"recent-externals.json unreadable, starting empty: {ex.Message}");
+            return;
         }
+        RemoveUnwanted();
+    }
+
+    /// <summary>
+    /// Drops saved entries the filter rejects (cleans files written before 0.2.197), after copying the file to
+    /// recent-externals.json.bak-&lt;time&gt;. Nothing to drop: no backup, no write.
+    /// </summary>
+    private void RemoveUnwanted()
+    {
+        var drop = _entries.Values.Where(e => !_keep(e.Cwd, e.Agent)).Select(e => e.Id).ToList();
+        if (drop.Count == 0) return;
+        int total = _entries.Count;
+        var backup = $"{_path}.bak-{DateTime.Now:yyyyMMdd-HHmmss}";
+        try
+        {
+            File.Copy(_path, backup, overwrite: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log.Error($"recent-externals.json backup failed, keeping all entries: {ex.Message}");
+            return;
+        }
+        foreach (var id in drop) _entries.Remove(id);
+        Save();
+        Log.Info($"recent-externals: removed {drop.Count} of {total} entries (no AI CLI and no project folder, or in temp); backup {Path.GetFileName(backup)}");
     }
 
     private void Save()

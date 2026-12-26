@@ -117,13 +117,16 @@ data class AgentUsage(val claude: ClaudeUsage?, val codex: CodexUsage?) {
             return DateTimeFormatter.ofPattern(if (t.toLocalDate() == today) "HH:mm" else "M/d HH:mm").format(t)
         }
 
+        /** "12/31": the date only (the top line; the dialog keeps the time). */
+        fun date(millis: Long, zone: ZoneId): String = DateTimeFormatter.ofPattern("M/d").format(Instant.ofEpochMilli(millis).atZone(zone))
+
         /** A limit window that has not reset yet (its percent still counts). */
         private fun live(percent: Double?, resetsAt: Long?, nowMillis: Long): Boolean = percent != null && (resetsAt == null || resetsAt > nowMillis)
 
         /**
          * The line above the session list, short enough for 360dp:
-         * "Claude 주 78% · 리셋 12/31 10:00 | Codex 5h 34% · 주 12%" with the HUD cache, else the local estimate
-         * "Claude 5h 1.2M · 5h 리셋 14:00(추정)". Agents without data are left out; empty when none.
+         * "Claude 주 78% · 리셋 12/31 | Codex 5h 34% · 주 12% · 리셋 12/30" with the HUD cache, else the local estimate
+         * "Claude 5h 1.2M · 5h 리셋 12/26(추정)". Resets show the date only (0.2.197+). Agents without data are left out; empty when none.
          */
         fun compact(u: AgentUsage, nowMillis: Long, zone: ZoneId): String {
             val parts = mutableListOf<String>()
@@ -138,16 +141,19 @@ data class AgentUsage(val claude: ClaudeUsage?, val codex: CodexUsage?) {
                     week?.weeklyPercent?.let { p += "주 ${it.roundToInt()}%" }
                     // The weekly reset is the one people plan around; the 5-hour one when there is no weekly number.
                     val reset = if (week != null) week.weeklyResetsAtMillis else five?.fiveHourResetsAtMillis
-                    reset?.let { p += "리셋 ${time(it, nowMillis, zone)}" }
+                    reset?.let { p += "리셋 ${date(it, zone)}" }
                     "Claude " + p.joinToString(" · ")
                 } else if (w != null && w.endMillis > nowMillis) {
-                    "Claude 5h ${tokens(w.tokens.total)} · 5h 리셋 ${time(w.endMillis, nowMillis, zone)}(추정)"
+                    "Claude 5h ${tokens(w.tokens.total)} · 5h 리셋 ${date(w.endMillis, zone)}(추정)"
                 } else {
                     "Claude 오늘 ${tokens(c.today.total)}"
                 }
             }
             u.codex?.limits?.filter { it.resetsAtMillis == null || it.resetsAtMillis > nowMillis }?.takeIf { it.isNotEmpty() }?.let { limits ->
-                parts += "Codex " + limits.joinToString(" · ") { "${windowName(it.windowMinutes)} ${it.usedPercent.roundToInt()}%" }
+                // The longest shown window's reset (the weekly one when both are shown), as for Claude.
+                val reset = limits.filter { it.resetsAtMillis != null }.maxByOrNull { it.windowMinutes }?.resetsAtMillis
+                parts += "Codex " + limits.joinToString(" · ") { "${windowName(it.windowMinutes)} ${it.usedPercent.roundToInt()}%" } +
+                    (reset?.let { " · 리셋 ${date(it, zone)}" } ?: "")
             }
             return parts.joinToString("  |  ")
         }

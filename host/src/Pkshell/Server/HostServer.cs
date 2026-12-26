@@ -177,7 +177,7 @@ public sealed class HostServer : IDisposable
         _installDir = Path.GetDirectoryName(_exe)!;
         _sessions = NewSessionManager();
         _externals = new ExternalConsoles(Brand.HelperNextTo(_exe), Path.Combine(_home, "external-scrollback")) { TabNames = TerminalTabs.Read };
-        _recent = new RecentExternals(RecentExternals.FileIn(_home));
+        _recent = new RecentExternals(RecentExternals.FileIn(_home), RecentFilter.ForThisPc(_home));
         _ = Task.Run(() => WatchRecentAsync(_bgCts.Token));
         _ = Task.Run(() => WatchAgentsAsync(_bgCts.Token));
         _ = Task.Run(() => WatchGuestsAsync(_bgCts.Token));
