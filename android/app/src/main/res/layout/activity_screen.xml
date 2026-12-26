@@ -73,17 +73,29 @@
             android:textColor="@color/text_muted"
             android:textSize="12sp" />
 
-        <TextView
-            android:id="@+id/monitor"
-            style="@style/ScreenBarButton"
-            android:text="@string/screen_monitor"
+        <ImageButton
+            android:id="@+id/keyboard"
+            style="@style/ScreenBarIcon"
+            android:contentDescription="@string/screen_keyboard"
+            android:src="@drawable/ic_keyboard"
+            android:tooltipText="@string/screen_keyboard"
             android:visibility="gone" />
 
-        <TextView
+        <ImageButton
+            android:id="@+id/monitor"
+            style="@style/ScreenBarIcon"
+            android:contentDescription="@string/screen_monitor_next"
+            android:src="@drawable/ic_monitor"
+            android:tooltipText="@string/screen_monitor_next"
+            android:visibility="gone" />
+
+        <ImageButton
             android:id="@+id/control"
-            style="@style/ScreenBarButton"
+            style="@style/ScreenBarIcon"
             android:layout_marginEnd="8dp"
-            android:text="@string/screen_control"
+            android:contentDescription="@string/screen_control"
+            android:src="@drawable/ic_touch"
+            android:tooltipText="@string/screen_control"
             android:visibility="gone" />
     </LinearLayout>
 

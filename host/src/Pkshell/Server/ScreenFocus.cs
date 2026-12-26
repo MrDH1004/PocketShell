@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Automation;
+using Pkshell.Core.Screen;
 using Pkshell.Core.Util;
 
 namespace Pkshell.Server;
@@ -19,14 +20,15 @@ internal static class ScreenFocus
         if (fg == IntPtr.Zero) return false;
         var cls = new StringBuilder(64);
         GetClassNameW(fg, cls, cls.Capacity);
-        if (cls.ToString() is "ConsoleWindowClass" or "CASCADIA_HOSTING_WINDOW_CLASS" or "PseudoConsoleWindow") return true;
+        var windowClass = cls.ToString();
+        if (FocusRules.IsConsole(windowClass, null)) return true;
         // UI Automation calls into the focused app: a hung app must not hold the caller. One probe at a time: while
         // an earlier one still hangs, the answer is unknown (no pile of blocked UIA threads).
         Task<bool?> probe;
         lock (Gate)
         {
             if (_probe is { IsCompleted: false }) return null;
-            _probe = probe = Task.Run(FromAutomation);
+            _probe = probe = Task.Run(() => FromAutomation(windowClass));
         }
         if (!probe.Wait(TimeSpan.FromSeconds(1))) return null;
         return probe.Result ?? HasCaret(fg);
@@ -35,17 +37,15 @@ internal static class ScreenFocus
     private static readonly object Gate = new();
     private static Task<bool?>? _probe;
 
-    private static bool? FromAutomation()
+    private static bool? FromAutomation(string windowClass)
     {
         try
         {
             var el = AutomationElement.FocusedElement;
             if (el == null) return null;
-            var type = el.Current.ControlType;
-            if (type != ControlType.Edit && type != ControlType.Document) return false;
-            if (el.TryGetCurrentPattern(ValuePattern.Pattern, out var p) && p is ValuePattern vp) return !vp.Current.IsReadOnly;
-            // An Edit without a value pattern is still an edit box; a Document without one (a web page) is not known.
-            return type == ControlType.Edit ? true : null;
+            var type = el.Current.ControlType.ProgrammaticName.Replace("ControlType.", "", StringComparison.Ordinal);
+            bool? readOnly = el.TryGetCurrentPattern(ValuePattern.Pattern, out var p) && p is ValuePattern vp ? vp.Current.IsReadOnly : null;
+            return FocusRules.Editable(windowClass, el.Current.ClassName, type, readOnly);
         }
         catch (Exception ex) when (ex is ElementNotAvailableException or InvalidOperationException or COMException)
         {

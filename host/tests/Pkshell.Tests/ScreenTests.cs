@@ -251,6 +251,45 @@ public class ScreenCaptureIntegrationTests(ITestOutputHelper output)
     [ScreenCaptureFact]
     public void SoftwareEncoderProducesAStream() => CaptureAndCheck(allowHardware: false);
 
+    /// <summary>
+    /// Monitor switches while the hardware encoder still has frames in flight: before the encoder drained on release,
+    /// its Media Foundation work items ran on after it was gone and the process died (access violation in
+    /// nvEncMFTH264x, v0.2.197). Needs two or more monitors; every switch must bring a hello for that monitor.
+    /// </summary>
+    [ScreenCaptureFact]
+    public void SwitchingMonitorsRepeatedlyKeepsStreaming()
+    {
+        using var streamer = new ScreenStreamer(() => false);
+        var viewer = streamer.Join(new ScreenOptions());
+        int monitors = 1, switches = 0, frames = 0;
+        var seen = new HashSet<int>();
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        long nextSwitch = 1500;
+        while (sw.ElapsedMilliseconds < 12_000)
+        {
+            viewer.Queue.WaitAsync(CancellationToken.None).Wait(50);
+            while (viewer.Queue.TryTake(out var p) && p != null)
+            {
+                if (!p.Text) { frames++; continue; }
+                using var doc = System.Text.Json.JsonDocument.Parse(p.Data);
+                var root = doc.RootElement;
+                if (root.GetProperty("type").GetString() != "hello") continue;
+                monitors = root.GetProperty("monitors").GetArrayLength();
+                seen.Add(root.GetProperty("index").GetInt32());
+            }
+            if (monitors > 1 && sw.ElapsedMilliseconds >= nextSwitch)
+            {
+                streamer.SetMonitor(++switches % monitors);
+                nextSwitch = sw.ElapsedMilliseconds + 150 + switches % 4 * 100; // 150..450 ms: mid-encode
+            }
+        }
+        streamer.Leave(viewer);
+        output.WriteLine($"encoder: {streamer.Encoder}, monitors={monitors} switches={switches} frames={frames} seen={string.Join(",", seen)}");
+        if (monitors < 2) return; // one monitor: nothing to switch
+        Assert.True(frames > 0);
+        Assert.Equal(monitors, seen.Count);
+    }
+
     private void CaptureAndCheck(bool allowHardware)
     {
         using var streamer = new ScreenStreamer(() => false);

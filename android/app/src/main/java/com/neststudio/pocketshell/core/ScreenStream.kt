@@ -95,6 +95,16 @@ object ScreenProtocol {
 
     // ---- phone → PC
 
+    /**
+     * The monitor after [current] in the PC's list order, wrapping to the first (the monitor button cycles); null with
+     * fewer than two. A [current] not in the list goes to the first.
+     */
+    fun nextMonitor(monitors: List<Monitor>, current: Int): Monitor? {
+        if (monitors.size < 2) return null
+        val at = monitors.indexOfFirst { it.index == current }
+        return monitors[(at + 1) % monitors.size]
+    }
+
     fun monitorMessage(index: Int): String = JSONObject().put("type", "monitor").put("index", index).toString()
 
     fun controlMessage(on: Boolean): String = JSONObject().put("type", "control").put("on", on).toString()

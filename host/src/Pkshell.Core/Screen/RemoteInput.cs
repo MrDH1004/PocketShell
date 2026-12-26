@@ -84,7 +84,8 @@ public sealed class RemoteControl
 
     /// <param name="deviceActive">Whether a controller's device (<see cref="RemoteClient.Who"/>) is still paired; a revoked one loses control.</param>
     /// <param name="changed">Control started (true) or ended (false) for a client: log / notify the PC's user.</param>
-    /// <param name="focusDelay">Wait after a click before reading the focused element (the app needs a moment to move focus).</param>
+    /// <param name="focusDelay">Wait after a click before reading the focused element (the app needs a moment to move focus);
+    /// when it is not a text field yet, it is read again after twice as long.</param>
     public RemoteControl(IInputSink sink, Func<MonitorInfo?> monitor, Func<bool> locked, bool allowed,
         Action<RemoteClient, bool>? changed = null, TimeSpan? focusDelay = null, Func<long>? clockMs = null,
         Func<string, bool>? deviceActive = null)
@@ -95,7 +96,7 @@ public sealed class RemoteControl
         Allowed = allowed;
         _changed = changed;
         _deviceActive = deviceActive ?? (_ => true);
-        _focusDelay = focusDelay ?? TimeSpan.FromMilliseconds(250);
+        _focusDelay = focusDelay ?? TimeSpan.FromMilliseconds(150);
         _clockMs = clockMs ?? (() => Environment.TickCount64);
         _lastRefill = _clockMs();
     }
@@ -466,15 +467,20 @@ public sealed class RemoteControl
         int seq = Interlocked.Increment(ref _focusSeq);
         _ = Task.Run(async () =>
         {
-            await Task.Delay(_focusDelay).ConfigureAwait(false);
-            if (seq != Volatile.Read(ref _focusSeq) || !ReferenceEquals(Controller, c)) return;
-            bool? editable;
-            // Fire-and-forget task boundary: an unobserved exception here would only vanish, so log whatever it is.
-            try { editable = _sink.FocusEditable(); }
-            catch (Exception ex)
+            // The app may take a moment to move the focus after the click: not a text field yet = read again once later.
+            bool? editable = null;
+            foreach (var wait in new[] { _focusDelay, _focusDelay * 2 })
             {
-                Log.Warn($"screen: focus check failed ({ex.GetType().Name}): {ex.Message}");
-                return;
+                await Task.Delay(wait).ConfigureAwait(false);
+                if (seq != Volatile.Read(ref _focusSeq) || !ReferenceEquals(Controller, c)) return;
+                // Fire-and-forget task boundary: an unobserved exception here would only vanish, so log whatever it is.
+                try { editable = _sink.FocusEditable(); }
+                catch (Exception ex)
+                {
+                    Log.Warn($"screen: focus check failed ({ex.GetType().Name}): {ex.Message}");
+                    return;
+                }
+                if (editable == true) break;
             }
             if (editable is { } e) c.Send(JsonSerializer.Serialize(new { type = "focus", editable = e }));
         });

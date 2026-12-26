@@ -212,6 +212,7 @@
     <string name="link_history_empty">로컬창으로 연 주소가 없습니다. 터미널의 주소를 길게 눌러 \'로컬창으로 열기\'를 고르면 여기에 남습니다.</string>
     <string name="link_history_clear">모두 지우기</string>
     <string name="link_history_removed">기록에서 지웠습니다</string>
+    <string name="link_history_delete">기록에서 지우기</string>
     <string name="files_nav_back">뒤로 (이전 폴더)</string>
     <string name="files_nav_forward">앞으로</string>
     <string name="files_nav_up">상위 폴더</string>
@@ -617,12 +618,13 @@
     <string name="screen_decoder_failed">이 휴대폰에서 영상을 재생하지 못했습니다</string>
     <string name="screen_retry">다시 연결</string>
     <string name="screen_info">%1$d×%2$d · %3$s</string>
-    <string name="screen_monitor">모니터</string>
     <string name="screen_monitor_pick">모니터 선택</string>
     <string name="screen_monitor_item">모니터 %1$d · %2$d×%3$d</string>
     <string name="screen_monitor_primary">%1$s (주 모니터)</string>
-    <string name="screen_control">조작</string>
-    <string name="screen_control_on">조작 중</string>
+    <string name="screen_monitor_next">다음 모니터 (길게 누르면 선택)</string>
+    <string name="screen_monitor_now">모니터 %1$d/%2$d</string>
+    <string name="screen_control">조작 켜기</string>
+    <string name="screen_control_on">조작 끄기</string>
     <string name="screen_control_started">조작 모드: 탭 = 클릭, 길게 = 오른쪽 클릭, 길게 누른 채 끌기 = 드래그, 밀기 = 스크롤, 두 손가락 = 확대·이동</string>
     <string name="screen_keyboard">키보드</string>
     <!-- Parallel tasks in git worktrees (host ≥ 0.2.193) -->

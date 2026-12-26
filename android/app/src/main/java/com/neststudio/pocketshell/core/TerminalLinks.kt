@@ -10,7 +10,7 @@ object TerminalLinks {
         """(?<![\w./:-])(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1]|\d{1,3}(?:\.\d{1,3}){3}):\d{2,5}(?:/[^\s'"<>`]*)?""",
         RegexOption.IGNORE_CASE,
     )
-    private const val TRAILING = ".,;:!?)]}'\"…>"
+    private const val TRAILING = ".,;:!?'\"…>"
 
     data class Link(val start: Int, val end: Int, val url: String)
 
@@ -121,13 +121,28 @@ object TerminalLinks {
     }
 
     private fun trimmed(start: Int, raw: String): Link {
-        var s = raw
-        while (s.isNotEmpty() && s.last() in TRAILING) {
-            // keep a closing bracket that has its opening one inside the address (wiki-style URLs)
-            if (s.last() == ')' && s.count { it == '(' } >= s.count { it == ')' }) break
-            s = s.dropLast(1)
-        }
+        var s = cutAtUnbalancedClose(raw)
+        // Brackets left after the cut are balanced (wiki-style URLs) and stay; only punctuation goes.
+        while (s.isNotEmpty() && s.last() in TRAILING) s = s.dropLast(1)
         return Link(start, start + s.length, s)
+    }
+
+    /**
+     * Cuts at the first `)`, `]` or `}` that closes nothing opened inside the address: it belongs to the text around
+     * it, and so does whatever follows it (`(http://host:8767/)에` → `http://host:8767/`). Balanced ones stay
+     * (`…/wiki/Foo_(bar)`), and so does a Korean path (`/사이트`).
+     */
+    internal fun cutAtUnbalancedClose(raw: String): String {
+        val depth = IntArray(3)
+        for ((i, c) in raw.withIndex()) {
+            val k = "([{".indexOf(c)
+            if (k >= 0) { depth[k]++; continue }
+            val j = ")]}".indexOf(c)
+            if (j < 0) continue
+            if (depth[j] == 0) return raw.substring(0, i)
+            depth[j]--
+        }
+        return raw
     }
 
     private fun normalize(url: String): String {

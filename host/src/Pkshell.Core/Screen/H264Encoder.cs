@@ -52,8 +52,9 @@ public sealed unsafe class H264Encoder : IDisposable
     private static readonly Guid CodecForceKeyFrame = new(0x398c1b98, 0x8353, 0x475a, 0x9e, 0xf2, 0x8f, 0x26, 0x5d, 0x26, 0x03, 0x45);
 
     private const uint EnumSyncMft = 0x1, EnumHardware = 0x4, EnumLocalMft = 0x10, EnumSortAndFilter = 0x40;
-    private const uint MessageSetD3DManager = 0x2, MessageBeginStreaming = 0x10000000, MessageStartOfStream = 0x10000003;
-    private const uint EventNeedInput = 601, EventHaveOutput = 602;
+    private const uint MessageCommandDrain = 0x1, MessageSetD3DManager = 0x2, MessageBeginStreaming = 0x10000000,
+        MessageEndStreaming = 0x10000001, MessageEndOfStream = 0x10000002, MessageStartOfStream = 0x10000003;
+    private const uint EventNeedInput = 601, EventHaveOutput = 602, EventDrainComplete = 603;
     private const uint EventFlagNoWait = 1;
     private const uint ProfileBaseline = 66;
     private const int ENotImpl = unchecked((int)0x80004001);
@@ -88,6 +89,7 @@ public sealed unsafe class H264Encoder : IDisposable
     private int _outputSize;
     private int _needInput;
     private int _inFlight;
+    private bool _streaming;
     private byte[] _parameterSets = Array.Empty<byte>();
 
     public string Name { get; private set; } = "";
@@ -226,6 +228,7 @@ public sealed unsafe class H264Encoder : IDisposable
         }
         _mft.ProcessMessage((TMessageType)MessageBeginStreaming, UIntPtr.Zero);
         _mft.ProcessMessage((TMessageType)MessageStartOfStream, UIntPtr.Zero);
+        _streaming = true;
     }
 
     private static void SetColor(IMFMediaType t)
@@ -419,8 +422,46 @@ public sealed unsafe class H264Encoder : IDisposable
         if (hr < 0) throw new SharpGenException(new Result(hr), $"{what}: 0x{hr:X8}");
     }
 
+    /// <summary>
+    /// The hardware encoder works on Media Foundation work-queue threads: releasing it while a frame is still being
+    /// encoded there crashed the process (access violation in nvEncMFTH264x on an RTWorkQ thread after a monitor
+    /// switch). Drain first and wait (up to 1 s) for METransformDrainComplete, consuming the last outputs, so no work
+    /// item of this encoder is left when it and its D3D device go away.
+    /// </summary>
+    private void Drain()
+    {
+        if (!Hardware || !_streaming || _mft == null || _events == IntPtr.Zero) return;
+        _streaming = false;
+        try
+        {
+            _mft.ProcessMessage((TMessageType)MessageEndOfStream, UIntPtr.Zero);
+            _mft.ProcessMessage((TMessageType)MessageCommandDrain, UIntPtr.Zero);
+            var getEvent = (delegate* unmanaged[Stdcall]<IntPtr, uint, IntPtr*, int>)(*(*(void***)_events + 3));
+            var discard = new List<EncodedFrame>();
+            long deadline = Environment.TickCount64 + 1000;
+            while (Environment.TickCount64 < deadline)
+            {
+                IntPtr evPtr;
+                int hr = getEvent(_events, EventFlagNoWait, &evPtr);
+                if (hr == NoEventsAvailable) { Thread.Sleep(2); continue; }
+                if (hr < 0) break;
+                uint type;
+                using (var ev = new IMFMediaEvent(evPtr)) type = (uint)ev.EventType;
+                if (type == EventDrainComplete) break;
+                if (type == EventHaveOutput)
+                {
+                    discard.Clear();
+                    ProcessOutput(discard);
+                }
+            }
+            _mft.ProcessMessage((TMessageType)MessageEndStreaming, UIntPtr.Zero);
+        }
+        catch (SharpGenException) { /* the encoder failed already: released below either way */ }
+    }
+
     public void Dispose()
     {
+        Drain();
         if (_codecApi != IntPtr.Zero) { Marshal.Release(_codecApi); _codecApi = IntPtr.Zero; }
         if (_events != IntPtr.Zero) { Marshal.Release(_events); _events = IntPtr.Zero; }
         _mft?.Dispose();

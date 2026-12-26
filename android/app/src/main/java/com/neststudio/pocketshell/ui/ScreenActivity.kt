@@ -17,6 +17,7 @@ import android.view.TextureView
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -52,9 +53,10 @@ import java.io.IOException
 /**
  * PC 화면: the PC desktop, live. View only until 조작 is turned on (and the PC allows it): then one finger clicks /
  * drags / scrolls on the PC ([TouchGestures]), two fingers zoom and move the picture, an extra key row and the
- * phone keyboard type on the PC (opened by itself when a click lands in a text field). With several PC monitors,
- * 모니터 switches between them. The PC captures and encodes only while this screen is in front: the connection is
- * closed in [onPause], which stops it there (and ends control: held buttons are released on the PC).
+ * phone keyboard type on the PC (opened by itself when a click lands in a text field, or with the keyboard icon). With
+ * several PC monitors the monitor icon goes to the next one (long press: pick from the list). The PC captures and
+ * encodes only while this screen is in front: the connection is closed in [onPause], which stops it there (and ends
+ * control: held buttons are released on the PC).
  * Not in control mode: pinch to zoom, one finger to pan while zoomed; follows the phone's rotation.
  */
 class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
@@ -82,8 +84,9 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
     private lateinit var keyInput: RemoteKeyInput
     private lateinit var controlBox: View
     private lateinit var composingView: TextView
-    private lateinit var monitorButton: TextView
-    private lateinit var controlButton: TextView
+    private lateinit var monitorButton: ImageView
+    private lateinit var controlButton: ImageView
+    private lateinit var keyboardButton: ImageView
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var gestures: TouchGestures
     private lateinit var wheel: WheelAccumulator
@@ -94,6 +97,7 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
     /** Monitor index of the last hello (input coordinates are relative to it) and the one to ask for on reconnect. */
     private var monitorIndex = 0
     private var wantedMonitor = 0
+    private var monitorToast: Toast? = null
     private var remoteAllowed = false
     private var remoteActive = false
     /** The user turned 조작 on: asked again after a reconnect (onResume), until turned off. */
@@ -143,6 +147,7 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         composingView = findViewById(R.id.composing)
         monitorButton = findViewById(R.id.monitor)
         controlButton = findViewById(R.id.control)
+        keyboardButton = findViewById(R.id.keyboard)
         val d = resources.displayMetrics.density
         val slop = ViewConfiguration.get(this).scaledTouchSlop.toFloat()
         wheel = WheelAccumulator(pxPerNotch = 40 * d)
@@ -187,7 +192,12 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
             },
         )
         keyInput.bridge = bridge
-        monitorButton.setOnClickListener { pickMonitor() }
+        monitorButton.setOnClickListener { nextMonitor() }
+        monitorButton.setOnLongClickListener {
+            pickMonitor()
+            true
+        }
+        keyboardButton.setOnClickListener { toggleKeyboard() }
         controlButton.setOnClickListener {
             if (remoteActive) {
                 wantControl = false
@@ -213,6 +223,7 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
                 bridge.finishComposing()
             }
             imeVisible = visible
+            showOn(keyboardButton, visible, R.string.screen_keyboard)
             WindowInsetsCompat.CONSUMED
         }
         ViewCompat.requestApplyInsets(findViewById(R.id.root))
@@ -272,14 +283,22 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         remoteActive = on
         zoom.controlTouch = if (on) controlTouch else null
         controlBox.visibility = if (on) View.VISIBLE else View.GONE
-        controlButton.setBackgroundResource(if (on) R.drawable.bg_keycap_on else R.drawable.bg_keycap)
-        controlButton.setText(if (on) R.string.screen_control_on else R.string.screen_control)
+        showOn(controlButton, on, if (on) R.string.screen_control_on else R.string.screen_control)
+        keyboardButton.visibility = if (on) View.VISIBLE else View.GONE
         if (!on) {
             handler.removeCallbacks(holdCheck)
             gestures.cancel()
             hideKeyboard()
             clearMods()
         }
+    }
+
+    /** A top-bar icon on (accent on the keycap background) or off; [label] = what a tap does now. */
+    private fun showOn(button: ImageView, on: Boolean, label: Int) {
+        button.setBackgroundResource(if (on) R.drawable.bg_keycap_on else R.drawable.bg_keycap)
+        button.imageTintList = android.content.res.ColorStateList.valueOf(ContextCompat.getColor(this, if (on) R.color.accent else R.color.keybar_text))
+        button.contentDescription = getString(label)
+        button.tooltipText = getString(label)
     }
 
     /** Esc Tab Ctrl Alt Shift Win ← ↑ ↓ → Del Home End, and the keyboard button first. */
@@ -356,13 +375,36 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
     private fun showKeyboard(manual: Boolean) {
         keyboardManual = manual
         keyInput.requestFocus()
-        WindowCompat.getInsetsController(window, keyInput).show(WindowInsetsCompat.Type.ime())
+        // Right after requestFocus the IME is not bound to the view yet and a show request can be dropped (the
+        // keyboard did not come up for a click into a PC text field): ask once the focus change went through.
+        keyInput.post {
+            val imm = getSystemService(InputMethodManager::class.java)
+            if (imm?.showSoftInput(keyInput, InputMethodManager.SHOW_IMPLICIT) != true) {
+                WindowCompat.getInsetsController(window, keyInput).show(WindowInsetsCompat.Type.ime())
+            }
+        }
     }
 
     private fun hideKeyboard() {
         keyboardManual = false
         bridge.finishComposing()
         WindowCompat.getInsetsController(window, keyInput).hide(WindowInsetsCompat.Type.ime())
+    }
+
+    /** The monitor button: straight to the next PC monitor (0 → 1 → … → 0), "모니터 2/3" briefly. */
+    private fun nextMonitor() {
+        // From the one asked for last: quick taps go on before the PC's hello for the previous one arrived.
+        val next = ScreenProtocol.nextMonitor(monitors, wantedMonitor) ?: return
+        switchMonitor(next.index)
+        monitorToast?.cancel()
+        monitorToast = Toast.makeText(this, getString(R.string.screen_monitor_now, monitors.indexOf(next) + 1, monitors.size), Toast.LENGTH_SHORT)
+            .apply { show() }
+    }
+
+    private fun switchMonitor(index: Int) {
+        if (index == wantedMonitor) return
+        wantedMonitor = index
+        send(ScreenProtocol.monitorMessage(index))
     }
 
     private fun pickMonitor() {
@@ -375,10 +417,7 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
             .setTitle(R.string.screen_monitor_pick)
             .setSingleChoiceItems(labels, monitors.indexOfFirst { it.index == monitorIndex }) { dialog, which ->
                 dialog.dismiss()
-                val index = monitors[which].index
-                if (index == monitorIndex) return@setSingleChoiceItems
-                wantedMonitor = index
-                send(ScreenProtocol.monitorMessage(index))
+                switchMonitor(monitors[which].index)
             }
             .show()
     }

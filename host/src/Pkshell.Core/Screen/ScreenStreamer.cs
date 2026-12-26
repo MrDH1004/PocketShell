@@ -47,6 +47,9 @@ public sealed class ScreenStreamer : IDisposable
     private string? _hello;
     private string? _state;
     private bool _disposed;
+    /// <summary>When the last pipeline (and its encoder) was released, for <see cref="EncoderGapMs"/>; any worker thread.</summary>
+    private long _pipelineEnded = long.MinValue / 2;
+    private const int EncoderGapMs = 300;
     /// <summary>Failures in a row (worker thread only); cleared once a pipeline delivers a frame.</summary>
     private int _failures, _unavailable;
 
@@ -179,9 +182,14 @@ public sealed class ScreenStreamer : IDisposable
             _failures = _unavailable = 0;
             while (!ShouldEnd(out var options))
             {
+                // The NVIDIA encoder MFT still runs work of the one just released for a moment: a new one created
+                // meanwhile (monitor switch) crashed the process (access violation in nvEncMFTH264x). Leave a gap.
+                long gap = EncoderGapMs - (Environment.TickCount64 - Interlocked.Read(ref _pipelineEnded));
+                if (gap > 0) Thread.Sleep((int)gap);
                 try
                 {
-                    RunPipeline(options);
+                    try { RunPipeline(options); }
+                    finally { Interlocked.Exchange(ref _pipelineEnded, Environment.TickCount64); }
                     _failures = _unavailable = 0;
                 }
                 catch (DesktopUnavailableException ex)

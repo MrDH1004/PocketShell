@@ -129,4 +129,18 @@ class ScreenStreamTest {
         q.close()
         assertNull(q.take(1000)) // returns at once after close
     }
+
+    @Test
+    fun monitorButtonCyclesThroughThePcMonitors() {
+        fun m(i: Int) = ScreenProtocol.Monitor(i, "\\\\.\\DISPLAY${i + 1}", i * 2560, 0, 2560, 1440, i == 0)
+        val three = listOf(m(0), m(1), m(2))
+        assertEquals(1, ScreenProtocol.nextMonitor(three, 0)?.index)
+        assertEquals(2, ScreenProtocol.nextMonitor(three, 1)?.index)
+        assertEquals(0, ScreenProtocol.nextMonitor(three, 2)?.index) // wraps
+        assertEquals(0, ScreenProtocol.nextMonitor(three, 7)?.index) // unknown current: the first
+        // The PC's order, not the index order (the primary is listed first).
+        assertEquals(0, ScreenProtocol.nextMonitor(listOf(m(2), m(0)), 2)?.index)
+        assertNull(ScreenProtocol.nextMonitor(listOf(m(0)), 0))
+        assertNull(ScreenProtocol.nextMonitor(emptyList(), 0))
+    }
 }

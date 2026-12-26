@@ -1559,17 +1559,32 @@ class TerminalActivity : AppCompatActivity() {
             builder.setMessage(R.string.link_history_empty).show()
             return
         }
-        val dialog = builder
-            .setItems(list.toTypedArray()) { _, which -> openLocal(list[which]) }
+        lateinit var dialog: androidx.appcompat.app.AlertDialog
+        val items = list.toMutableList()
+        // Each row: the address (tap = open) and a delete icon; deleting keeps the dialog open with the rest.
+        val adapter = object : android.widget.ArrayAdapter<String>(this, R.layout.item_link_history, R.id.url, items) {
+            override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View {
+                val row = super.getView(position, convertView, parent)
+                val url = getItem(position) ?: return row
+                row.findViewById<View>(R.id.delete).setOnClickListener { removeLink(this, url, dialog) }
+                return row
+            }
+        }
+        dialog = builder
+            .setAdapter(adapter) { _, which -> adapter.getItem(which)?.let(::openLocal) }
             .setNeutralButton(R.string.link_history_clear) { _, _ -> uiPrefs.linkHistory = emptyList() }
             .show()
         dialog.listView.setOnItemLongClickListener { _, _, position, _ ->
-            uiPrefs.linkHistory = com.neststudio.pocketshell.core.LinkHistory.remove(uiPrefs.linkHistory, list[position])
-            Toast.makeText(this, R.string.link_history_removed, Toast.LENGTH_SHORT).show()
-            dialog.dismiss()
-            showLinkHistory()
+            adapter.getItem(position)?.let { removeLink(adapter, it, dialog) }
             true
         }
+    }
+
+    private fun removeLink(adapter: android.widget.ArrayAdapter<String>, url: String, dialog: androidx.appcompat.app.AlertDialog) {
+        uiPrefs.linkHistory = com.neststudio.pocketshell.core.LinkHistory.remove(uiPrefs.linkHistory, url)
+        adapter.remove(url)
+        Toast.makeText(this, R.string.link_history_removed, Toast.LENGTH_SHORT).show()
+        if (adapter.isEmpty) dialog.dismiss()
     }
 
     private val viewClient = object : TerminalViewClient {
