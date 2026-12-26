@@ -191,7 +191,10 @@ public sealed class ExternalConsoles : IDisposable
     }
 
     /// <summary>AI CLI ("claude" | "gpt" | "qwen") running under <paramref name="pid"/> in <paramref name="procs"/>, else null.</summary>
-    public static string? AgentUnder(int pid, IReadOnlyList<ProcEntry> procs)
+    public static string? AgentUnder(int pid, IReadOnlyList<ProcEntry> procs) => AgentProcessUnder(pid, procs)?.Agent;
+
+    /// <summary>The AI CLI process running under <paramref name="pid"/> (nearest first) and its agent name, else null.</summary>
+    public static (ProcEntry Proc, string Agent)? AgentProcessUnder(int pid, IReadOnlyList<ProcEntry> procs)
     {
         var children = new Dictionary<int, List<ProcEntry>>();
         foreach (var p in procs)
@@ -199,11 +202,13 @@ public sealed class ExternalConsoles : IDisposable
             if (!children.TryGetValue(p.ParentPid, out var l)) children[p.ParentPid] = l = new();
             l.Add(p);
         }
-        return FindAgent(pid, children);
+        return FindAgentProcess(pid, children);
     }
 
     /// <summary>First AI CLI found among the descendants of <paramref name="pid"/> (breadth-first).</summary>
-    private static string? FindAgent(int pid, Dictionary<int, List<ProcEntry>> children)
+    private static string? FindAgent(int pid, Dictionary<int, List<ProcEntry>> children) => FindAgentProcess(pid, children)?.Agent;
+
+    private static (ProcEntry Proc, string Agent)? FindAgentProcess(int pid, Dictionary<int, List<ProcEntry>> children)
     {
         var queue = new Queue<int>();
         var seen = new HashSet<int> { pid };
@@ -213,7 +218,7 @@ public sealed class ExternalConsoles : IDisposable
             if (!children.TryGetValue(queue.Dequeue(), out var kids)) continue;
             foreach (var k in kids)
             {
-                if (AgentOf(k) is { } agent) return agent;
+                if (AgentOf(k) is { } agent) return (k, agent);
                 if (seen.Add(k.Pid)) queue.Enqueue(k.Pid);
             }
         }

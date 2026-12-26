@@ -145,6 +145,75 @@
             android:focusableInTouchMode="true" />
     </com.neststudio.pocketshell.ui.ZoomPanLayout>
 
+    <!-- Chat view of an AI session (ChatPane): the conversation as bubbles, typed text goes to the session -->
+    <LinearLayout
+        android:id="@+id/chatPane"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:background="@color/ink_0"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/chatStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:padding="16dp"
+            android:textColor="@color/text_secondary"
+            android:textSize="14sp"
+            android:visibility="gone" />
+
+        <androidx.recyclerview.widget.RecyclerView
+            android:id="@+id/chatList"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:clipToPadding="false"
+            android:paddingTop="8dp"
+            android:paddingBottom="8dp"
+            android:scrollbars="vertical" />
+
+        <LinearLayout
+            android:id="@+id/chatInputRow"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_keybar"
+            android:gravity="bottom"
+            android:orientation="horizontal"
+            android:paddingStart="8dp"
+            android:paddingTop="6dp"
+            android:paddingEnd="4dp"
+            android:paddingBottom="6dp">
+
+            <EditText
+                android:id="@+id/chatInput"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:background="@drawable/bg_address"
+                android:hint="@string/chat_hint"
+                android:importantForAutofill="no"
+                android:inputType="textMultiLine|textCapSentences"
+                android:maxLines="5"
+                android:minHeight="44dp"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:textColor="@color/text_primary"
+                android:textColorHint="@color/text_muted"
+                android:textSize="15sp" />
+
+            <ImageButton
+                android:id="@+id/chatSend"
+                android:layout_width="48dp"
+                android:layout_height="44dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/chat_send"
+                android:src="@drawable/ic_arrow_upward"
+                android:tint="@color/accent" />
+        </LinearLayout>
+    </LinearLayout>
+
     <!-- Quick replies while the AI CLI waits on a numbered question (built in TerminalActivity.showQuickReplies) -->
     <LinearLayout
         android:id="@+id/quickBar"
@@ -158,6 +227,7 @@
         android:visibility="gone" />
 
     <HorizontalScrollView
+        android:id="@+id/keyBarScroll"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:background="@drawable/bg_keybar"

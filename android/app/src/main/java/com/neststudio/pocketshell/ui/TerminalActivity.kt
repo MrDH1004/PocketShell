@@ -96,6 +96,10 @@ class TerminalActivity : AppCompatActivity() {
     /** What the AI CLI asks right now (last poll), shown as buttons only while [UiPrefs.quickReplies] is on. */
     private var askedPrompt: com.neststudio.pocketshell.core.AgentPrompt? = null
     private var statePoll: kotlinx.coroutines.Job? = null
+    /** Chat view (⋮ → 채팅으로 보기): offered while the session runs Claude Code or Codex, shown instead of the terminal. */
+    private var chat: ChatPane? = null
+    private var chatOn = false
+    private var chatOffered = false
 
     // Special key bar toggles.
     private var ctrlOn = false
@@ -254,7 +258,42 @@ class TerminalActivity : AppCompatActivity() {
 
     /** The key bar's '원래 크기로 맞춤' button, per [UiPrefs.showFitButton] (changed in settings or the ⋮ menu). */
     private fun applyFitButton() {
-        findViewById<View>(R.id.fitButton).visibility = if (uiPrefs.showFitButton) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.fitButton).visibility = if (uiPrefs.showFitButton && !chatOn) View.VISIBLE else View.GONE
+    }
+
+    /** The session runs an AI CLI (or stopped running one): offer the chat view, open it if that was the last choice. */
+    private fun onAgentKnown(offered: Boolean) {
+        chatOffered = offered
+        if (offered && uiPrefs.chatView && !chatOn) setChat(true, remember = false)
+        else if (!offered && chatOn) setChat(false, remember = false)
+    }
+
+    /** Shows the chat view ([on]) or the terminal; [remember] = the person chose it (the next AI session opens that way). */
+    private fun setChat(on: Boolean, remember: Boolean) {
+        if (remember) uiPrefs.chatView = on
+        if (on == chatOn) return
+        chatOn = on
+        val pane = findViewById<View>(R.id.chatPane)
+        val c = chat ?: ChatPane(this, pane, { api }, { sessionId }, readOnly).also { chat = it }
+        pane.visibility = if (on) View.VISIBLE else View.GONE
+        zoom.visibility = if (on) View.GONE else View.VISIBLE
+        findViewById<View>(R.id.keyBarScroll).visibility = if (on) View.GONE else View.VISIBLE
+        if (!readOnly) listOf(R.id.keyboardButton, R.id.voiceButton).forEach { findViewById<View>(it).visibility = if (on) View.GONE else View.VISIBLE }
+        applyFitButton()
+        val imm = getSystemService(InputMethodManager::class.java)
+        if (on) {
+            // The terminal asks for the keyboard all the time; the chat view only when its box is tapped.
+            imm?.hideSoftInputFromWindow(terminalView.windowToken, 0)
+            terminalView.clearFocus()
+            window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN or android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            c.showLoading()
+            if (resumed) c.start()
+        } else {
+            c.stop()
+            val keyboard = if (readOnly) android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN else android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE
+            window.setSoftInputMode(keyboard or android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            if (!readOnly) terminalView.requestFocus()
+        }
     }
 
     override fun onResume() {
@@ -269,7 +308,8 @@ class TerminalActivity : AppCompatActivity() {
         appUpdate.autoCheck()
         // AC-18: reconnect immediately when coming back (screen on / app switch).
         maybeConnect()
-        if (!readOnly) terminalView.requestFocus()
+        if (!readOnly && !chatOn) terminalView.requestFocus()
+        if (chatOn) chat?.start()
         // Looking at the session: its "stopped" notification is answered by being here.
         com.neststudio.pocketshell.notify.Foreground.enter(pcId, sessionId)
         rememberScreen()
@@ -285,6 +325,7 @@ class TerminalActivity : AppCompatActivity() {
         com.neststudio.pocketshell.notify.Foreground.leave(pcId, sessionId)
         statePoll?.cancel()
         statePoll = null
+        chat?.stop()
     }
 
     /**
@@ -312,6 +353,7 @@ class TerminalActivity : AppCompatActivity() {
                 if (client != null && sessionId.isNotEmpty()) {
                     try {
                         val s = client.session(sessionId)
+                        onAgentKnown(s.state == SessionInfo.STATE_RUNNING && com.neststudio.pocketshell.core.ChatView.offered(s.agent))
                         askedPrompt = s.prompt.takeIf { s.agentState == com.neststudio.pocketshell.core.AgentState.WAITING }
                         showQuickReplies(askedPrompt.takeIf { uiPrefs.quickReplies })
                     } catch (e: IOException) {
@@ -508,6 +550,9 @@ class TerminalActivity : AppCompatActivity() {
                 if (!readOnly) row(getString(R.string.snippets_title), null) { go { showSnippets(anchor) } }
             }
             cards.section(getString(R.string.term_options_session)) {
+                if (chatOffered) row(getString(if (chatOn) R.string.chat_show_terminal else R.string.chat_show), getString(R.string.chat_show_sub)) {
+                    go { setChat(!chatOn, remember = true) }
+                }
                 if (!readOnly) switchRow(getString(R.string.quick_reply_toggle), null, uiPrefs.quickReplies) {
                     uiPrefs.quickReplies = !uiPrefs.quickReplies
                     showQuickReplies(askedPrompt.takeIf { uiPrefs.quickReplies })
@@ -821,6 +866,7 @@ class TerminalActivity : AppCompatActivity() {
         sessionId = s.id
         sessionKind = s.kind
         titleView.text = titled(s.displayTitle)
+        if (resumed) startStatePoll() // a resumed history entry is live now: AI state, chat view
         val c = connection ?: return
         if (resumed && viewCols > 0) c.switchSession(s.id) else c.sessionId = s.id
     }

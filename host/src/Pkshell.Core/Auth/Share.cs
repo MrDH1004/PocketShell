@@ -95,7 +95,8 @@ public static class ShareAccess
         bool post = string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase);
         var own = "/api/sessions/" + sessionId;
         if (get && path is "/api/info" or "/api/events" or "/api/sessions" or "/api/app/android" or "/api/app/android/apk") return true;
-        if (get && (Same(path, own) || Same(path, own + "/screen"))) return true;
+        // Reading the terminal also covers the chat view: the same conversation, from the AI CLI's transcript.
+        if (get && (Same(path, own) || Same(path, own + "/screen") || Same(path, own + "/chat"))) return true;
         if (post && !readOnly && (Same(path, own + "/input") || path == "/api/clipboard/image")) return true;
         // WebSocket upgrade (GET): the terminal of this session only.
         if (get && Same(path, "/ws/sessions/" + sessionId)) return true;

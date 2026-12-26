@@ -221,6 +221,12 @@ class ApiClient(
     suspend fun events(after: Long, waitSeconds: Int, client: OkHttpClient): AgentEvents =
         AgentEvents.parse(request("GET", "/api/events?after=$after&wait=$waitSeconds", client = client))
 
+    /** `GET /api/sessions/{id}/chat` (host ≥ 0.2.192): the AI CLI's conversation after [since] (null = its tail). */
+    suspend fun chat(id: String, since: String?): com.neststudio.pocketshell.core.ChatPage {
+        val q = if (since != null) "?since=${q(since)}" else ""
+        return com.neststudio.pocketshell.core.ChatPage.parse(request("GET", "/api/sessions/$id/chat$q"))
+    }
+
     /** Types [text] into a session without opening it (quick reply); [enter] adds the Enter key. */
     suspend fun sendInput(id: String, text: String, enter: Boolean) {
         request("POST", "/api/sessions/$id/input", JSONObject().put("text", text).put("enter", enter))

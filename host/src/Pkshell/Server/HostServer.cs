@@ -1069,6 +1069,47 @@ public sealed class HostServer : IDisposable
             return text != null ? Results.Text(text, "text/plain", Encoding.UTF8) : Error(404, "session not found (or a console that is not being read)");
         });
 
+        // Chat view (0.2.192+): the AI CLI's conversation from its own transcript file, read incrementally.
+        app.MapGet("/api/sessions/{id}/chat", (string id, string? since) =>
+        {
+            int shellPid;
+            string? cwd;
+            if (TryExtPid(id, out var pid))
+            {
+                var ext = _externals.Get(pid);
+                if (ext == null) return Error(404, "session not found");
+                shellPid = pid;
+                cwd = ext.Cwd;
+            }
+            else
+            {
+                var s = _sessions.Get(id);
+                if (s == null) return Error(404, "session not found");
+                if (!s.IsRunning || s.ShellPid is not int sp) return Json(new { status = "none", reason = "session is not running" });
+                shellPid = sp;
+                cwd = s.Snapshot().Cwd;
+            }
+            var match = ChatTranscript(id, shellPid, cwd);
+            if (match.Agent == null) return Json(new { status = "none", reason = match.Why });
+            if (match.Transcript is not { } t) return Json(new { status = "unknown", agent = match.Agent, reason = match.Why });
+
+            // since = "<key>:<offset>" from the previous answer; another key (a new conversation) starts over.
+            long? from = null;
+            if (since is { Length: > 0 } && since.LastIndexOf(':') is int colon and > 0
+                && since[..colon] == t.Key && long.TryParse(since[(colon + 1)..], out var off) && off >= 0) from = off;
+            ChatChunk chunk;
+            try { chunk = AgentChat.Read(t.Path, t.Format, from); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return Json(new { status = "unknown", agent = match.Agent, reason = "cannot read the conversation: " + ex.Message });
+            }
+            return Json(new
+            {
+                status = "ok", agent = match.Agent, transcript = t.Key, reset = from == null,
+                cursor = $"{t.Key}:{chunk.Next}", more = chunk.More, messages = chunk.Messages,
+            });
+        });
+
         // Quick reply without opening the terminal (notification buttons): text typed into the session, optional Enter.
         app.MapPost("/api/sessions/{id}/input", async (HttpContext ctx, string id) =>
         {
@@ -1705,6 +1746,35 @@ public sealed class HostServer : IDisposable
         catch (ArgumentException) { return null; } // already gone
         catch (InvalidOperationException) { return null; }
         catch (System.ComponentModel.Win32Exception ex) { return "종료하지 못했습니다: " + ex.Message; }
+    }
+
+    /// <summary>Codex matches (a folder scan) kept per session and CLI process for a few seconds; the phone polls every ~1.5 s.</summary>
+    private readonly ConcurrentDictionary<string, (int AgentPid, TranscriptMatch Match, DateTime At)> _chatCache = new();
+
+    /// <summary>The transcript of the AI CLI under <paramref name="shellPid"/> (see <see cref="AgentTranscripts"/>).</summary>
+    private TranscriptMatch ChatTranscript(string sessionId, int shellPid, string? cwd)
+    {
+        var procs = ExternalConsoles.SnapshotProcesses();
+        var agentPid = ExternalConsoles.AgentProcessUnder(shellPid, procs)?.Proc.Pid;
+        var now = DateTime.UtcNow;
+        if (agentPid != null && _chatCache.TryGetValue(sessionId, out var c) && c.AgentPid == agentPid && now - c.At < TimeSpan.FromSeconds(10))
+            return c.Match;
+        var match = AgentTranscripts.Resolve(shellPid, cwd, procs, StartTimeUtc, ProcessCwd.TryGet, AgentHistory.ClaudeDir(), AgentHistory.CodexDir());
+        if (agentPid != null && match.Agent == "codex" && match.Transcript != null) _chatCache[sessionId] = (agentPid.Value, match, now);
+        else _chatCache.TryRemove(sessionId, out _);
+        return match;
+    }
+
+    private static DateTime? StartTimeUtc(int pid)
+    {
+        try
+        {
+            using var p = Process.GetProcessById(pid);
+            return p.StartTime.ToUniversalTime();
+        }
+        catch (ArgumentException) { return null; }
+        catch (InvalidOperationException) { return null; }
+        catch (System.ComponentModel.Win32Exception) { return null; }
     }
 
     private static bool TryExtPid(string id, out int pid)

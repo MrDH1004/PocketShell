@@ -104,6 +104,8 @@ public class ShareTests
     [InlineData("GET", "/api/sessions/s1", true, true)]
     [InlineData("GET", "/api/sessions/s1/screen", true, true)]
     [InlineData("GET", "/ws/sessions/s1", true, true)]
+    [InlineData("GET", "/api/sessions/s1/chat", true, true)]
+    [InlineData("GET", "/api/sessions/s2/chat", false, false)]
     [InlineData("GET", "/api/app/android/apk", true, true)]
     [InlineData("POST", "/api/sessions/s1/input", false, true)]
     [InlineData("POST", "/api/sessions/s1/input", true, false)]
