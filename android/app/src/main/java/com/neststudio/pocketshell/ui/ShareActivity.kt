@@ -148,25 +148,7 @@ class ShareActivity : AppCompatActivity() {
 
     private var opened = false
 
-    /** "flowdesk · 집 PC\nClaude · 입력 대기". */
-    private fun label(p: Pairing, s: SessionInfo, manyPcs: Boolean): String {
-        val first = if (manyPcs) "${s.displayTitle} · ${p.displayName}" else s.displayTitle
-        val agent = when (s.agent) {
-            "claude" -> "Claude"
-            "gpt" -> "GPT"
-            "qwen" -> "Qwen"
-            null -> null
-            else -> s.agent
-        }
-        val state = when (s.agentState) {
-            AgentState.WAITING -> getString(R.string.agent_waiting)
-            AgentState.WORKING -> getString(R.string.agent_working)
-            AgentState.DONE -> getString(R.string.agent_done)
-            else -> null
-        }
-        val second = listOfNotNull(agent, state).joinToString(" · ").ifEmpty { s.shell.ifBlank { null } }
-        return if (second == null) first else "$first\n$second"
-    }
+    private fun label(p: Pairing, s: SessionInfo, manyPcs: Boolean): String = sessionPickLabel(this, s, if (manyPcs) p.displayName else null)
 
     private fun open(p: Pairing, s: SessionInfo) {
         opened = true
@@ -193,4 +175,24 @@ class ShareActivity : AppCompatActivity() {
         /** Same order as the host's clipboard limit; the terminal shrinks the picture before sending anyway. */
         const val MAX_IMAGE_BYTES = 50L shl 20
     }
+}
+
+/** A session in a "which session?" list: "flowdesk · 집 PC\nClaude · 입력 대기" ([pcName] only when several PCs are listed). */
+internal fun sessionPickLabel(context: android.content.Context, s: SessionInfo, pcName: String?): String {
+    val first = if (pcName != null) "${s.displayTitle} · $pcName" else s.displayTitle
+    val agent = when (s.agent) {
+        "claude" -> "Claude"
+        "gpt" -> "GPT"
+        "qwen" -> "Qwen"
+        null -> null
+        else -> s.agent
+    }
+    val state = when (s.agentState) {
+        AgentState.WAITING -> context.getString(R.string.agent_waiting)
+        AgentState.WORKING -> context.getString(R.string.agent_working)
+        AgentState.DONE -> context.getString(R.string.agent_done)
+        else -> null
+    }
+    val second = listOfNotNull(agent, state).joinToString(" · ").ifEmpty { s.shell.ifBlank { null } }
+    return if (second == null) first else "$first\n$second"
 }

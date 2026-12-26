@@ -74,6 +74,9 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.5.1")
     implementation("androidx.media3:media3-ui:1.5.1")
     implementation("androidx.media3:media3-datasource-okhttp:1.5.1")
+    implementation("io.noties.markwon:core:4.6.2") // .md previews in the file viewer
+    implementation("io.noties.markwon:ext-tables:4.6.2")
+    implementation("io.noties.markwon:ext-strikethrough:4.6.2")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0") // share PIN as a QR code, and scanning it
 
     testImplementation("junit:junit:4.13.2")

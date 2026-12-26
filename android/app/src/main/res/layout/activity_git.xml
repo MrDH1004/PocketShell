@@ -78,8 +78,45 @@
                 android:paddingEnd="16dp"
                 android:paddingBottom="24dp"
                 android:textColor="@color/text_primary"
-                android:textIsSelectable="true"
                 android:textSize="12sp" />
         </HorizontalScrollView>
     </ScrollView>
+
+    <!-- Pending line notes (count, send) and, on the file list, asking the AI to commit. -->
+    <LinearLayout
+        android:id="@+id/actions"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/ink_1"
+        android:gravity="center_vertical"
+        android:minHeight="48dp"
+        android:orientation="horizontal"
+        android:paddingStart="8dp"
+        android:paddingEnd="8dp"
+        android:visibility="gone">
+
+        <Button
+            android:id="@+id/notesCount"
+            style="@style/Widget.Material3.Button.TextButton"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:gravity="start|center_vertical"
+            android:maxLines="1" />
+
+        <Button
+            android:id="@+id/notesSend"
+            style="@style/Widget.Material3.Button.TextButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/git_notes_send" />
+
+        <Button
+            android:id="@+id/commit"
+            style="@style/Widget.Material3.Button.TextButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/git_commit" />
+    </LinearLayout>
 </LinearLayout>

@@ -69,6 +69,8 @@ class SessionListActivity : AppCompatActivity() {
     private var guest: com.neststudio.pocketshell.core.ShareGrant? = null
     /** The shared session opens by itself once, when the list first shows it. */
     private var guestOpened = false
+    /** App restarted: the session shown last, reopened once if the first list still has it live. */
+    private var restoreSession: String? = null
 
     /** PC 탐색기 → a folder picked to open: a session there (terminal or the chosen AI CLI). */
     private val pcBrowser = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) { r ->
@@ -80,8 +82,16 @@ class SessionListActivity : AppCompatActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         if (intent?.action == Intent.ACTION_MAIN) {
-            // App icon: start at the PC list (this activity remains the launcher component for existing icons).
-            startActivity(Intent(this, PcListActivity::class.java))
+            // App icon: start at the PC list (this activity remains the launcher component for existing icons). A fresh
+            // start (the process was killed) reopens the PC shown last, and its session if still live.
+            val app = application as PkshellApp
+            val last = com.neststudio.pocketshell.core.LastScreen.restore(UiPrefs(this).lastScreen, app.pcs().map { it.id })
+            val pcList = Intent(this, PcListActivity::class.java)
+            if (last == null) startActivity(pcList)
+            else {
+                app.select(last.pcId)
+                startActivities(arrayOf(pcList, Intent(this, SessionListActivity::class.java).putExtra(EXTRA_RESTORE_SESSION, last.sessionId)))
+            }
             finish()
             return
         }
@@ -96,6 +106,7 @@ class SessionListActivity : AppCompatActivity() {
         val toolbar = findViewById<MaterialToolbar>(R.id.toolbar)
         guest = app.pairing()?.share
         guestOpened = savedInstanceState?.getBoolean(STATE_GUEST_OPENED) ?: false
+        if (savedInstanceState == null) restoreSession = intent.getStringExtra(EXTRA_RESTORE_SESSION)
         // One line: the PC's name (no "세션" title above it), so the bar keeps its normal height.
         toolbar.title = guest?.let { g ->
             getString(R.string.guest_subtitle, app.pairing()?.displayName.orEmpty(),
@@ -173,6 +184,7 @@ class SessionListActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         appUpdate.autoCheck() // at most every 15 minutes (UpdatePolicy); a newer version shows the floating update pill
+        (application as PkshellApp).pairing()?.let { UiPrefs(this).lastScreen = com.neststudio.pocketshell.core.LastScreen(it.id, null) }
         if ((application as PkshellApp).pairing() != null) refresh()
         // A PC paired just now lands here without passing the PC list: make sure its notifications are being watched.
         com.neststudio.pocketshell.notify.AgentWatchService.apply(this)
@@ -188,6 +200,8 @@ class SessionListActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
+        // Backing out to the PC list: the next start begins there, not on this PC.
+        if (isFinishing) UiPrefs(this).lastScreen = null
         autoRefresh?.cancel()
         autoRefresh = null
         loadRefresh?.cancel()
@@ -272,6 +286,12 @@ class SessionListActivity : AppCompatActivity() {
                 if (shared != null && !guestOpened) {
                     guestOpened = true
                     openSession(shared)
+                }
+                restoreSession?.let { id ->
+                    restoreSession = null
+                    val s = com.neststudio.pocketshell.core.LastScreen.session(id, all)
+                    if (s != null && shared == null) openSession(s)
+                    else if (s == null) Toast.makeText(this@SessionListActivity, R.string.restore_session_ended, Toast.LENGTH_SHORT).show()
                 }
                 refreshHostUpdate()
             } catch (e: ApiException) {
@@ -743,6 +763,7 @@ class SessionListActivity : AppCompatActivity() {
 
     private companion object {
         const val STATE_GUEST_OPENED = "guestOpened"
+        const val EXTRA_RESTORE_SESSION = "restoreSession"
         const val MENU_REFRESH = 1
         const val MENU_UNPAIR = 2
         const val MENU_SETTINGS = 3

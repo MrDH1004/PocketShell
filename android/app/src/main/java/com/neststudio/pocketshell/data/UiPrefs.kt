@@ -60,6 +60,12 @@ class UiPrefs(context: Context) {
         get() = com.neststudio.pocketshell.core.LinkHistory.parse(prefs.getString(K_LINK_HISTORY, null).orEmpty())
         set(value) = prefs.edit().putString(K_LINK_HISTORY, com.neststudio.pocketshell.core.LinkHistory.toText(value)).apply()
 
+    /** The PC and session shown last ([LastScreen]); cleared when the user backs out to the PC list. */
+    var lastScreen: com.neststudio.pocketshell.core.LastScreen?
+        get() = prefs.getString(K_LAST_PC, null)?.takeIf { it.isNotBlank() }
+            ?.let { com.neststudio.pocketshell.core.LastScreen(it, prefs.getString(K_LAST_SESSION, null)?.ifBlank { null }) }
+        set(value) = prefs.edit().putString(K_LAST_PC, value?.pcId).putString(K_LAST_SESSION, value?.sessionId).apply()
+
     /** Terminal font id, see TerminalFont. Unset (fresh install) = D2Coding. */
     var fontId: String
         get() = prefs.getString(K_FONT, null) ?: DEFAULT_FONT_ID
@@ -190,6 +196,8 @@ class UiPrefs(context: Context) {
         private const val K_WEB_BOOKMARKS = "web_bookmarks"
         private const val K_WEB_LAST = "web_last_url"
         private const val K_LINK_HISTORY = "link_history"
+        private const val K_LAST_PC = "last_pc"
+        private const val K_LAST_SESSION = "last_session"
         private const val K_LAST_COLS = "last_cols"
         private const val K_LAST_ROWS = "last_rows"
 

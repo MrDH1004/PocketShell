@@ -72,9 +72,15 @@ class FileViewerActivity : AppCompatActivity() {
             subtitle = if (size >= 0) FilePreview.humanSize(size) else null
             setNavigationIcon(R.drawable.ic_arrow_back)
             setNavigationOnClickListener { finish() }
-            menu.add(0, 1, 0, R.string.files_download).setIcon(R.drawable.ic_download)
+            menu.add(0, MENU_DOWNLOAD, 0, R.string.files_download).setIcon(R.drawable.ic_download)
                 .setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS)
-            setOnMenuItemClickListener { com.neststudio.pocketshell.net.TailscaleControl.holdForPicker(); save.launch(name); true }
+            setOnMenuItemClickListener {
+                when (it.itemId) {
+                    MENU_DOWNLOAD -> { com.neststudio.pocketshell.net.TailscaleControl.holdForPicker(); save.launch(name) }
+                    MENU_MARKDOWN -> toggleMarkdown()
+                }
+                true
+            }
         }
         body = FrameLayout(this)
         val root = LinearLayout(this).apply {
@@ -206,6 +212,53 @@ class FileViewerActivity : AppCompatActivity() {
             return
         }
         val text = withContext(Dispatchers.Default) { FilePreview.decodeText(bytes) }
+        shownText = text
+        if (FilePreview.isMarkdown(name)) {
+            toolbar.menu.add(0, MENU_MARKDOWN, 0, R.string.files_markdown_raw).setIcon(R.drawable.ic_code)
+                .setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS)
+            showMarkdown(text)
+        } else showRawText(text)
+    }
+
+    /** Text shown in this preview (a markdown file switches between rendered and raw). */
+    private var shownText: String? = null
+    private var markdownRaw = false
+    private val markwon by lazy {
+        io.noties.markwon.Markwon.builder(this)
+            .usePlugin(io.noties.markwon.ext.tables.TablePlugin.create(this))
+            .usePlugin(io.noties.markwon.ext.strikethrough.StrikethroughPlugin.create())
+            .build()
+    }
+
+    private fun toggleMarkdown() {
+        val text = shownText ?: return
+        markdownRaw = !markdownRaw
+        toolbar.menu.findItem(MENU_MARKDOWN)?.apply {
+            setTitle(if (markdownRaw) R.string.files_markdown_rendered else R.string.files_markdown_raw)
+            setIcon(if (markdownRaw) R.drawable.ic_visibility else R.drawable.ic_code)
+        }
+        if (markdownRaw) showRawText(text) else lifecycleScope.launch { showMarkdown(text) }
+    }
+
+    /** Rendered markdown (Markwon): wrapped to the screen, links open in the browser. */
+    private suspend fun showMarkdown(text: String) {
+        val spanned = withContext(Dispatchers.Default) { markwon.toMarkdown(text) }
+        if (markdownRaw) return // switched to the raw text while rendering
+        val pad = (resources.displayMetrics.density * 16).toInt()
+        val tv = TextView(this).apply {
+            textSize = 15f
+            setLineSpacing(0f, 1.2f)
+            setTextColor(androidx.core.content.ContextCompat.getColor(this@FileViewerActivity, R.color.text_primary))
+            setLinkTextColor(androidx.core.content.ContextCompat.getColor(this@FileViewerActivity, R.color.accent))
+            setPadding(pad, pad, pad, pad)
+        }
+        markwon.setParsedMarkdown(tv, spanned)
+        toolbarSubtitle(getString(R.string.files_lines, text.count { it == '\n' } + 1))
+        body.removeAllViews()
+        body.addView(ScrollView(this).apply { addView(tv) }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+    }
+
+    private fun showRawText(text: String) {
         val pad = (resources.displayMetrics.density * 16).toInt()
         val tv = TextView(this).apply {
             // Same font as the terminal (보기 설정), so code reads the same in both places.
@@ -294,6 +347,8 @@ class FileViewerActivity : AppCompatActivity() {
         private const val EXTRA_PATH = "path"
         private const val EXTRA_NAME = "name"
         private const val EXTRA_SIZE = "size"
+        private const val MENU_DOWNLOAD = 1
+        private const val MENU_MARKDOWN = 2
 
         fun intent(context: Context, path: String, name: String, size: Long): Intent =
             Intent(context, FileViewerActivity::class.java)

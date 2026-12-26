@@ -144,6 +144,11 @@ object FilePreview {
 
     fun isVideo(name: String): Boolean = extension(name) in VIDEO
 
+    private val MARKDOWN = setOf("md", "markdown", "mdown", "mkd")
+
+    /** Text previews of these are rendered as markdown (with a toggle back to the raw text). */
+    fun isMarkdown(name: String): Boolean = extension(name) in MARKDOWN
+
     /** `/api/files/content?path=` for the PC file [path] (download, video streaming). */
     fun contentPath(path: String): String = "/api/files/content?path=" + java.net.URLEncoder.encode(path, "UTF-8")
 

@@ -272,6 +272,7 @@ class TerminalActivity : AppCompatActivity() {
         if (!readOnly) terminalView.requestFocus()
         // Looking at the session: its "stopped" notification is answered by being here.
         com.neststudio.pocketshell.notify.Foreground.enter(pcId, sessionId)
+        rememberScreen()
         getSystemService(android.app.NotificationManager::class.java)
             ?.cancel(com.neststudio.pocketshell.notify.AgentWatchService.notificationId(pcId, sessionId))
         startStatePoll()
@@ -280,9 +281,23 @@ class TerminalActivity : AppCompatActivity() {
     override fun onPause() {
         super.onPause()
         resumed = false
+        rememberScreen()
         com.neststudio.pocketshell.notify.Foreground.leave(pcId, sessionId)
         statePoll?.cancel()
         statePoll = null
+    }
+
+    /**
+     * What a fresh start reopens ([com.neststudio.pocketshell.core.LastScreen]): this session while it is shown; once
+     * closed, the PC's list below it, or nothing when this was the app's last screen (backed out of the app).
+     */
+    private fun rememberScreen() {
+        if (pcId.isEmpty()) return
+        uiPrefs.lastScreen = when {
+            !isFinishing -> com.neststudio.pocketshell.core.LastScreen(pcId, sessionId.ifEmpty { null })
+            isTaskRoot -> null
+            else -> com.neststudio.pocketshell.core.LastScreen(pcId, null)
+        }
     }
 
     // ---------------------------------------------------------------- quick replies (DESIGN.md §14)
