@@ -116,6 +116,7 @@ class ChatPane(
                 when {
                     page.status == ChatPage.STATUS_NONE -> R.string.chat_none
                     page.reason == ChatPage.REASON_NO_CONVERSATION -> R.string.chat_not_started // CLI started, nothing sent yet
+                    page.reason?.startsWith(ChatPage.REASON_NOT_RECORDED) == true -> R.string.chat_not_recorded // waiting at a start prompt?
                     else -> R.string.chat_unknown
                 },
             )

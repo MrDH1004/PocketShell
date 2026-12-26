@@ -35,6 +35,8 @@ data class ChatPage(
         const val STATUS_UNKNOWN = "unknown"
         /** Host reason when the CLI runs but has not written a conversation file yet. */
         const val REASON_NO_CONVERSATION = "no conversation yet"
+        /** Host reason (start of it) when Claude has no session record yet: often a start prompt such as "Trust this folder?". */
+        const val REASON_NOT_RECORDED = "Claude Code did not record this session"
         const val STATUS_NONE = "none"
 
         fun parse(text: String): ChatPage {

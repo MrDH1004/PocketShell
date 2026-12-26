@@ -597,18 +597,22 @@ class SessionListActivity : AppCompatActivity() {
             agentGroup.addView(RadioButton(this).apply { id = View.generateViewId(); text = a.name; tag = a.id; isChecked = i == 0 })
         }
         fun selectedRepo(): String = repos[repoSpinner.selectedItemPosition.coerceIn(0, repos.size - 1)]
+        var dialog: AlertDialog? = null
         fun updatePreview() {
-            // The PC decides the real names (repository root, slug rules); this is the likely result.
-            val slug = nameInput.text?.toString()?.trim()?.lowercase()?.replace(Regex("\\s+"), "-").orEmpty().ifEmpty { "…" }
-            preview.text = getString(R.string.worktree_preview, slug, selectedRepo().trimEnd('\\', '/') + "-" + slug)
+            // The PC decides the real names (repository root); this is the likely result. Same name rule as the PC.
+            val text = nameInput.text?.toString().orEmpty()
+            val (slug, why) = com.neststudio.pocketshell.core.WorktreeName.slug(text)
+            nameInput.error = if (text.isBlank()) null else why
+            dialog?.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = slug != null
+            val shown = slug ?: "…"
+            preview.text = getString(R.string.worktree_preview, shown, selectedRepo().trimEnd('\\', '/') + "-" + shown)
         }
         nameInput.doAfterTextChanged { updatePreview() }
         repoSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, v: View?, position: Int, id: Long) = updatePreview()
             override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
-        updatePreview()
-        AlertDialog.Builder(this)
+        dialog = AlertDialog.Builder(this)
             .setTitle(R.string.worktree_new)
             .setView(view)
             .setPositiveButton(R.string.create) { _, _ ->
@@ -617,6 +621,7 @@ class SessionListActivity : AppCompatActivity() {
             }
             .setNegativeButton(R.string.cancel, null)
             .show()
+        updatePreview()
     }
 
     private fun createWorktree(cwd: String, name: String, agent: String) {
@@ -872,19 +877,26 @@ class SessionListActivity : AppCompatActivity() {
                 call(api)
                 showMessage(null)
             } catch (e: ApiException) {
-                showMessage(
+                showActionError(
+                    failed,
                     when (e.code) {
-                        // The PC answered and said why (folder in use, not a project folder, ...): no generic hint.
+                        // The PC answered and said why (folder in use, not a project folder, git refused, ...): no generic hint.
                         400, 409, 500 -> getString(failed) + ErrorText.cause(this@SessionListActivity, e.message)
                         404, 405 -> getString(R.string.err_format, getString(failed), getString(R.string.err_hint_update_pc))
                         else -> ErrorText.of(this@SessionListActivity, failed, e)
                     },
                 )
             } catch (e: IOException) {
-                showMessage(ErrorText.of(this@SessionListActivity, failed, e))
+                showActionError(failed, ErrorText.of(this@SessionListActivity, failed, e))
             }
             refresh()
         }
+    }
+
+    /** In a dialog: the list refresh after the action would clear the message line right away. */
+    private fun showActionError(failed: Int, text: String) {
+        if (isFinishing) return
+        AlertDialog.Builder(this).setTitle(failed).setMessage(text).setPositiveButton(R.string.confirm, null).show()
     }
 
     private fun confirmEnd(s: SessionInfo) {
