@@ -1471,8 +1471,11 @@ class TerminalActivity : AppCompatActivity() {
         override fun logStackTrace(tag: String?, e: Exception?) { Log.e(tag ?: TAG, "error", e) }
     }
 
-    /** The web address under a touch, read from the whole (wrapped) line it is on. */
-    private fun linkAt(e: MotionEvent): String? {
+    /**
+     * The link under a touch, read from the whole (wrapped) line it is on; unless [exact] (a tap), the only link on
+     * the line also counts when the touch is beside it.
+     */
+    private fun linkAt(e: MotionEvent, exact: Boolean = false): String? {
         val emu = terminalView.mEmulator ?: return null
         val screen = emu.screen
         val (col, row) = terminalView.getColumnAndRow(e, true).let { it[0] to it[1] }
@@ -1482,7 +1485,7 @@ class TerminalActivity : AppCompatActivity() {
         val from = maxOf(top, row - 40)
         val to = minOf(emu.mRows - 1, row + 40)
         val rows = (from..to).map { screen.getSelectedText(0, it, emu.mColumns - 1, it, true, false).orEmpty() }
-        com.neststudio.pocketshell.core.TerminalLinks.inTableCell(rows, row - from, col) { com.termux.terminal.WcWidth.width(it) }
+        com.neststudio.pocketshell.core.TerminalLinks.inTableCell(rows, row - from, col, { com.termux.terminal.WcWidth.width(it) }, exact)
             ?.let { return it }
         var first = row
         while (first > top && screen.getLineWrap(first - 1)) first--
@@ -1490,7 +1493,7 @@ class TerminalActivity : AppCompatActivity() {
         while (last < emu.mRows - 1 && screen.getLineWrap(last)) last++
         val text = screen.getSelectedText(0, first, emu.mColumns - 1, last, true, false) ?: return null
         val column = (row - first) * emu.mColumns + col
-        return com.neststudio.pocketshell.core.TerminalLinks.at(text, column) { com.termux.terminal.WcWidth.width(it) }
+        return com.neststudio.pocketshell.core.TerminalLinks.at(text, column, { com.termux.terminal.WcWidth.width(it) }, exact)
     }
 
     /** The on-screen lines (wrapped rows joined) and the line holding screen row [row]; null if [row] is off screen. */
@@ -1554,12 +1557,40 @@ class TerminalActivity : AppCompatActivity() {
      * Long-pressed link: a PC file path, or a web address of an image / document, opens in the app's viewer ("열기");
      * other web addresses go to the 로컬창 as before. A relative path is resolved against the session's folder.
      */
-    private fun showLinkActions(url: String) {
+    private fun showLinkActions(url: String) = withLinkTarget(url) { showLinkActions(url, it) }
+
+    /** [url]'s target; a relative file path is resolved against the session's folder (asked fresh). */
+    private fun withLinkTarget(url: String, then: (com.neststudio.pocketshell.core.LinkTarget) -> Unit) {
         if (com.neststudio.pocketshell.core.LinkTargets.needsFolder(url)) {
-            withSessionFolder { cwd -> com.neststudio.pocketshell.core.LinkTargets.classify(url, cwd)?.let { showLinkActions(url, it) } }
+            withSessionFolder { cwd -> com.neststudio.pocketshell.core.LinkTargets.classify(url, cwd)?.let(then) }
         } else {
-            com.neststudio.pocketshell.core.LinkTargets.classify(url, null)?.let { showLinkActions(url, it) }
+            com.neststudio.pocketshell.core.LinkTargets.classify(url, null)?.let(then)
         }
+    }
+
+    /** A tap on a link: the long-press menu's first choice (files and web images / documents: the viewer, else the 로컬창). */
+    private fun openTappedLink(url: String) = withLinkTarget(url) { t ->
+        when (t) {
+            is com.neststudio.pocketshell.core.LinkTarget.PcFile -> openPcFile(t.path, t.line)
+            is com.neststudio.pocketshell.core.LinkTarget.WebFile -> openLink(t.url)
+            is com.neststudio.pocketshell.core.LinkTarget.Web -> openLocal(t.url)
+        }
+    }
+
+    /** The UP event [onTapHandled] last answered (TerminalView may ask twice for one tap in mouse mode) and its answer. */
+    private var tapEventTime = -1L
+    private var tapAnswer = false
+
+    /** A tap on a link opens it (and is not passed on to the terminal); a tap that stopped a fling opens nothing. */
+    private fun handleTap(e: MotionEvent): Boolean {
+        if (e.eventTime == tapEventTime) return tapAnswer
+        tapEventTime = e.eventTime
+        val link = if (terminalView.isTouchDuringFling) null else linkAt(e, exact = true)
+        tapAnswer = when {
+            link != null -> { openTappedLink(link); true }
+            else -> !readOnly && tapAgentList(e)
+        }
+        return tapAnswer
     }
 
     private fun showLinkActions(text: String, target: com.neststudio.pocketshell.core.LinkTarget) {
@@ -1576,7 +1607,7 @@ class TerminalActivity : AppCompatActivity() {
                 R.string.term_link_copy to ::copy,
             )
             is com.neststudio.pocketshell.core.LinkTarget.PcFile ->
-                listOf(R.string.term_link_open to { openPcFile(target.path) }, R.string.term_link_copy_path to ::copy)
+                listOf(R.string.term_link_open to { openPcFile(target.path, target.line) }, R.string.term_link_copy_path to ::copy)
         }
         androidx.appcompat.app.AlertDialog.Builder(this)
             .setTitle(text)
@@ -1594,7 +1625,7 @@ class TerminalActivity : AppCompatActivity() {
     }
 
     /** A PC file in its viewer (a folder: the file browser); a short message when the PC has no such file. */
-    private fun openPcFile(path: String) {
+    private fun openPcFile(path: String, line: Int? = null) {
         val a = api ?: return
         val folder = com.neststudio.pocketshell.core.PcPath.parentOrTop(path)
         val name = com.neststudio.pocketshell.core.PcPath.name(path)
@@ -1610,7 +1641,7 @@ class TerminalActivity : AppCompatActivity() {
             when {
                 entry == null -> Toast.makeText(this@TerminalActivity, getString(R.string.term_link_no_file, path), Toast.LENGTH_LONG).show()
                 entry.dir -> startActivity(FileBrowserActivity.intent(this@TerminalActivity, path, entry.name))
-                else -> FileViewerActivity.open(this@TerminalActivity, com.neststudio.pocketshell.core.PcPath.child(folder, entry.name), entry.name, entry.size)
+                else -> FileViewerActivity.open(this@TerminalActivity, com.neststudio.pocketshell.core.PcPath.child(folder, entry.name), entry.name, entry.size, line ?: 0)
             }
         }
     }
@@ -1690,7 +1721,7 @@ class TerminalActivity : AppCompatActivity() {
             getSystemService(InputMethodManager::class.java)?.showSoftInput(terminalView, InputMethodManager.SHOW_IMPLICIT)
         }
 
-        override fun onTapHandled(e: MotionEvent?): Boolean = e != null && !readOnly && tapAgentList(e)
+        override fun onTapHandled(e: MotionEvent?): Boolean = e != null && handleTap(e)
 
         override fun shouldBackButtonBeMappedToEscape() = false
         override fun shouldEnforceCharBasedInput() = false

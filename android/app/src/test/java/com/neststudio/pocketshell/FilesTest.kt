@@ -3,6 +3,7 @@ package com.neststudio.pocketshell
 import com.neststudio.pocketshell.core.FileEntry
 import com.neststudio.pocketshell.core.FileListing
 import com.neststudio.pocketshell.core.FilePreview
+import com.neststudio.pocketshell.core.FileSearchResult
 import com.neststudio.pocketshell.core.FileSort
 import com.neststudio.pocketshell.core.ImageNav
 import com.neststudio.pocketshell.core.PcPath
@@ -116,5 +117,22 @@ class FilesTest {
         assertNull(ImageNav.step(0, 1, 1)) // a single image
         assertNull(ImageNav.step(-1, 1, 3)) // current file not in the list
         assertNull(ImageNav.step(0, 1, 0))
+    }
+
+    @Test
+    fun parsesSubfolderSearchHitsAsRelativeNames() {
+        val r = FileSearchResult.parse(
+            """{"path":"E:\\p","hits":[{"name":"top.png","folder":"","size":3,"modified":"m"},
+            {"name":"shot.png","folder":"docs\\img","size":5,"modified":"m"}],"more":true,"timedOut":false}"""
+        )
+        assertEquals(listOf("top.png", "docs\\img\\shot.png"), r.hits.map { it.name })
+        assertTrue(r.more)
+        assertFalse(r.timedOut)
+        assertEquals(5L, r.hits[1].size)
+        assertFalse(r.hits[1].dir)
+        assertEquals("E:\\p\\docs\\img\\shot.png", PcPath.child("E:\\p", r.hits[1].name))
+        assertEquals("docs\\img", FileSearchResult.folderOf(r.hits[1].name))
+        assertEquals("", FileSearchResult.folderOf("top.png"))
+        assertTrue(FileSearchResult.parse("{}").hits.isEmpty())
     }
 }

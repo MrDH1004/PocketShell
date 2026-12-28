@@ -60,10 +60,10 @@ object TerminalLinks {
     }
 
     /**
-     * The address under display column [column] of [text] (wide characters take [width] columns), or the only one on
-     * the line when the touch is beside it; null if there is none.
+     * The address under display column [column] of [text] (wide characters take [width] columns), or (unless [exact],
+     * as for a tap) the only one on the line when the touch is beside it; null if there is none.
      */
-    fun at(text: String, column: Int, width: (Int) -> Int = { 1 }): String? {
+    fun at(text: String, column: Int, width: (Int) -> Int = { 1 }, exact: Boolean = false): String? {
         val links = all(text)
         if (links.isEmpty()) return null
         var col = 0
@@ -77,16 +77,16 @@ object TerminalLinks {
             i += Character.charCount(cp)
         }
         links.firstOrNull { index in it.start until it.end }?.let { return it.url }
-        return links.singleOrNull()?.url
+        return if (exact) null else links.singleOrNull()?.url
     }
 
     /**
      * The address under [column] of `rows[row]` when that spot is inside a box-drawn table cell (`│ … │`): the cell's
      * lines above and below (up to the row's ├/└ border) are joined first, so an address the table wrapped inside its
      * cell opens whole. A line that fills the cell was cut mid-word and joins the next one without a space. Null when
-     * the spot is not in a table cell or the cell holds no address.
+     * the spot is not in a table cell or the cell holds no address ([exact]: or the spot is beside the address).
      */
-    fun inTableCell(rows: List<String>, row: Int, column: Int, width: (Int) -> Int = { 1 }): String? {
+    fun inTableCell(rows: List<String>, row: Int, column: Int, width: (Int) -> Int = { 1 }, exact: Boolean = false): String? {
         val cells = rows.map { cellsOf(it, width) }
         val (left, right) = cells.getOrNull(row)?.zipWithNext()?.firstOrNull { (l, r) -> column > l.col && column < r.col }
             ?.let { it.first.col to it.second.col } ?: return null
@@ -115,7 +115,7 @@ object TerminalLinks {
             if (r < last && columns(body, width) < full) sb.append(' ')
         }
         val links = all(sb.toString())
-        return (links.firstOrNull { tapped in it.start until it.end } ?: links.singleOrNull())?.url
+        return (links.firstOrNull { tapped in it.start until it.end } ?: if (exact) null else links.singleOrNull())?.url
     }
 
     private data class Bar(val index: Int, val col: Int)

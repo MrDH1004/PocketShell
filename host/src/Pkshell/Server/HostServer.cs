@@ -1594,6 +1594,20 @@ public sealed class HostServer : IDisposable
             catch (IOException ex) { return Error(400, ex.Message); }
         });
 
+        // 탐색기 찾기 (0.2.202+): file names in the folder and all its subfolders (capped, time-limited). Guests are
+        // refused by ShareAccess (not in its list), like the rest of /api/files.
+        app.MapGet("/api/files/search", (string? path, string? q, HttpContext ctx) =>
+        {
+            var dir = ProjectFiles.Normalize(path);
+            if (dir == null) return Error(400, "절대 경로가 필요합니다");
+            if (string.IsNullOrWhiteSpace(q)) return Error(400, "검색어가 필요합니다");
+            try { return Json(FileSearch.Search(dir, q, ctx.RequestAborted)); }
+            catch (OperationCanceledException) { return Results.StatusCode(499); } // the phone moved on (new query)
+            catch (DirectoryNotFoundException) { return Error(404, $"폴더가 없습니다: {dir}"); }
+            catch (UnauthorizedAccessException) { return Error(403, $"접근 권한이 없습니다: {dir}"); }
+            catch (IOException ex) { return Error(400, ex.Message); }
+        });
+
         // Uncommitted changes of the project the folder is in (0.2.96+): read-only git status / diff.
         app.MapGet("/api/git", (string? path) =>
         {

@@ -166,6 +166,10 @@ class ApiClient(
     /** `GET /api/files?path=` — folder listing (hosts older than 0.2.20 answer 404). */
     suspend fun listFiles(path: String): FileListing = FileListing.parse(request("GET", "/api/files?path=${q(path)}"))
 
+    /** `GET /api/files/search?path=&q=` (host ≥ 0.2.202): file names in [path] and all its subfolders. */
+    suspend fun searchFiles(path: String, query: String): com.neststudio.pocketshell.core.FileSearchResult =
+        com.neststudio.pocketshell.core.FileSearchResult.parse(request("GET", "/api/files/search?path=${q(path)}&q=${q(query)}"))
+
     /** `GET /api/files/content?path=` streamed into [out]; [progress] gets (bytes so far, total or -1). */
     suspend fun download(path: String, out: OutputStream, progress: (Long, Long) -> Unit = { _, _ -> }) {
         val slow = http.newBuilder().readTimeout(60, TimeUnit.SECONDS).build()

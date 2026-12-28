@@ -364,11 +364,27 @@ class FileViewerActivity : AppCompatActivity() {
             toolbar.menu.add(0, MENU_EDIT, 0, R.string.edit_file).setIcon(R.drawable.ic_edit)
                 .setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS)
         }
+        val line = intent.getIntExtra(EXTRA_LINE, 0)
         if (FilePreview.isMarkdown(name)) {
             toolbar.menu.add(0, MENU_MARKDOWN, 0, R.string.files_markdown_raw).setIcon(R.drawable.ic_code)
                 .setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS)
-            showMarkdown(text)
+            if (line > 0) toggleMarkdown() // a line was asked for: the raw text, where lines are numbered
+            else showMarkdown(text)
         } else showRawText(text)
+        if (line > 0) scrollToLine(line)
+    }
+
+    /** Scrolls the raw text so line [line] (1-based) is near the top, once it is laid out. */
+    private fun scrollToLine(line: Int) {
+        val scroll = body.getChildAt(0) as? ScrollView ?: return
+        scroll.post {
+            val tv = (scroll.getChildAt(0) as? LinearLayout)?.let { row ->
+                ((row.getChildAt(1) as? HorizontalScrollView)?.getChildAt(0)) as? TextView
+            } ?: return@post
+            val layout = tv.layout ?: return@post
+            val i = (line - 1).coerceIn(0, layout.lineCount - 1)
+            scroll.scrollTo(0, (tv.paddingTop + layout.getLineTop(i) - scroll.height / 4).coerceAtLeast(0))
+        }
     }
 
     /** The bytes loaded (editing starts from these and sends their SHA-256 as the expected version). */
@@ -681,6 +697,7 @@ class FileViewerActivity : AppCompatActivity() {
         private const val EXTRA_NAME = "name"
         private const val EXTRA_SIZE = "size"
         private const val EXTRA_URL = "url"
+        private const val EXTRA_LINE = "line"
         private const val MENU_DOWNLOAD = 1
         private const val MENU_MARKDOWN = 2
         private const val MENU_EDIT = 3
@@ -695,8 +712,10 @@ class FileViewerActivity : AppCompatActivity() {
             Intent(context, FileViewerActivity::class.java).putExtra(EXTRA_URL, url).putExtra(EXTRA_NAME, name).putExtra(EXTRA_SIZE, -1L)
 
         /** The app's preview of a PC file: the video player for videos, this viewer for the rest. */
-        fun open(context: Context, path: String, name: String, size: Long) = context.startActivity(
-            if (FilePreview.isVideo(name)) VideoPlayerActivity.intent(context, path, name, size) else intent(context, path, name, size),
+        /** [line] > 0: a text file opens scrolled to that line (as raw text, also for markdown). */
+        fun open(context: Context, path: String, name: String, size: Long, line: Int = 0) = context.startActivity(
+            if (FilePreview.isVideo(name)) VideoPlayerActivity.intent(context, path, name, size)
+            else intent(context, path, name, size).putExtra(EXTRA_LINE, line),
         )
     }
 }

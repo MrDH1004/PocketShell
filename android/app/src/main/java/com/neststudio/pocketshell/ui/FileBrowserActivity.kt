@@ -158,8 +158,11 @@ class FileBrowserActivity : AppCompatActivity() {
             setOnQueryTextListener(object : SearchView.OnQueryTextListener {
                 override fun onQueryTextSubmit(q: String) = true
                 override fun onQueryTextChange(q: String): Boolean {
-                    this@FileBrowserActivity.query = q.trim()
-                    render()
+                    val next = q.trim()
+                    if (next == this@FileBrowserActivity.query) return true
+                    this@FileBrowserActivity.query = next
+                    render() // this folder at once; subfolders follow (searchSubfolders)
+                    searchSubfolders()
                     return true
                 }
             })
@@ -248,8 +251,11 @@ class FileBrowserActivity : AppCompatActivity() {
                     ContextCompat.getColor(context, if (on || cat == FileCategory.FOLDER) R.color.accent else R.color.text_secondary),
                 )
                 v.setBackgroundResource(if (on) R.drawable.bg_row_selected else R.drawable.bg_row)
-                v.findViewById<TextView>(android.R.id.text1).text = e.name
-                v.findViewById<TextView>(android.R.id.text2).text = describe(e)
+                // A search hit is named by its path under this folder: name on top, its folder below.
+                val folder = com.neststudio.pocketshell.core.FileSearchResult.folderOf(e.name)
+                v.findViewById<TextView>(android.R.id.text1).text = e.name.substringAfterLast('\\')
+                v.findViewById<TextView>(android.R.id.text2).text =
+                    if (folder.isEmpty()) describe(e) else "$folder · ${describe(e)}"
                 return v
             }
         }
@@ -371,15 +377,69 @@ class FileBrowserActivity : AppCompatActivity() {
         crumbScroll.post { crumbScroll.fullScroll(View.FOCUS_RIGHT) }
     }
 
+    private var searchJob: kotlinx.coroutines.Job? = null
+
+    /** Subfolder search result for the query it was made for; [searchError] when it failed. */
+    private var found: Pair<String, com.neststudio.pocketshell.core.FileSearchResult>? = null
+    private var searchError: Pair<String, String>? = null
+
+    /**
+     * 찾기 in this folder and all its subfolders (on the PC), [SEARCH_DELAY_MS] after typing stops; a newer query
+     * cancels the one on its way. Until it answers (or when it fails, e.g. an older PC) this folder's names are shown.
+     */
+    private fun searchSubfolders() {
+        searchJob?.cancel()
+        found = null
+        searchError = null
+        val q = query
+        if (q.isEmpty() || atTop) return
+        val dir = current
+        searchJob = lifecycleScope.launch {
+            kotlinx.coroutines.delay(SEARCH_DELAY_MS)
+            val error = try {
+                val r = api.searchFiles(dir, q)
+                if (q == query && dir == current) { found = q to r; render() }
+                return@launch
+            } catch (e: ApiException) {
+                if (e.code == 404 && e.body.isEmpty()) getString(R.string.files_search_host_old) else e.message.orEmpty()
+            } catch (e: IOException) {
+                e.message ?: e.javaClass.simpleName
+            } catch (e: JSONException) {
+                e.message.orEmpty()
+            }
+            if (q == query && dir == current) { searchError = q to error; render() }
+        }
+    }
+
     /** Applies search + sort to the loaded folder and updates the summary line. */
     private fun render() {
+        val result = found?.takeIf { it.first == query && query.isNotEmpty() && !atTop }?.second
+        if (result != null) {
+            adapter.clear()
+            adapter.addAll(result.hits) // nearest folders first (as the PC found them)
+            val n = result.hits.size
+            summaryView.text = getString(when {
+                result.more -> R.string.files_search_more
+                result.timedOut -> R.string.files_search_timeout
+                else -> R.string.files_search_results
+            }, n)
+            if (n == 0) {
+                messageView.setText(R.string.files_no_match)
+                messageView.visibility = View.VISIBLE
+            } else messageView.visibility = View.GONE
+            return
+        }
         val matching = all.filter { query.isEmpty() || it.name.contains(query, ignoreCase = true) }
         val shown = if (atTop) matching else sort.apply(matching, sortReverse) // places keep the host's order (folders, then drives)
         adapter.clear()
         adapter.addAll(shown)
         val dirs = all.count { it.dir }
-        summaryView.text = if (query.isEmpty()) getString(R.string.files_summary, dirs, all.size - dirs)
-        else getString(R.string.files_summary_filtered, shown.size, all.size)
+        summaryView.text = when {
+            query.isEmpty() -> getString(R.string.files_summary, dirs, all.size - dirs)
+            atTop -> getString(R.string.files_summary_filtered, shown.size, all.size)
+            searchError?.first == query -> getString(R.string.files_search_failed, searchError!!.second, shown.size)
+            else -> getString(R.string.files_searching, shown.size)
+        }
         if (shown.isEmpty()) {
             messageView.setText(if (all.isEmpty()) R.string.files_empty else R.string.files_no_match)
             messageView.visibility = View.VISIBLE
@@ -443,6 +503,9 @@ class FileBrowserActivity : AppCompatActivity() {
         // A name filter is for one folder: going elsewhere with it would hide the new folder's items.
         toolbar.menu.findItem(MENU_SEARCH)?.collapseActionView()
         query = ""
+        searchJob?.cancel()
+        found = null
+        searchError = null
         load()
     }
 
@@ -493,7 +556,7 @@ class FileBrowserActivity : AppCompatActivity() {
     }
 
     private fun preview(e: FileEntry) {
-        FileViewerActivity.open(this, PcPath.child(current, e.name), e.name, e.size)
+        FileViewerActivity.open(this, PcPath.child(current, e.name), e.name.substringAfterLast('\\'), e.size)
     }
 
     /** Bottom action sheet for a long-pressed entry. */
@@ -531,6 +594,7 @@ class FileBrowserActivity : AppCompatActivity() {
             if (pcMode) action(R.drawable.ic_new_terminal_here, if (pickOnly) R.string.pc_pick_folder else R.string.pc_open_here) { chooseLaunch(path) }
         } else {
             action(R.drawable.ic_visibility, R.string.files_view) { preview(e) }
+            if ('\\' in e.name) action(R.drawable.ic_folder_open, R.string.files_go_to_folder) { open(PcPath.parentOrTop(path)) }
             action(R.drawable.ic_download, R.string.files_download) { startDownload(e) }
         }
         if (e.dir) {
@@ -1040,6 +1104,7 @@ class FileBrowserActivity : AppCompatActivity() {
         private const val UPLOAD_TICK_MS = 100L
         private const val MENU_REFRESH = 2
         private const val MENU_SEARCH = 3
+        private const val SEARCH_DELAY_MS = 400L
         private const val MENU_SORT = 4
         private const val MENU_OPEN_HERE = 5
         private const val MENU_NEW_FOLDER = 6

@@ -184,6 +184,13 @@
     <string name="files_summary">폴더 %1$d · 파일 %2$d</string>
     <string name="files_summary_filtered">%1$d개 일치 · 전체 %2$d</string>
     <string name="files_no_match">일치하는 항목 없음</string>
+    <string name="files_searching">하위 폴더까지 찾는 중… · 이 폴더 %1$d개 일치</string>
+    <string name="files_search_results">하위 폴더 포함 %1$d개 찾음</string>
+    <string name="files_search_more">하위 폴더 포함 %1$d개까지 표시 · 더 있음, 검색어를 좁혀 보세요</string>
+    <string name="files_search_timeout">하위 폴더 포함 %1$d개 · 시간이 오래 걸려 일부만 찾음</string>
+    <string name="files_search_failed">하위 폴더 찾기 실패(%1$s) · 이 폴더 %2$d개 일치</string>
+    <string name="files_search_host_old">PC 서버 업데이트 필요</string>
+    <string name="files_go_to_folder">폴더로 이동</string>
     <string name="files_open">열기</string>
     <string name="files_copy_path">PC 경로 복사</string>
     <string name="files_copy_name">이름 복사</string>

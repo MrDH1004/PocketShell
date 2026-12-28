@@ -25,6 +25,30 @@ data class FileListing(val path: String, val entries: List<FileEntry>) {
     }
 }
 
+/**
+ * `GET /api/files/search` (host ≥ 0.2.202) → `{path, hits:[{name, folder, size, modified}], more, timedOut}`. Each hit
+ * becomes a [FileEntry] named by its path relative to the searched folder (`docs\img\shot.png`), so
+ * `PcPath.child(folder, entry.name)` is the file's full path.
+ */
+data class FileSearchResult(val hits: List<FileEntry>, val more: Boolean, val timedOut: Boolean) {
+    companion object {
+        fun parse(text: String): FileSearchResult {
+            val o = JSONObject(text)
+            val arr = o.optJSONArray("hits")
+            val hits = if (arr == null) emptyList() else (0 until arr.length()).map {
+                val h = arr.getJSONObject(it)
+                val folder = h.optString("folder").trim('\\')
+                val name = h.getString("name")
+                FileEntry(if (folder.isEmpty()) name else "$folder\\$name", false, h.optLong("size"), h.optString("modified"))
+            }
+            return FileSearchResult(hits, o.optBoolean("more"), o.optBoolean("timedOut"))
+        }
+
+        /** The folder part of a hit's relative name ("" when it is in the searched folder itself). */
+        fun folderOf(name: String): String = name.substringBeforeLast('\\', "")
+    }
+}
+
 /** One entry of `GET /api/drives` (host ≥ 0.2.73): a well-known folder or a drive the PC browser starts from. */
 data class PcPlace(val name: String, val path: String, val drive: Boolean) {
     companion object {

@@ -94,6 +94,8 @@ public final class TerminalView extends View {
     float mRemoteOffset;
     private EdgeEffect mEdgeTop, mEdgeBottom;
     private boolean mRemoteFling;
+    /** PocketShell: the current touch went down while a fling was still moving the screen (that tap only stops it). */
+    private boolean mDownDuringFling;
 
     /**
      * PocketShell: scroll sensitivity (1 = finger distance, 2 = twice as far); scales dragging and flinging alike.
@@ -777,6 +779,11 @@ public final class TerminalView extends View {
         invalidate();
     }
 
+    /** PocketShell: true when the current (or last) touch went down while a fling was still scrolling. */
+    public boolean isTouchDuringFling() {
+        return mDownDuringFling;
+    }
+
     /** PocketShell: scroll sensitivity, 0.5 to 3 (1 = the finger's distance). */
     public void setScrollSensitivity(float sensitivity) {
         mScrollSensitivity = Math.max(0.5f, Math.min(3f, sensitivity));
@@ -939,6 +946,7 @@ public final class TerminalView extends View {
     public boolean onTouchEvent(MotionEvent event) {
         if (mEmulator == null) return true;
         final int action = event.getAction();
+        if (action == MotionEvent.ACTION_DOWN) mDownDuringFling = !mScroller.isFinished() || mRemoteFling;
 
         if (isSelectingText()) {
             updateFloatingToolbarVisibility(event);
