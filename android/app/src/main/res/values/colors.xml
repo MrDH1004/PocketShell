@@ -31,6 +31,8 @@
     <color name="diff_del_bg">#1AE5767A</color>
     <color name="ripple">#1FFFFFFF</color>
 
+    <!-- Voice input in progress (mic button) -->
+    <color name="recording">#E5484D</color>
     <color name="keybar_bg">@color/ink_1</color>
     <color name="keybar_text">@color/text_primary</color>
     <color name="keybar_active">@color/accent_container</color>

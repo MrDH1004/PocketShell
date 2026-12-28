@@ -18,6 +18,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
@@ -142,6 +143,11 @@ class TerminalActivity : AppCompatActivity() {
         val text = r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim().orEmpty()
         if (text.isNotEmpty()) insertText(text)
     }
+    /** In-app voice input (tap to start, tap to stop); the system popup above stays the fallback without the mic permission. */
+    private var dictation: VoiceDictation? = null
+    private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) dictation?.start() else startVoiceInput()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -218,7 +224,8 @@ class TerminalActivity : AppCompatActivity() {
         findViewById<View>(R.id.moreButton).setOnClickListener { showOptions(it) }
         findViewById<View>(R.id.filesButton).setOnClickListener { openFiles() }
         findViewById<View>(R.id.linkHistoryButton).setOnClickListener { showLinkHistory() }
-        findViewById<View>(R.id.voiceButton).setOnClickListener { startVoiceInput() }
+        dictation = VoiceDictation(this, findViewById(R.id.voiceButton), findViewById(R.id.topBar)) { insertText(it) }
+        findViewById<View>(R.id.voiceButton).setOnClickListener { onVoiceButton() }
         findViewById<View>(R.id.pasteImageButton).setOnClickListener {
             if (!pastingImage) {
                 com.neststudio.pocketshell.net.TailscaleControl.holdForPicker()
@@ -285,6 +292,7 @@ class TerminalActivity : AppCompatActivity() {
         zoom.visibility = if (on) View.GONE else View.VISIBLE
         findViewById<View>(R.id.keyBarScroll).visibility = if (on) View.GONE else View.VISIBLE
         if (!readOnly) listOf(R.id.keyboardButton, R.id.voiceButton).forEach { findViewById<View>(it).visibility = if (on) View.GONE else View.VISIBLE }
+        if (on) dictation?.cancel()
         applyFitButton()
         showQuickReplies(quickShown()) // a permission banner also shows in the chat view
         val imm = getSystemService(InputMethodManager::class.java)
@@ -328,6 +336,7 @@ class TerminalActivity : AppCompatActivity() {
     override fun onPause() {
         super.onPause()
         resumed = false
+        dictation?.cancel()
         rememberScreen()
         com.neststudio.pocketshell.notify.Foreground.leave(pcId, sessionId)
         statePoll?.cancel()
@@ -550,6 +559,7 @@ class TerminalActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        dictation?.release()
         main.removeCallbacksAndMessages(null)
         connection?.disconnect()
     }
@@ -924,6 +934,7 @@ class TerminalActivity : AppCompatActivity() {
     }
 
     private fun switchTo(s: SessionInfo) {
+        dictation?.cancel() // the words heard so far belong to the session they were spoken to
         sessionId = s.id
         sessionKind = s.kind
         titleView.text = titled(s.displayTitle)
@@ -1080,6 +1091,19 @@ class TerminalActivity : AppCompatActivity() {
             if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) throw IOException("PNG 변환 실패")
             bitmap.recycle()
             out.toByteArray()
+        }
+    }
+
+    private fun onVoiceButton() {
+        val d = dictation ?: return
+        when {
+            d.active -> d.stop()
+            !SpeechRecognizer.isRecognitionAvailable(this) -> startVoiceInput()
+            checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED -> d.start()
+            else -> {
+                com.neststudio.pocketshell.net.TailscaleControl.holdForPicker()
+                micPermission.launch(android.Manifest.permission.RECORD_AUDIO)
+            }
         }
     }
 
