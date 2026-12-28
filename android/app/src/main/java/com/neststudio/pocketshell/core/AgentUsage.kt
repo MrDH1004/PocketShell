@@ -118,16 +118,16 @@ data class AgentUsage(val claude: ClaudeUsage?, val codex: CodexUsage?) {
             return DateTimeFormatter.ofPattern(if (t.toLocalDate() == today) "HH:mm" else "M/d HH:mm").format(t)
         }
 
-        /** "12/31": the date only (the top line; the dialog keeps the time). */
-        fun date(millis: Long, zone: ZoneId): String = DateTimeFormatter.ofPattern("M/d").format(Instant.ofEpochMilli(millis).atZone(zone))
+        /** "31일": the day of month only (the top line; the dialog keeps date and time). */
+        fun date(millis: Long, zone: ZoneId): String = DateTimeFormatter.ofPattern("d'일'").format(Instant.ofEpochMilli(millis).atZone(zone))
 
         /** A limit window that has not reset yet (its percent still counts). */
         private fun live(percent: Double?, resetsAt: Long?, nowMillis: Long): Boolean = percent != null && (resetsAt == null || resetsAt > nowMillis)
 
         /**
          * The line above the session list, short enough for 360dp:
-         * "Claude 주 78% · 리셋 12/31 | Codex 5h 34% · 주 12% · 리셋 12/30" with the HUD cache, else the local estimate
-         * "Claude 5h 1.2M · 5h 리셋 12/26(추정)". Resets show the date only (0.2.197+). Agents without data are left out; empty when none.
+         * "Claude 주 78% · 리셋 31일 | Codex 5h 34% · 주 12% · 리셋 30일" with the HUD cache, else the local estimate
+         * "Claude 5h 1.2M · 5h 리셋 26일(추정)". Resets show the day of month only (0.2.204+). Agents without data are left out; empty when none.
          */
         fun compact(u: AgentUsage, nowMillis: Long, zone: ZoneId): String {
             val parts = mutableListOf<String>()
