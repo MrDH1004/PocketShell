@@ -373,7 +373,7 @@ public class AgentUsageTests
     }
 
     [Fact]
-    public void CodexDropsWindowsAlreadyResetAndNullSecondary()
+    public void CodexShowsAWindowAlreadyResetAsZeroAndSkipsNullSecondary()
     {
         var line = TokenCount(new
         {
@@ -382,7 +382,155 @@ public class AgentUsageTests
         });
         var d = CodexUsage.ParseRateLimits(line, Now);
         Assert.NotNull(d);
-        Assert.Empty(d.Limits);
+        var l = Assert.Single(d.Limits);
+        Assert.Equal((0.0, 10080, (string?)null), (l.UsedPercent, l.WindowMinutes, l.ResetsAt));
+        Assert.Equal("rollout", d.Source);
+    }
+
+    // The shape of GET https://chatgpt.com/backend-api/wham/usage (ids and credit fields left out; no real values).
+    private static string WhamUsage(long reset, string secondary = "null") => $$"""
+        {"user_id":"user-test","account_id":"acct-test","plan_type":"pro",
+         "rate_limit":{"allowed":true,"limit_reached":false,
+          "primary_window":{"used_percent":4,"limit_window_seconds":604800,"reset_after_seconds":553283,"reset_at":{{reset}}},
+          "secondary_window":{{secondary}}},
+         "code_review_rate_limit":null,"additional_rate_limits":null,"credits":{"has_credits":false},"rate_limit_reached_type":null}
+        """;
+
+    [Fact]
+    public void CodexLiveResponseParses()
+    {
+        long reset = new DateTimeOffset(Now.AddDays(6)).ToUnixTimeSeconds();
+        long reset5h = new DateTimeOffset(Now.AddHours(2)).ToUnixTimeSeconds();
+        var d = CodexLiveUsage.Parse(WhamUsage(reset, $$"""{"used_percent":37,"limit_window_seconds":18000,"reset_after_seconds":7200,"reset_at":{{reset5h}}}"""), Now);
+        Assert.NotNull(d);
+        Assert.Equal(("pro", "live"), (d.Plan, d.Source));
+        Assert.Equal(2, d.Limits.Count);
+        Assert.Equal(("primary", 4.0, 10080), (d.Limits[0].Name, d.Limits[0].UsedPercent, d.Limits[0].WindowMinutes));
+        Assert.Equal(Pkshell.Core.Util.Ids.IsoUtc(DateTimeOffset.FromUnixTimeSeconds(reset).UtcDateTime), d.Limits[0].ResetsAt);
+        Assert.Equal(("secondary", 37.0, 300), (d.Limits[1].Name, d.Limits[1].UsedPercent, d.Limits[1].WindowMinutes));
+    }
+
+    [Fact]
+    public void CodexLiveOddResponsesAreNull()
+    {
+        Assert.Null(CodexLiveUsage.Parse("""{"plan_type":"free","rate_limit":null}""", Now));
+        Assert.Null(CodexLiveUsage.Parse("""{"plan_type":"pro","rate_limit":{"primary_window":null,"secondary_window":null}}""", Now));
+        Assert.Null(CodexLiveUsage.Parse("""{"detail":"Unauthorized"}""", Now));
+        Assert.Null(CodexLiveUsage.Parse("<html>", Now));
+    }
+
+    private sealed class FakeHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        public int Calls;
+        public HttpRequestMessage? LastRequest;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Calls++;
+            LastRequest = request;
+            return Task.FromResult(respond(request));
+        }
+    }
+
+    private static string CodexDirWithRollout(string tmp, double percent)
+    {
+        var dir = Directory.CreateDirectory(Path.Combine(tmp, "sessions", "2026", "12", "24")).FullName;
+        long reset = new DateTimeOffset(DateTime.UtcNow.AddDays(2)).ToUnixTimeSeconds();
+        File.WriteAllLines(Path.Combine(dir, "rollout-a.jsonl"), new[] { TokenCount(new { primary = new { used_percent = percent, window_minutes = 10080, resets_at = reset } }) });
+        return tmp;
+    }
+
+    private static void WriteAuth(string codexDir, string json) => File.WriteAllText(Path.Combine(codexDir, "auth.json"), json);
+
+    [Fact]
+    public async Task CodexLiveIsUsedWithTheLoginHeaders()
+    {
+        var tmp = Path.Combine(Path.GetTempPath(), "pkshell-codexlive-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            CodexDirWithRollout(tmp, 77);
+            WriteAuth(tmp, """{"auth_mode":"chatgpt","OPENAI_API_KEY":null,"tokens":{"id_token":"x","access_token":"test-access","refresh_token":"r","account_id":"acct-test"}}""");
+            long reset = new DateTimeOffset(DateTime.UtcNow.AddDays(6)).ToUnixTimeSeconds();
+            var h = new FakeHandler(_ => new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(WhamUsage(reset)) });
+            var svc = new AgentUsageService(() => Path.Combine(tmp, "noclaude"), () => tmp, new CodexLiveUsage(h));
+            var u = await svc.GetAsync();
+            Assert.NotNull(u.Codex);
+            Assert.Equal("live", u.Codex.Source);
+            Assert.Equal(4, Assert.Single(u.Codex.Limits).UsedPercent);
+            Assert.NotNull(h.LastRequest);
+            Assert.Equal(CodexLiveUsage.Url, h.LastRequest.RequestUri?.ToString());
+            Assert.Equal("Bearer test-access", h.LastRequest.Headers.Authorization?.ToString());
+            Assert.Equal("acct-test", Assert.Single(h.LastRequest.Headers.GetValues("chatgpt-account-id")));
+        }
+        finally { Directory.Delete(tmp, true); }
+    }
+
+    [Fact]
+    public async Task CodexLiveFailureFallsBackToTheRolloutAndBacksOff()
+    {
+        var tmp = Path.Combine(Path.GetTempPath(), "pkshell-codexlive-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            CodexDirWithRollout(tmp, 77);
+            WriteAuth(tmp, """{"auth_mode":"chatgpt","tokens":{"access_token":"expired","account_id":"acct-test"}}""");
+            var h = new FakeHandler(_ => new HttpResponseMessage(System.Net.HttpStatusCode.Unauthorized));
+            var live = new CodexLiveUsage(h);
+            var now = DateTime.UtcNow;
+            Assert.Null(await live.GetAsync(tmp, now));
+            Assert.Equal("HTTP 401", live.LastError);
+            Assert.Null(await live.GetAsync(tmp, now.AddMinutes(1)));
+            Assert.Equal(1, h.Calls); // backing off: no second request
+            Assert.Null(await live.GetAsync(tmp, now.AddMinutes(6)));
+            Assert.Equal(2, h.Calls);
+            Assert.Null(await live.GetAsync(tmp, now.AddMinutes(12)));
+            Assert.Equal(2, h.Calls); // the wait doubled to 10 min
+
+            var svc = new AgentUsageService(() => Path.Combine(tmp, "noclaude"), () => tmp, new CodexLiveUsage(h));
+            var u = await svc.GetAsync();
+            Assert.NotNull(u.Codex);
+            Assert.Equal("rollout", u.Codex.Source);
+            Assert.Equal(77, Assert.Single(u.Codex.Limits).UsedPercent);
+        }
+        finally { Directory.Delete(tmp, true); }
+    }
+
+    [Theory]
+    [InlineData(null, "no auth.json")]
+    [InlineData("""{"auth_mode":"apikey","OPENAI_API_KEY":"sk-test"}""", "API-key login (no ChatGPT plan)")]
+    [InlineData("""{"auth_mode":"chatgpt","tokens":{"refresh_token":"r"}}""", "no ChatGPT login in auth.json")]
+    [InlineData("not json", "auth.json format")]
+    public async Task CodexLiveWithoutAChatGptLoginSendsNothing(string? auth, string reason)
+    {
+        var tmp = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "pkshell-codexlive-" + Guid.NewGuid().ToString("N"))).FullName;
+        try
+        {
+            if (auth != null) WriteAuth(tmp, auth);
+            var h = new FakeHandler(_ => throw new InvalidOperationException("no request expected"));
+            var live = new CodexLiveUsage(h);
+            Assert.Null(await live.GetAsync(tmp, DateTime.UtcNow));
+            Assert.Equal(reason, live.LastError);
+            Assert.Equal(0, h.Calls);
+        }
+        finally { Directory.Delete(tmp, true); }
+    }
+
+    [Fact]
+    public async Task CodexLiveNetworkErrorAndTimeoutAreFailures()
+    {
+        var tmp = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "pkshell-codexlive-" + Guid.NewGuid().ToString("N"))).FullName;
+        try
+        {
+            WriteAuth(tmp, """{"tokens":{"access_token":"a"}}""");
+            var down = new CodexLiveUsage(new FakeHandler(_ => throw new HttpRequestException("down")));
+            Assert.Null(await down.GetAsync(tmp, DateTime.UtcNow));
+            Assert.StartsWith("network", down.LastError);
+            var slow = new CodexLiveUsage(new FakeHandler(_ => throw new TaskCanceledException()));
+            Assert.Null(await slow.GetAsync(tmp, DateTime.UtcNow));
+            Assert.Equal("timeout", slow.LastError);
+            var odd = new CodexLiveUsage(new FakeHandler(_ => new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent("{\"rate_limit\":null}") }));
+            Assert.Null(await odd.GetAsync(tmp, DateTime.UtcNow));
+            Assert.Equal("unexpected response format", odd.LastError);
+        }
+        finally { Directory.Delete(tmp, true); }
     }
 
     [Fact]

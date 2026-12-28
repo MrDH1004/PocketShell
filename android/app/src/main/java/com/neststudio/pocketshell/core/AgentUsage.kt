@@ -37,7 +37,8 @@ data class ClaudeUsage(val today: TokenCounts, val window: ClaudeWindow?, val li
 /** One Codex plan limit: [windowMinutes] 300 = 5 hours, 10080 = a week. */
 data class CodexLimit(val usedPercent: Double, val windowMinutes: Int, val resetsAtMillis: Long?)
 
-data class CodexUsage(val limits: List<CodexLimit>, val plan: String?, val atMillis: Long?)
+/** [source] "live" = the PC asked OpenAI (host ≥ 0.2.203), else "rollout" = the last Codex reply's numbers. */
+data class CodexUsage(val limits: List<CodexLimit>, val plan: String?, val atMillis: Long?, val source: String? = null)
 
 /** `GET /api/usage` (host ≥ 0.2.193). An agent the PC has no data for is null. */
 data class AgentUsage(val claude: ClaudeUsage?, val codex: CodexUsage?) {
@@ -61,7 +62,7 @@ data class AgentUsage(val claude: ClaudeUsage?, val codex: CodexUsage?) {
                     val p = l.optDouble("usedPercent")
                     if (p.isNaN()) null else CodexLimit(p.coerceIn(0.0, 100.0), l.optInt("windowMinutes", 0), iso(l.optString("resetsAt")))
                 }
-                CodexUsage(limits, x.optString("plan").ifBlank { null }, iso(x.optString("at")))
+                CodexUsage(limits, x.optString("plan").ifBlank { null }, iso(x.optString("at")), x.optString("source").ifBlank { null })
             }
             return AgentUsage(c, x)
         }
@@ -205,7 +206,9 @@ data class AgentUsage(val claude: ClaudeUsage?, val codex: CodexUsage?) {
                     l.resetsAtMillis?.let { append(" · 리셋 ").append(time(it, nowMillis, zone)) }
                     append('\n')
                 }
-                u.codex?.atMillis?.let { append("마지막 Codex 응답 ").append(time(it, nowMillis, zone)).append(" 기준\n") }
+                u.codex?.atMillis?.let {
+                    append(if (u.codex.source == "live") "OpenAI 조회 " else "마지막 Codex 응답 ").append(time(it, nowMillis, zone)).append(" 기준\n")
+                }
             }
         }.trimEnd()
 

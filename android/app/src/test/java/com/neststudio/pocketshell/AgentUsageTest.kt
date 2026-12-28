@@ -84,6 +84,18 @@ class AgentUsageTest {
     }
 
     @Test
+    fun codexResetWindowStaysAsZeroAndLiveSourceIsNamed() {
+        // The PC sends a window that reset with no new data as 0% without a reset time (0.2.203+): the line stays.
+        val reset = AgentUsage.parse("""{"codex":{"limits":[{"usedPercent":0,"windowMinutes":10080}],"source":"rollout","at":"2026-12-24T01:00:00Z"}}""")
+        assertEquals("Codex 주 0%", AgentUsage.compact(reset, now, zone))
+        assertTrue(AgentUsage.detail(reset, now, zone).contains("마지막 Codex 응답"))
+        val live = AgentUsage.parse("""{"codex":{"limits":[{"usedPercent":4,"windowMinutes":10080,"resetsAt":"2027-01-04T00:14:23Z"}],"plan":"pro","source":"live","at":"2026-12-26T02:00:00Z"}}""")
+        assertEquals("Codex 주 4% · 리셋 1/4", AgentUsage.compact(live, now, zone))
+        val d = AgentUsage.detail(live, now, zone)
+        assertTrue(d, d.contains("OpenAI 조회 11:00 기준"))
+    }
+
+    @Test
     fun detailSaysWhatIsEstimated() {
         val d = AgentUsage.detail(AgentUsage.parse(json), now, zone)
         assertTrue(d, d.contains("5h 리셋 14:00 (추정)"))

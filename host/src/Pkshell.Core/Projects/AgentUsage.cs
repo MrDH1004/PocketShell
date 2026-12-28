@@ -81,8 +81,10 @@ public sealed class CodexUsageDto
 {
     public List<CodexLimitDto> Limits { get; set; } = new();
     public string? Plan { get; set; }
-    /// <summary>When Codex wrote these numbers (ISO UTC): they are as of the last Codex reply.</summary>
+    /// <summary>When these numbers were current (ISO UTC): the live fetch, or the last Codex reply for "rollout".</summary>
     public string? At { get; set; }
+    /// <summary>"live" (OpenAI's usage endpoint) or "rollout" (the newest local Codex session file).</summary>
+    public string Source { get; set; } = CodexUsage.SourceRollout;
 }
 
 public sealed class UsageDto
@@ -470,10 +472,11 @@ public static class ClaudeHudUsage
 /// <summary>Codex plan limits: the <c>rate_limits</c> of the newest <c>token_count</c> event in the rollouts.</summary>
 public static class CodexUsage
 {
+    public const string SourceRollout = "rollout";
     private const int TailBytes = 2 << 20;
     private const int FilesToTry = 3;
 
-    /// <summary>Limits from the most recently written rollouts (tail only), windows already reset dropped. Null when none.</summary>
+    /// <summary>Limits from the most recently written rollouts (tail only), windows already reset shown as 0% with no reset time. Null when none.</summary>
     public static CodexUsageDto? Latest(string codexDir, DateTime nowUtc)
     {
         var root = Path.Combine(codexDir, "sessions");
@@ -512,7 +515,8 @@ public static class CodexUsage
 
     /// <summary>
     /// A token_count event line → its limits; null when the line is not one or has no rate_limits (older Codex).
-    /// A window whose reset time has passed is left out (its percent is from before the reset).
+    /// A window whose reset time has passed shows 0% with no reset time (its percent was from before the reset; the next
+    /// reset is unknown until Codex runs again).
     /// </summary>
     public static CodexUsageDto? ParseRateLimits(string line, DateTime nowUtc)
     {
@@ -543,14 +547,159 @@ public static class CodexUsage
                 if (w.TryGetProperty("resets_at", out var ra) && ra.ValueKind == JsonValueKind.Number && ra.TryGetInt64(out var sec))
                 {
                     var reset = DateTimeOffset.FromUnixTimeSeconds(sec).UtcDateTime;
-                    if (reset <= nowUtc) continue;
-                    limit.ResetsAt = Util.Ids.IsoUtc(reset);
+                    if (reset <= nowUtc) limit.UsedPercent = 0;
+                    else limit.ResetsAt = Util.Ids.IsoUtc(reset);
                 }
                 dto.Limits.Add(limit);
             }
             return dto;
         }
         catch (Exception ex) when (ex is JsonException or ArgumentOutOfRangeException or FormatException) { return null; }
+    }
+}
+
+/// <summary>
+/// Codex plan limits straight from OpenAI, as Codex CLI's <c>/status</c> gets them (codex-rs backend-client
+/// <c>rate_limit_status_url</c>): <c>GET https://chatgpt.com/backend-api/wham/usage</c> with the ChatGPT login of
+/// <c>&lt;codex&gt;\auth.json</c> (<c>Authorization: Bearer tokens.access_token</c>, <c>chatgpt-account-id: tokens.account_id</c>).
+/// auth.json is only read (never refreshed or written) and the token is never logged. A result is kept for
+/// <see cref="Ttl"/>; after a failure the next try waits <see cref="Ttl"/>, doubling up to <see cref="MaxBackoff"/>.
+/// </summary>
+public sealed class CodexLiveUsage
+{
+    public const string SourceName = "live";
+    public const string Url = "https://chatgpt.com/backend-api/wham/usage";
+    public static readonly TimeSpan Ttl = TimeSpan.FromMinutes(5);
+    public static readonly TimeSpan MaxBackoff = TimeSpan.FromMinutes(60);
+    private const int MaxAuthBytes = 64 << 10;
+    private const int MaxBodyBytes = 256 << 10;
+
+    private readonly HttpClient _http;
+    private CodexUsageDto? _last;
+    private DateTime _lastAt;
+    private DateTime _nextTry;
+    private TimeSpan _backoff = Ttl;
+
+    /// <summary>Why the last try failed (no secrets), null after a success.</summary>
+    public string? LastError { get; private set; }
+
+    public CodexLiveUsage(HttpMessageHandler? handler = null)
+    {
+        _http = handler == null ? new HttpClient() : new HttpClient(handler, disposeHandler: false);
+        _http.Timeout = TimeSpan.FromSeconds(5);
+    }
+
+    /// <summary>The live limits, from cache within <see cref="Ttl"/>; null when unavailable (see <see cref="LastError"/>).</summary>
+    public async Task<CodexUsageDto?> GetAsync(string codexDir, DateTime nowUtc)
+    {
+        if (_last != null && nowUtc - _lastAt < Ttl) return _last;
+        if (nowUtc < _nextTry) return null;
+        string? error;
+        CodexUsageDto? dto = null;
+        if (ReadAuth(Path.Combine(codexDir, "auth.json"), out var token, out var account, out error))
+        {
+            try
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Get, Url);
+                req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+                if (!string.IsNullOrEmpty(account)) req.Headers.TryAddWithoutValidation("chatgpt-account-id", account);
+                req.Headers.TryAddWithoutValidation("User-Agent", "codex-cli");
+                using var res = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
+                if (!res.IsSuccessStatusCode) error = "HTTP " + (int)res.StatusCode;
+                else if (res.Content.Headers.ContentLength > MaxBodyBytes) error = "response too large";
+                else
+                {
+                    var body = await res.Content.ReadAsStringAsync().ConfigureAwait(false);
+                    dto = body.Length > MaxBodyBytes ? null : Parse(body, nowUtc);
+                    if (dto == null) error = "unexpected response format";
+                }
+            }
+            catch (TaskCanceledException) { error = "timeout"; }
+            catch (HttpRequestException ex) { error = "network: " + (ex.HttpRequestError == HttpRequestError.Unknown ? ex.GetType().Name : ex.HttpRequestError.ToString()); }
+        }
+        if (dto != null)
+        {
+            _last = dto;
+            _lastAt = nowUtc;
+            _backoff = Ttl;
+            LastError = null;
+            return dto;
+        }
+        _last = null;
+        LastError = error;
+        _nextTry = nowUtc + _backoff;
+        _backoff = TimeSpan.FromTicks(Math.Min(_backoff.Ticks * 2, MaxBackoff.Ticks));
+        return null;
+    }
+
+    /// <summary>The ChatGPT login's access token and account id; false (with a reason) for no file, an API-key login, or an odd file.</summary>
+    private static bool ReadAuth(string path, out string token, out string? account, out string? error)
+    {
+        token = "";
+        account = null;
+        try
+        {
+            var info = new FileInfo(path);
+            if (!info.Exists) { error = "no auth.json"; return false; }
+            if (info.Length > MaxAuthBytes) { error = "auth.json too large"; return false; }
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var doc = JsonDocument.Parse(fs);
+            var r = doc.RootElement;
+            if (r.ValueKind != JsonValueKind.Object) { error = "auth.json format"; return false; }
+            if (r.TryGetProperty("auth_mode", out var mode) && mode.ValueKind == JsonValueKind.String
+                && string.Equals(mode.GetString(), "apikey", StringComparison.OrdinalIgnoreCase)) { error = "API-key login (no ChatGPT plan)"; return false; }
+            if (!r.TryGetProperty("tokens", out var t) || t.ValueKind != JsonValueKind.Object
+                || !t.TryGetProperty("access_token", out var at) || at.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(at.GetString()))
+            { error = "no ChatGPT login in auth.json"; return false; }
+            token = at.GetString()!.Trim();
+            account = t.TryGetProperty("account_id", out var ac) && ac.ValueKind == JsonValueKind.String ? ac.GetString() : null;
+            error = null;
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { error = "auth.json unreadable"; return false; }
+        catch (JsonException) { error = "auth.json format"; return false; }
+    }
+
+    /// <summary>
+    /// The usage response (<c>{plan_type, rate_limit:{primary_window, secondary_window:{used_percent, limit_window_seconds,
+    /// reset_at}}}</c>, codex-backend-openapi-models <c>RateLimitStatusPayload</c>) → limits; null when there is no window.
+    /// A window whose reset has passed shows 0% with no reset time, as for the rollouts.
+    /// </summary>
+    public static CodexUsageDto? Parse(string json, DateTime nowUtc)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            var r = doc.RootElement;
+            if (r.ValueKind != JsonValueKind.Object || !r.TryGetProperty("rate_limit", out var rl) || rl.ValueKind != JsonValueKind.Object) return null;
+            var dto = new CodexUsageDto
+            {
+                Plan = r.TryGetProperty("plan_type", out var pt) && pt.ValueKind == JsonValueKind.String ? pt.GetString() : null,
+                At = Util.Ids.IsoUtc(nowUtc),
+                Source = SourceName,
+            };
+            foreach (var name in new[] { "primary", "secondary" })
+            {
+                if (!rl.TryGetProperty(name + "_window", out var w) || w.ValueKind != JsonValueKind.Object) continue;
+                if (!w.TryGetProperty("used_percent", out var up) || up.ValueKind != JsonValueKind.Number || !up.TryGetDouble(out var pct) || !double.IsFinite(pct)) continue;
+                long secs = w.TryGetProperty("limit_window_seconds", out var ws) && ws.ValueKind == JsonValueKind.Number && ws.TryGetInt64(out var s) ? s : 0;
+                var limit = new CodexLimitDto
+                {
+                    Name = name,
+                    UsedPercent = Math.Clamp(pct, 0, 100),
+                    WindowMinutes = secs > 0 ? (int)Math.Min(int.MaxValue, (secs + 59) / 60) : 0, // codex-rs window_minutes_from_seconds
+                };
+                if (w.TryGetProperty("reset_at", out var ra) && ra.ValueKind == JsonValueKind.Number && ra.TryGetInt64(out var sec) && sec > 0)
+                {
+                    var reset = DateTimeOffset.FromUnixTimeSeconds(sec).UtcDateTime;
+                    if (reset <= nowUtc) limit.UsedPercent = 0;
+                    else limit.ResetsAt = Util.Ids.IsoUtc(reset);
+                }
+                dto.Limits.Add(limit);
+            }
+            return dto.Limits.Count > 0 ? dto : null;
+        }
+        catch (Exception ex) when (ex is JsonException or ArgumentOutOfRangeException) { return null; }
     }
 }
 
@@ -566,11 +715,14 @@ public sealed class AgentUsageService
     private UsageDto? _last;
     private DateTime _lastAt;
     private readonly Func<string> _claudeDir, _codexDir;
+    private readonly CodexLiveUsage _codexLive;
+    private string? _codexLogged;
 
-    public AgentUsageService(Func<string> claudeDir, Func<string> codexDir)
+    public AgentUsageService(Func<string> claudeDir, Func<string> codexDir, CodexLiveUsage? codexLive = null)
     {
         _claudeDir = claudeDir;
         _codexDir = codexDir;
+        _codexLive = codexLive ?? new CodexLiveUsage();
     }
 
     public async Task<UsageDto> GetAsync()
@@ -580,14 +732,15 @@ public sealed class AgentUsageService
         {
             var now = DateTime.UtcNow;
             if (_last != null && now - _lastAt < Ttl) return _last;
-            _last = await Task.Run(() => Compute(now)).ConfigureAwait(false);
+            var live = await _codexLive.GetAsync(_codexDir(), now).ConfigureAwait(false);
+            _last = await Task.Run(() => Compute(now, live)).ConfigureAwait(false);
             _lastAt = now;
             return _last;
         }
         finally { _gate.Release(); }
     }
 
-    private UsageDto Compute(DateTime nowUtc)
+    private UsageDto Compute(DateTime nowUtc, CodexUsageDto? live)
     {
         var sw = Stopwatch.StartNew();
         var entries = _claude.Scan(_claudeDir(), nowUtc);
@@ -598,7 +751,14 @@ public sealed class AgentUsageService
             claude ??= new ClaudeUsageDto();
             claude.Limits = limits;
         }
-        var codex = CodexUsage.Latest(_codexDir(), nowUtc);
+        var codex = live ?? CodexUsage.Latest(_codexDir(), nowUtc);
+        // Logged when the source or the failure reason changes (not every 45 s).
+        var how = live != null ? "live" : $"{(codex != null ? "rollout" : "none")} (live failed: {_codexLive.LastError})";
+        if (how != _codexLogged)
+        {
+            Util.Log.Info("usage: codex source " + how);
+            _codexLogged = how;
+        }
         if (sw.ElapsedMilliseconds > 500 || _last == null)
             Util.Log.Info($"usage: scanned in {sw.ElapsedMilliseconds} ms (claude {claudeMs} ms, {_claude.LastBytesRead / 1048576.0:F1} MB read, {entries.Count} entries)");
         return new UsageDto { Claude = claude, Codex = codex, At = Util.Ids.IsoUtc(nowUtc) };
