@@ -118,16 +118,19 @@ data class AgentUsage(val claude: ClaudeUsage?, val codex: CodexUsage?) {
             return DateTimeFormatter.ofPattern(if (t.toLocalDate() == today) "HH:mm" else "M/d HH:mm").format(t)
         }
 
-        /** "31일": the day of month only (the top line; the dialog keeps date and time). */
-        fun date(millis: Long, zone: ZoneId): String = DateTimeFormatter.ofPattern("d'일'").format(Instant.ofEpochMilli(millis).atZone(zone))
+        /** "31일(목)": day of month and Korean weekday, whatever the phone locale (the top line; the dialog keeps date and time). */
+        fun date(millis: Long, zone: ZoneId): String {
+            val d = Instant.ofEpochMilli(millis).atZone(zone)
+            return "${d.dayOfMonth}일(${"월화수목금토일"[d.dayOfWeek.value - 1]})"
+        }
 
         /** A limit window that has not reset yet (its percent still counts). */
         private fun live(percent: Double?, resetsAt: Long?, nowMillis: Long): Boolean = percent != null && (resetsAt == null || resetsAt > nowMillis)
 
         /**
          * The line above the session list, short enough for 360dp:
-         * "Claude 주 78% · 리셋 31일 | Codex 5h 34% · 주 12% · 리셋 30일" with the HUD cache, else the local estimate
-         * "Claude 5h 1.2M · 5h 리셋 26일(추정)". Resets show the day of month only (0.2.204+). Agents without data are left out; empty when none.
+         * "Claude 주 78% · 리셋 31일(목) | Codex 5h 34% · 주 12% · 리셋 30일(수)" with the HUD cache, else the local estimate
+         * "Claude 5h 1.2M · 5h 리셋 26일(토) 추정". Resets show day of month and weekday (0.2.205+). Agents without data are left out; empty when none.
          */
         fun compact(u: AgentUsage, nowMillis: Long, zone: ZoneId): String {
             val parts = mutableListOf<String>()
@@ -145,7 +148,7 @@ data class AgentUsage(val claude: ClaudeUsage?, val codex: CodexUsage?) {
                     reset?.let { p += "리셋 ${date(it, zone)}" }
                     "Claude " + p.joinToString(" · ")
                 } else if (w != null && w.endMillis > nowMillis) {
-                    "Claude 5h ${tokens(w.tokens.total)} · 5h 리셋 ${date(w.endMillis, zone)}(추정)"
+                    "Claude 5h ${tokens(w.tokens.total)} · 5h 리셋 ${date(w.endMillis, zone)} 추정"
                 } else {
                     "Claude 오늘 ${tokens(c.today.total)}"
                 }
