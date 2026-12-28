@@ -1550,21 +1550,69 @@ class TerminalActivity : AppCompatActivity() {
         session.write(bytes, 0, bytes.size)
     }
 
+    /**
+     * Long-pressed link: a PC file path, or a web address of an image / document, opens in the app's viewer ("열기");
+     * other web addresses go to the 로컬창 as before. A relative path is resolved against the session's folder.
+     */
     private fun showLinkActions(url: String) {
-        val items = arrayOf(getString(R.string.term_link_open_local), getString(R.string.term_link_copy))
+        if (com.neststudio.pocketshell.core.LinkTargets.needsFolder(url)) {
+            withSessionFolder { cwd -> com.neststudio.pocketshell.core.LinkTargets.classify(url, cwd)?.let { showLinkActions(url, it) } }
+        } else {
+            com.neststudio.pocketshell.core.LinkTargets.classify(url, null)?.let { showLinkActions(url, it) }
+        }
+    }
+
+    private fun showLinkActions(text: String, target: com.neststudio.pocketshell.core.LinkTarget) {
+        fun copy() {
+            getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("url", text))
+            Toast.makeText(this, R.string.term_link_copied, Toast.LENGTH_SHORT).show()
+        }
+        val actions: List<Pair<Int, () -> Unit>> = when (target) {
+            is com.neststudio.pocketshell.core.LinkTarget.Web ->
+                listOf(R.string.term_link_open_local to { openLocal(target.url) }, R.string.term_link_copy to ::copy)
+            is com.neststudio.pocketshell.core.LinkTarget.WebFile -> listOf(
+                R.string.term_link_open to { openLink(target.url) },
+                R.string.term_link_open_local to { openLocal(target.url) },
+                R.string.term_link_copy to ::copy,
+            )
+            is com.neststudio.pocketshell.core.LinkTarget.PcFile ->
+                listOf(R.string.term_link_open to { openPcFile(target.path) }, R.string.term_link_copy_path to ::copy)
+        }
         androidx.appcompat.app.AlertDialog.Builder(this)
-            .setTitle(url)
-            .setItems(items) { _, which ->
-                when (which) {
-                    0 -> openLocal(url)
-                    1 -> {
-                        getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("url", url))
-                        Toast.makeText(this, R.string.term_link_copied, Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
+            .setTitle(text)
+            .setItems(actions.map { getString(it.first) }.toTypedArray()) { _, which -> actions[which].second() }
             .setNegativeButton(R.string.cancel, null)
             .show()
+    }
+
+    /** A web address: an image / document in the app's viewer (fetched through the PC), anything else in the 로컬창. */
+    private fun openLink(url: String) {
+        val t = com.neststudio.pocketshell.core.LinkTargets.classify(url, null)
+        if (t !is com.neststudio.pocketshell.core.LinkTarget.WebFile) return openLocal(url)
+        uiPrefs.linkHistory = com.neststudio.pocketshell.core.LinkHistory.add(uiPrefs.linkHistory, url)
+        startActivity(FileViewerActivity.webIntent(this, url, t.name))
+    }
+
+    /** A PC file in its viewer (a folder: the file browser); a short message when the PC has no such file. */
+    private fun openPcFile(path: String) {
+        val a = api ?: return
+        val folder = com.neststudio.pocketshell.core.PcPath.parentOrTop(path)
+        val name = com.neststudio.pocketshell.core.PcPath.name(path)
+        lifecycleScope.launch {
+            val entry = try {
+                if (folder.isEmpty()) null else a.listFiles(folder).entries.firstOrNull { it.name.equals(name, ignoreCase = true) }
+            } catch (e: IOException) {
+                Log.w(TAG, "link file", e)
+                null
+            } catch (e: org.json.JSONException) {
+                null
+            }
+            when {
+                entry == null -> Toast.makeText(this@TerminalActivity, getString(R.string.term_link_no_file, path), Toast.LENGTH_LONG).show()
+                entry.dir -> startActivity(FileBrowserActivity.intent(this@TerminalActivity, path, entry.name))
+                else -> FileViewerActivity.open(this@TerminalActivity, com.neststudio.pocketshell.core.PcPath.child(folder, entry.name), entry.name, entry.size)
+            }
+        }
     }
 
     /** Opens [url] in the web view through the PC and puts it at the top of the address history. */
@@ -1593,7 +1641,7 @@ class TerminalActivity : AppCompatActivity() {
                 val url = getItem(position) ?: return row
                 row.setOnClickListener {
                     dialog.dismiss()
-                    openLocal(url)
+                    openLink(url)
                 }
                 row.setOnLongClickListener {
                     removeLink(this, url, dialog)

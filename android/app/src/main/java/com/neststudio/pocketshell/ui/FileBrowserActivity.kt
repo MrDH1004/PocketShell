@@ -493,11 +493,7 @@ class FileBrowserActivity : AppCompatActivity() {
     }
 
     private fun preview(e: FileEntry) {
-        val path = PcPath.child(current, e.name)
-        startActivity(
-            if (FilePreview.isVideo(e.name)) VideoPlayerActivity.intent(this, path, e.name, e.size)
-            else FileViewerActivity.intent(this, path, e.name, e.size),
-        )
+        FileViewerActivity.open(this, PcPath.child(current, e.name), e.name, e.size)
     }
 
     /** Bottom action sheet for a long-pressed entry. */

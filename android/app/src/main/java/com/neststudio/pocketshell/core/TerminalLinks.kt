@@ -1,8 +1,10 @@
 package com.neststudio.pocketshell.core
 
 /**
- * Web addresses in terminal text, for long-press: `https://…`, and bare dev-server addresses such as
- * `localhost:5173`, `127.0.0.1:8000/docs` or `0.0.0.0:3000` (opened as http, 0.0.0.0 as localhost).
+ * Links in terminal text, for long-press: `https://…`, bare dev-server addresses such as `localhost:5173`,
+ * `127.0.0.1:8000/docs` or `0.0.0.0:3000` (opened as http, 0.0.0.0 as localhost), and PC file paths (kept as written,
+ * see [LinkTargets]): Windows absolute paths (`C:\a\b.md`, `D:/x.png:12`), and relative ones with a known file type
+ * (`src/app.kt:40`, `.\docs\a.md`, or a bare `README.md` / `shot.png` for documents and images).
  */
 object TerminalLinks {
     private val URL = Regex("""https?://[^\s'"<>`]+""", RegexOption.IGNORE_CASE)
@@ -11,6 +13,28 @@ object TerminalLinks {
         RegexOption.IGNORE_CASE,
     )
     private const val TRAILING = ".,;:!?'\"…>"
+
+    private val WIN_PATH = Regex("""(?<![\w\\/])[A-Za-z]:[\\/][^\s'"<>`|*?:]+(?::\d+(?::\d+)?)?""")
+
+    /** File types a bare name (no folder) is a link for: documents, images, videos. */
+    private val NAME_TYPES = setOf(
+        "md", "markdown", "txt", "log", "csv", "pdf", "png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "heif",
+        "mp4", "mov", "mkv", "webm",
+    )
+
+    /** More types a relative path with a folder (`src/app.kt`) is a link for. */
+    private val PATH_TYPES = NAME_TYPES + setOf(
+        "kt", "kts", "java", "cs", "py", "js", "mjs", "ts", "tsx", "jsx", "json", "yaml", "yml", "toml", "xml", "html",
+        "css", "c", "h", "cpp", "hpp", "go", "rs", "rb", "php", "sh", "ps1", "bat", "cmd", "sql", "gradle", "ini", "cfg",
+        "conf", "svg",
+    )
+    private const val NAME_CHARS = """\w\-가-힣"""
+    private val REL_PATH = Regex(
+        """(?<![\w./\\:@가-힣-])(?:\.{1,2}[\\/])?(?:[$NAME_CHARS.]+[\\/])*[$NAME_CHARS][$NAME_CHARS.]*\.([A-Za-z0-9]{1,8})(?::\d+(?::\d+)?)?(?![\w\\/가-힣-]|\.\w)""",
+    )
+
+    /** True when [link] (from [all]) is a web address rather than a PC file path. */
+    fun isWeb(link: String): Boolean = link.startsWith("http://", true) || link.startsWith("https://", true)
 
     data class Link(val start: Int, val end: Int, val url: String)
 
@@ -22,7 +46,17 @@ object TerminalLinks {
             if (found.any { m.range.first in it.start until it.end }) continue
             found += trimmed(m.range.first, m.value)
         }
-        return found.sortedBy { it.start }.map { it.copy(url = normalize(it.url)) }
+        val web = found.map { it.copy(url = normalize(it.url)) }
+        val files = mutableListOf<Link>()
+        fun overlaps(r: IntRange) = (web + files).any { r.first < it.end && it.start <= r.last }
+        for (m in WIN_PATH.findAll(text)) if (!overlaps(m.range)) files += trimmed(m.range.first, m.value)
+        for (m in REL_PATH.findAll(text)) {
+            if (overlaps(m.range)) continue
+            val ext = m.groupValues[1].lowercase()
+            val hasFolder = m.value.contains('/') || m.value.contains('\\')
+            if (ext in (if (hasFolder) PATH_TYPES else NAME_TYPES)) files += trimmed(m.range.first, m.value)
+        }
+        return (web + files).sortedBy { it.start }
     }
 
     /**
@@ -148,5 +182,71 @@ object TerminalLinks {
     private fun normalize(url: String): String {
         val withScheme = if (url.startsWith("http://", true) || url.startsWith("https://", true)) url else "http://$url"
         return withScheme.replaceFirst(Regex("""^(https?://)0\.0\.0\.0(?=[:/]|$)""", RegexOption.IGNORE_CASE), "$1localhost")
+    }
+}
+
+/** What opening a terminal link does. */
+sealed interface LinkTarget {
+    /** A PC file or folder (absolute Windows path), with the `:line` the link carried. */
+    data class PcFile(val path: String, val line: Int?) : LinkTarget
+
+    /** A web address of an image or document: shown in the app's viewer, fetched through the PC. */
+    data class WebFile(val url: String, val name: String) : LinkTarget
+
+    /** Any other web address: the 로컬창. */
+    data class Web(val url: String) : LinkTarget
+}
+
+object LinkTargets {
+    /** Web files the viewer shows (images, PDF, text documents); a page (`.html`, no extension) stays in the 로컬창. */
+    private val WEB_FILES = setOf(
+        "png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "heif", "pdf", "md", "markdown", "txt", "log", "csv",
+    )
+    private val LINE = Regex(""":(\d+)(?::\d+)?$""")
+    private val DRIVE = Regex("""^[A-Za-z]:\\""")
+
+    /**
+     * [link] from [TerminalLinks.all]; a relative file path is resolved against [cwd] (the session's folder). Null
+     * for a relative path without [cwd].
+     */
+    fun classify(link: String, cwd: String?): LinkTarget? {
+        if (TerminalLinks.isWeb(link)) return webFileName(link)?.let { LinkTarget.WebFile(link, it) } ?: LinkTarget.Web(link)
+        val m = LINE.find(link)
+        val bare = if (m != null) link.substring(0, m.range.first) else link
+        val path = resolve(bare, cwd) ?: return null
+        return LinkTarget.PcFile(path, m?.groupValues?.get(1)?.toIntOrNull())
+    }
+
+    /** True when [link] needs the session's folder to [classify] (a relative file path). */
+    fun needsFolder(link: String): Boolean =
+        !TerminalLinks.isWeb(link) && !DRIVE.containsMatchIn(link.replace('/', '\\'))
+
+    /** The file name of a web address that points at an image or document, else null. */
+    internal fun webFileName(url: String): String? {
+        val path = url.substringAfter("://").substringBefore('#').substringBefore('?')
+        if (!path.contains('/')) return null
+        val name = runCatching { java.net.URLDecoder.decode(path.substringAfterLast('/').replace("+", "%2B"), "UTF-8") }
+            .getOrNull() ?: return null
+        return name.takeIf { FilePreview.extension(it) in WEB_FILES }
+    }
+
+    /** [path] as an absolute Windows path (`.` and `..` folded), relative ones under [cwd]. */
+    internal fun resolve(path: String, cwd: String?): String? {
+        val p = path.replace('/', '\\')
+        val full = when {
+            DRIVE.containsMatchIn(p) -> p
+            cwd.isNullOrBlank() || !DRIVE.containsMatchIn(cwd.replace('/', '\\') + "\\") -> return null
+            else -> cwd.replace('/', '\\').trimEnd('\\') + "\\" + p
+        }
+        val drive = full.substring(0, 2)
+        val parts = ArrayDeque<String>()
+        for (seg in full.substring(3).split('\\')) {
+            when (seg) {
+                "", "." -> {}
+                ".." -> parts.removeLastOrNull()
+                else -> parts.addLast(seg)
+            }
+        }
+        return "$drive\\" + parts.joinToString("\\")
     }
 }

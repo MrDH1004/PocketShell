@@ -8,10 +8,14 @@ import android.graphics.pdf.PdfRenderer
 import android.graphics.Typeface
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
+import android.view.GestureDetector
+import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -27,7 +31,11 @@ import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.appbar.MaterialToolbar
 import com.neststudio.pocketshell.PkshellApp
 import com.neststudio.pocketshell.R
+import com.neststudio.pocketshell.core.FileEntry
 import com.neststudio.pocketshell.core.FilePreview
+import com.neststudio.pocketshell.core.FileSort
+import com.neststudio.pocketshell.core.ImageNav
+import com.neststudio.pocketshell.core.PcPath
 import com.neststudio.pocketshell.core.PreviewKind
 import com.neststudio.pocketshell.core.EditRefusal
 import com.neststudio.pocketshell.core.EditSession
@@ -35,6 +43,7 @@ import com.neststudio.pocketshell.core.Sha256
 import com.neststudio.pocketshell.core.TextEdit
 import com.neststudio.pocketshell.net.ApiClient
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -44,13 +53,19 @@ import java.io.IOException
 /**
  * Preview of a PC file: text (UTF-8 / CP949), image or PDF; anything else offers a download. UTF-8 text up to 1 MB can
  * be edited and saved back (BOM and line endings kept; the PC refuses the save when its file changed since loading).
+ * With a web address ([webIntent], a terminal link to an image or document) the file is fetched through the PC
+ * instead: view only (no download, edit or prev / next).
  */
 class FileViewerActivity : AppCompatActivity() {
 
     private lateinit var api: ApiClient
     private lateinit var path: String
     private lateinit var name: String
+    /** Web address shown instead of a PC file (fetched through the PC), or null. */
+    private var url: String? = null
+    private var webProxy: com.neststudio.pocketshell.net.LocalWebProxy? = null
     private lateinit var body: FrameLayout
+    private lateinit var stage: FrameLayout
     private lateinit var toolbar: MaterialToolbar
 
     /** Open PDF (Android's built-in PdfRenderer: one page open at a time, so every use holds [pdfLock]). */
@@ -69,6 +84,8 @@ class FileViewerActivity : AppCompatActivity() {
         val apiClient = (application as PkshellApp).api()
         path = intent.getStringExtra(EXTRA_PATH).orEmpty()
         name = intent.getStringExtra(EXTRA_NAME).orEmpty()
+        url = intent.getStringExtra(EXTRA_URL)
+        url?.let { path = it }
         val size = intent.getLongExtra(EXTRA_SIZE, -1)
         if (apiClient == null || path.isEmpty()) {
             finish()
@@ -81,7 +98,7 @@ class FileViewerActivity : AppCompatActivity() {
             subtitle = if (size >= 0) FilePreview.humanSize(size) else null
             setNavigationIcon(R.drawable.ic_arrow_back)
             setNavigationOnClickListener { onBackPressedDispatcher.onBackPressed() }
-            menu.add(0, MENU_DOWNLOAD, 0, R.string.files_download).setIcon(R.drawable.ic_download)
+            if (url == null) menu.add(0, MENU_DOWNLOAD, 0, R.string.files_download).setIcon(R.drawable.ic_download)
                 .setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS)
             setOnMenuItemClickListener {
                 when (it.itemId) {
@@ -94,10 +111,14 @@ class FileViewerActivity : AppCompatActivity() {
             }
         }
         body = FrameLayout(this)
+        // Image prev / next controls sit above the body, so they stay while the next image loads (or fails to).
+        stage = FrameLayout(this).apply {
+            addView(body, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(toolbar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-            addView(body, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            addView(stage, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         }
         setContentView(root)
         root.applySystemInsets(includeIme = true)
@@ -112,8 +133,90 @@ class FileViewerActivity : AppCompatActivity() {
         when (kind) {
             PreviewKind.NONE -> message(getString(R.string.files_no_preview))
             PreviewKind.PDF -> loadPdf()
+            PreviewKind.IMAGE -> { load(kind); if (url == null) loadImageList() }
             else -> load(kind)
         }
+    }
+
+    /** The folder's images in the browser's order (◀ ▶ and swipe); empty until listed or when listing failed. */
+    private var images: List<FileEntry> = emptyList()
+    private var imageIndex = -1
+    private var prevButton: View? = null
+    private var nextButton: View? = null
+    private var positionView: TextView? = null
+
+    private fun loadImageList() {
+        val folder = PcPath.parentOrTop(path).ifEmpty { return }
+        lifecycleScope.launch {
+            val entries = try {
+                api.listFiles(folder).entries
+            } catch (e: IOException) {
+                return@launch // no prev / next: the image itself still shows
+            } catch (e: org.json.JSONException) {
+                return@launch
+            }
+            val prefs = com.neststudio.pocketshell.data.UiPrefs(this@FileViewerActivity)
+            images = ImageNav.images(entries, FileSort.of(prefs.fileSort), prefs.fileSortReverse)
+            imageIndex = images.indexOfFirst { it.name == name }
+            if (images.size > 1 && imageIndex >= 0) addImageControls()
+        }
+    }
+
+    private fun addImageControls() {
+        val d = resources.displayMetrics.density
+        fun button(icon: Int, label: Int, delta: Int, side: Int) = ImageButton(this).apply {
+            setImageResource(icon)
+            imageTintList = android.content.res.ColorStateList.valueOf(android.graphics.Color.WHITE)
+            val circle = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.OVAL
+                setColor(0x66000000)
+            }
+            background = android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x33FFFFFF), circle, null)
+            contentDescription = getString(label)
+            setOnClickListener { showNeighbor(delta) }
+            val size = (d * 48).toInt()
+            stage.addView(this, FrameLayout.LayoutParams(size, size, side or Gravity.CENTER_VERTICAL).apply {
+                marginStart = (d * 8).toInt()
+                marginEnd = (d * 8).toInt()
+            })
+        }
+        prevButton = button(R.drawable.ic_chevron_left, R.string.files_image_prev, -1, Gravity.START)
+        nextButton = button(R.drawable.ic_chevron_right, R.string.files_image_next, 1, Gravity.END)
+        positionView = TextView(this).apply {
+            textSize = 13f
+            setTextColor(android.graphics.Color.WHITE)
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = d * 14
+                setColor(0x99000000.toInt())
+            }
+            setPadding((d * 12).toInt(), (d * 4).toInt(), (d * 12).toInt(), (d * 4).toInt())
+            stage.addView(this, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = (d * 16).toInt() })
+        }
+        updateImageControls()
+    }
+
+    /** Position "3 / 12"; no ◀ on the first image, no ▶ on the last (no wrap). */
+    private fun updateImageControls() {
+        prevButton?.visibility = if (ImageNav.step(imageIndex, -1, images.size) != null) View.VISIBLE else View.INVISIBLE
+        nextButton?.visibility = if (ImageNav.step(imageIndex, 1, images.size) != null) View.VISIBLE else View.INVISIBLE
+        positionView?.text = getString(R.string.files_image_position, imageIndex + 1, images.size)
+    }
+
+    private var loadJob: Job? = null
+
+    /** Switches this viewer to the image [delta] steps away in the folder; the current one stays until it loads. */
+    private fun showNeighbor(delta: Int) {
+        val i = ImageNav.step(imageIndex, delta, images.size) ?: return
+        val e = images[i]
+        imageIndex = i
+        path = PcPath.child(PcPath.parentOrTop(path), e.name)
+        name = e.name
+        intent.putExtra(EXTRA_PATH, path).putExtra(EXTRA_NAME, name).putExtra(EXTRA_SIZE, e.size)
+        toolbar.title = name
+        toolbarSubtitle(getString(R.string.files_loading))
+        updateImageControls()
+        load(PreviewKind.IMAGE, keepShown = true)
     }
 
     override fun onDestroy() {
@@ -125,6 +228,28 @@ class FileViewerActivity : AppCompatActivity() {
             pdfFd = null
         }
         if (isFinishing) pdfFile.delete()
+        webProxy?.stop()
+    }
+
+    /** The shown file's bytes into [out]: the PC file, or the web address fetched through the PC (the 로컬창's proxy). */
+    private suspend fun fetch(from: String, out: java.io.OutputStream) {
+        if (url == null) return api.download(from, out)
+        withContext(Dispatchers.IO) {
+            val p = webProxy ?: com.neststudio.pocketshell.net.LocalWebProxy { host, port -> api.openTunnel(host, port) }
+                .also { it.start(); webProxy = it }
+            val client = okhttp3.OkHttpClient.Builder()
+                .proxy(java.net.Proxy(java.net.Proxy.Type.HTTP, java.net.InetSocketAddress("127.0.0.1", p.port)))
+                .proxyAuthenticator { _, resp ->
+                    if (resp.request.header("Proxy-Authorization") != null) null
+                    else resp.request.newBuilder().header("Proxy-Authorization", okhttp3.Credentials.basic(p.user, p.secret)).build()
+                }
+                .build()
+            client.newCall(okhttp3.Request.Builder().url(from).build()).execute().use { resp ->
+                if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
+                val body = resp.body ?: throw IOException("빈 응답")
+                body.byteStream().use { it.copyTo(out) }
+            }
+        }
     }
 
     /** PDF: saved to a cache file (PdfRenderer reads a file descriptor), pages listed top to bottom, pinch to zoom. */
@@ -132,7 +257,7 @@ class FileViewerActivity : AppCompatActivity() {
         message(getString(R.string.files_loading))
         lifecycleScope.launch {
             try {
-                withContext(Dispatchers.IO) { pdfFile.outputStream().use { api.download(path, it) } }
+                withContext(Dispatchers.IO) { pdfFile.outputStream().use { fetch(path, it) } }
                 // Page sizes up front, so each page keeps its height while it renders (no jumping while scrolling).
                 val sizes = withContext(Dispatchers.IO) {
                     val fd = ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY)
@@ -209,11 +334,14 @@ class FileViewerActivity : AppCompatActivity() {
         }
     }
 
-    private fun load(kind: PreviewKind) {
-        message(getString(R.string.files_loading))
-        lifecycleScope.launch {
+    private fun load(kind: PreviewKind, keepShown: Boolean = false) {
+        if (!keepShown) message(getString(R.string.files_loading))
+        loadJob?.cancel()
+        val want = path
+        loadJob = lifecycleScope.launch {
             try {
-                val bytes = ByteArrayOutputStream().use { out -> api.download(path, out); out.toByteArray() }
+                val bytes = ByteArrayOutputStream().use { out -> fetch(want, out); out.toByteArray() }
+                if (want != path) return@launch // moved on to another image meanwhile
                 if (kind == PreviewKind.IMAGE) showImage(bytes) else showText(bytes)
             } catch (e: IOException) {
                 message(getString(R.string.files_load_failed, "${e.javaClass.simpleName}: ${e.message}"))
@@ -232,7 +360,7 @@ class FileViewerActivity : AppCompatActivity() {
         shownText = text
         loadedBytes = bytes
         // Editing: not for a session shared with this phone (the PC refuses guests anyway).
-        if ((application as PkshellApp).pairing()?.share == null) {
+        if (url == null && (application as PkshellApp).pairing()?.share == null) {
             toolbar.menu.add(0, MENU_EDIT, 0, R.string.edit_file).setIcon(R.drawable.ic_edit)
                 .setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS)
         }
@@ -484,6 +612,7 @@ class FileViewerActivity : AppCompatActivity() {
     }
 
     private suspend fun showImage(bytes: ByteArray) {
+        val want = path
         val maxSide = maxOf(resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels) * 2
         val bitmap = withContext(Dispatchers.Default) {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -492,6 +621,7 @@ class FileViewerActivity : AppCompatActivity() {
             while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxSide) sample *= 2
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
         }
+        if (want != path) return
         if (bitmap == null) {
             message(getString(R.string.files_no_preview))
             return
@@ -508,6 +638,20 @@ class FileViewerActivity : AppCompatActivity() {
             setBackgroundColor(android.graphics.Color.BLACK)
             addView(iv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         }
+        // Swipe left / right for the next / previous image, only at 1x (zoomed in, one finger pans instead).
+        val d = resources.displayMetrics.density
+        val swipe = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(e: MotionEvent) = true
+            override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
+                val start = e1 ?: return false
+                val dx = e2.x - start.x
+                if (zoomBox.scale > 1f || kotlin.math.abs(dx) < d * 48 || kotlin.math.abs(dx) < kotlin.math.abs(e2.y - start.y) * 1.5f) return false
+                showNeighbor(if (dx < 0) 1 else -1)
+                return true
+            }
+        })
+        @Suppress("ClickableViewAccessibility") // the ◀ ▶ buttons do the same
+        iv.setOnTouchListener { _, ev -> swipe.onTouchEvent(ev) }
         body.removeAllViews()
         body.addView(zoomBox, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     }
@@ -536,6 +680,7 @@ class FileViewerActivity : AppCompatActivity() {
         private const val EXTRA_PATH = "path"
         private const val EXTRA_NAME = "name"
         private const val EXTRA_SIZE = "size"
+        private const val EXTRA_URL = "url"
         private const val MENU_DOWNLOAD = 1
         private const val MENU_MARKDOWN = 2
         private const val MENU_EDIT = 3
@@ -544,5 +689,14 @@ class FileViewerActivity : AppCompatActivity() {
         fun intent(context: Context, path: String, name: String, size: Long): Intent =
             Intent(context, FileViewerActivity::class.java)
                 .putExtra(EXTRA_PATH, path).putExtra(EXTRA_NAME, name).putExtra(EXTRA_SIZE, size)
+
+        /** An image or document at a web address, fetched through the PC. */
+        fun webIntent(context: Context, url: String, name: String): Intent =
+            Intent(context, FileViewerActivity::class.java).putExtra(EXTRA_URL, url).putExtra(EXTRA_NAME, name).putExtra(EXTRA_SIZE, -1L)
+
+        /** The app's preview of a PC file: the video player for videos, this viewer for the rest. */
+        fun open(context: Context, path: String, name: String, size: Long) = context.startActivity(
+            if (FilePreview.isVideo(name)) VideoPlayerActivity.intent(context, path, name, size) else intent(context, path, name, size),
+        )
     }
 }

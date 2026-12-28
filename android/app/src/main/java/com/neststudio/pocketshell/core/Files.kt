@@ -253,6 +253,16 @@ enum class FileSort(val id: String) {
     }
 }
 
+/** The image viewer's prev / next: a folder's previewable images in the browser's order, no wrap at the ends. */
+object ImageNav {
+    fun images(entries: List<FileEntry>, sort: FileSort, reverse: Boolean): List<FileEntry> =
+        sort.apply(entries.filter { !it.dir && FilePreview.kind(it.name, it.size) == PreviewKind.IMAGE }, reverse)
+
+    /** Index [delta] steps from [index] in a list of [count], or null when either is outside it. */
+    fun step(index: Int, delta: Int, count: Int): Int? =
+        (index + delta).takeIf { index in 0 until count && it in 0 until count }
+}
+
 /** Case-insensitive name order that compares digit runs as numbers: file2 before file10. */
 object NaturalOrder : Comparator<String> {
     override fun compare(a: String, b: String): Int {

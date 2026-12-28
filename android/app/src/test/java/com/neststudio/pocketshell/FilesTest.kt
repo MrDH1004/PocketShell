@@ -1,7 +1,10 @@
 package com.neststudio.pocketshell
 
+import com.neststudio.pocketshell.core.FileEntry
 import com.neststudio.pocketshell.core.FileListing
 import com.neststudio.pocketshell.core.FilePreview
+import com.neststudio.pocketshell.core.FileSort
+import com.neststudio.pocketshell.core.ImageNav
 import com.neststudio.pocketshell.core.PcPath
 import com.neststudio.pocketshell.core.PreviewKind
 import org.junit.Assert.assertEquals
@@ -84,5 +87,34 @@ class FilesTest {
             "/api/files/content?path=E%3A%5C%EB%8F%99%EC%98%81%EC%83%81%5Ca+b%26c.mp4",
             FilePreview.contentPath("E:\\동영상\\a b&c.mp4"),
         )
+    }
+
+    @Test
+    fun imageNavKeepsOnlyPreviewableImagesInBrowserOrder() {
+        val entries = listOf(
+            FileEntry("img10.png", false, 10, "2026-01-03"),
+            FileEntry("pics.jpg", true, 0, ""), // a folder named like an image
+            FileEntry("img2.JPG", false, 30, "2026-01-01"),
+            FileEntry("notes.txt", false, 5, "2026-01-05"),
+            FileEntry("clip.mp4", false, 5, "2026-01-06"),
+            FileEntry("huge.png", false, FilePreview.MAX_IMAGE_BYTES + 1, "2026-01-07"),
+            FileEntry("a.webp", false, 20, "2026-01-02"),
+        )
+        assertEquals(listOf("a.webp", "img2.JPG", "img10.png"), ImageNav.images(entries, FileSort.NAME, false).map { it.name })
+        assertEquals(listOf("img10.png", "img2.JPG", "a.webp"), ImageNav.images(entries, FileSort.NAME, true).map { it.name })
+        assertEquals(listOf("img10.png", "a.webp", "img2.JPG"), ImageNav.images(entries, FileSort.MODIFIED, false).map { it.name })
+        assertEquals(listOf("img2.JPG", "a.webp", "img10.png"), ImageNav.images(entries, FileSort.SIZE, false).map { it.name })
+        assertTrue(ImageNav.images(emptyList(), FileSort.NAME, false).isEmpty())
+    }
+
+    @Test
+    fun imageNavStepsStopAtTheEnds() {
+        assertEquals(1, ImageNav.step(0, 1, 3))
+        assertEquals(1, ImageNav.step(2, -1, 3))
+        assertNull(ImageNav.step(0, -1, 3)) // first: no previous
+        assertNull(ImageNav.step(2, 1, 3)) // last: no next, no wrap
+        assertNull(ImageNav.step(0, 1, 1)) // a single image
+        assertNull(ImageNav.step(-1, 1, 3)) // current file not in the list
+        assertNull(ImageNav.step(0, 1, 0))
     }
 }
