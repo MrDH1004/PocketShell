@@ -20,6 +20,12 @@ public sealed record ChatTextBlock(string Text) : ChatEvent;
 /// <summary>A tool the AI used, as one line ("파일 읽음: files/a.md").</summary>
 public sealed record ChatToolEvent(string Line) : ChatEvent;
 
+/// <summary>The AI is thinking (nothing of it is shown but a status line).</summary>
+public sealed record ChatThinkingEvent : ChatEvent;
+
+/// <summary>Claude's id of a message it finished: the run's last one marks where an edit can resume from.</summary>
+public sealed record ChatAnchorEvent(string Id) : ChatEvent;
+
 /// <summary>The run failed; the message is shown on the answer.</summary>
 public sealed record ChatFailedEvent(string Message) : ChatEvent;
 
@@ -69,7 +75,7 @@ public static class ChatStreamParsers
         return path;
     }
 
-    internal static string OneLine(string? s, int max = 120)
+    public static string OneLine(string? s, int max = 120)
     {
         var t = (s ?? "").Replace("\r", " ").Replace('\n', ' ').Trim();
         return t.Length > max ? t[..(max - 1)] + "…" : t;
@@ -101,6 +107,7 @@ public sealed class ClaudeStreamParser : IChatStreamParser
             case "stream_event":
                 if (o.Obj("event") is not { } ev) break;
                 if (ev.Str("type") == "content_block_start" && ev.Obj("content_block")?.Str("type") == "text") list.Add(new ChatTextStart());
+                else if (ev.Str("type") == "content_block_start" && ev.Obj("content_block")?.Str("type") is "thinking" or "redacted_thinking") list.Add(new ChatThinkingEvent());
                 else if (ev.Str("type") == "content_block_delta" && ev.Obj("delta") is { } d && d.Str("type") == "text_delta"
                     && d.Str("text") is { Length: > 0 } t)
                 {
@@ -110,6 +117,7 @@ public sealed class ClaudeStreamParser : IChatStreamParser
                 break;
             case "assistant":
                 if (o.Obj("message") is not { } msg) break;
+                if (o.Str("uuid") is { Length: > 0 } uuid) list.Add(new ChatAnchorEvent(uuid));
                 foreach (var c in msg.Arr("content"))
                 {
                     var kind = c.Str("type");

@@ -21,6 +21,27 @@ public sealed partial class HostServer
     {
         public string? Engine { get; set; }
         public string? Title { get; set; }
+        public string? Project { get; set; }
+    }
+
+    private sealed class ChatRedoRequest
+    {
+        /// <summary>The question to replace.</summary>
+        public string? MessageId { get; set; }
+        /// <summary>The edited question; null = answer the same one again.</summary>
+        public string? Text { get; set; }
+        public List<string>? Files { get; set; }
+    }
+
+    private sealed class ChatSettingsRequest
+    {
+        public string? Instructions { get; set; }
+    }
+
+    private sealed class ChatProjectRequest
+    {
+        public string? Name { get; set; }
+        public string? Instructions { get; set; }
     }
 
     private sealed class ChatSendRequest
@@ -35,6 +56,38 @@ public sealed partial class HostServer
         public bool? Pinned { get; set; }
         /// <summary>A model id from the chat's <c>models</c> ("" = Codex default); null = unchanged.</summary>
         public string? Model { get; set; }
+        /// <summary>An id from the chat's <c>efforts</c> ("" = default); null = unchanged.</summary>
+        public string? Effort { get; set; }
+        /// <summary>An id from the chat's <c>styles</c> ("" = default); null = unchanged.</summary>
+        public string? Style { get; set; }
+        /// <summary>A project id, "" = no project; null = unchanged.</summary>
+        public string? Project { get; set; }
+    }
+
+    /// <summary>Session id prefix of a finished chat answer in GET /api/events.</summary>
+    private const string ChatEventPrefix = "chat-";
+
+    /// <summary>A finished (or failed) answer goes to the phones like a finished AI turn.</summary>
+    private void RecordChatEvent(ChatRecord c, string? status)
+    {
+        var text = c.Messages.LastOrDefault(m => m.Role == ChatRoles.Assistant)?.Text ?? "";
+        _events.Add(new AgentEventDto
+        {
+            SessionId = ChatEventPrefix + c.Id, Title = c.Title, Agent = c.Engine, State = AgentStates.Done,
+            Preview = (status == ChatStatuses.Error ? "오류: " : "") + (text.Length > 400 ? text[..400] + "…" : text), Time = Ids.IsoNow(),
+        });
+    }
+
+    private object ProjectView(ChatProject p)
+    {
+        var folder = _chatProjects.FilesFolder(p.Id)!;
+        return new
+        {
+            p.Id, p.Name, p.Instructions, folder,
+            files = Directory.Exists(folder)
+                ? new DirectoryInfo(folder).EnumerateFiles().OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase).Select(f => new { f.Name, size = f.Length }).ToList()
+                : [],
+        };
     }
 
     private object ChatView(ChatRecord c) => new
@@ -42,13 +95,23 @@ public sealed partial class HostServer
         c.Id, c.Title, c.Engine, c.Created, c.Updated, c.Pinned, c.SessionId, c.Messages,
         model = ChatModels.Effective(c) ?? "",
         models = ChatModels.For(c.Engine),
+        effort = ChatEfforts.Effective(c) ?? "",
+        efforts = ChatEfforts.For(c),
+        style = c.Style ?? "",
+        styles = ChatStyles.All,
+        project = _chatProjects.Get(c.ProjectId) is { } p ? new { p.Id, p.Name } : null,
+        versions = _chats.Versions(c.Id).Select(v => new
+        {
+            v.Id, v.Time, count = v.Messages.Count(m => m.Role == ChatRoles.User),
+            preview = ChatStreamParsers.OneLine(v.Messages.LastOrDefault(m => m.Role == ChatRoles.User)?.Text, 80),
+        }),
         folder = _chats.Folder(c.Id),
         live = _chatRunner.Live(c.Id)?.Snapshot(),
     };
 
     private object ChatSummaryView(ChatSummary s) => new
     {
-        s.Id, s.Title, s.Engine, s.Created, s.Updated, s.Pinned, s.Count, s.Preview,
+        s.Id, s.Title, s.Engine, s.Created, s.Updated, s.Pinned, s.Count, s.Preview, project = s.ProjectId,
         running = _chatRunner.IsRunning(s.Id),
     };
 
@@ -61,6 +124,7 @@ public sealed partial class HostServer
         {
             chats = _chats.List(q).Select(ChatSummaryView).ToList(),
             engines = ChatEnginesInstalled(),
+            projects = _chatProjects.List().Select(p => new { p.Id, p.Name }).ToList(),
             root = _chats.Root,
         }));
 
@@ -70,9 +134,11 @@ public sealed partial class HostServer
             var engine = req?.Engine?.Trim().ToLowerInvariant();
             if (!ChatEngines.Valid(engine)) return Error(400, "engine은 claude 또는 codex입니다");
             if (!ChatEnginesInstalled().Contains(engine!)) return Error(400, $"PC에서 {engine} CLI를 찾을 수 없습니다");
+            var project = string.IsNullOrEmpty(req?.Project) ? null : req.Project;
+            if (project != null && _chatProjects.Get(project) == null) return Error(400, "프로젝트가 없습니다");
             try
             {
-                var c = _chats.Create(engine!, req?.Title);
+                var c = _chats.Create(engine!, req?.Title, project);
                 Log.Info($"chat {c.Id} created ({c.Engine}) by {AuthOf(ctx).DeviceId ?? "local"}");
                 return Json(ChatView(c));
             }
@@ -105,6 +171,72 @@ public sealed partial class HostServer
             return Json(run.Snapshot());
         });
 
+        // 질문 편집 / 다시 답변: replaces an earlier question; the conversation from it on is kept as an earlier version.
+        app.MapPost("/api/chats/{id}/redo", async (HttpContext ctx, string id) =>
+        {
+            var req = await ReadBody<ChatRedoRequest>(ctx);
+            if (string.IsNullOrEmpty(req?.MessageId)) return Error(400, "messageId가 필요합니다");
+            var (run, status, error) = _chatRunner.Start(id, req.Text, req.Files, req.MessageId);
+            return run == null ? Error(status, error ?? "보내지 못했습니다") : Json(run.Snapshot());
+        });
+
+        // 이전 버전으로: swaps the conversation (and the AI's memory of it) with a kept one.
+        app.MapPost("/api/chats/{id}/versions/{version}", (HttpContext ctx, string id, string version) =>
+        {
+            if (_chatRunner.IsRunning(id)) return Error(409, "답변이 끝난 뒤에 바꿀 수 있습니다");
+            if (!_chats.Restore(id, version) || _chats.Get(id) is not { } c) return Error(404, "이전 버전이 없습니다");
+            Log.Info($"chat {id}: earlier version {version} by {AuthOf(ctx).DeviceId ?? "local"}");
+            return Json(ChatView(c));
+        });
+
+        // A small picture for the conversation (PNG / JPEG / GIF / BMP in the chat folder); 415 when Windows cannot read it.
+        app.MapGet("/api/chats/{id}/thumb", (string id, string? path) =>
+        {
+            if (_chats.Folder(id) is not { } folder || ChatRunner.AttachmentPath(folder, path ?? "") is not { } rel) return Error(404, "그림이 없습니다");
+            return ChatThumbs.Jpeg(Path.Combine(folder, rel)) is { } jpeg ? Results.Bytes(jpeg, "image/jpeg") : Error(415, "작은 그림을 만들 수 없습니다");
+        });
+
+        // 모든 챗 지침. (The fixed "settings" path wins over /api/chats/{id}; chat ids start with a date.)
+        app.MapGet("/api/chats/settings", () => Json(new { instructions = _chats.PersonalInstructions() }));
+        app.MapPut("/api/chats/settings", async (HttpContext ctx) =>
+        {
+            var req = await ReadBody<ChatSettingsRequest>(ctx);
+            if (req?.Instructions == null) return Error(400, "instructions가 필요합니다");
+            if (!_chats.SetPersonalInstructions(req.Instructions)) return Error(400, $"지침은 {ChatInstructions.MaxChars}자까지입니다");
+            Log.Info($"chats: instructions ({req.Instructions.Length} chars) by {AuthOf(ctx).DeviceId ?? "local"}");
+            return Json(new { instructions = _chats.PersonalInstructions() });
+        });
+
+        app.MapPost("/api/chat-projects", async (HttpContext ctx) =>
+        {
+            var req = await ReadBody<ChatProjectRequest>(ctx);
+            if (_chatProjects.Create(req?.Name) is not { } p) return Error(400, "프로젝트 이름을 입력하세요");
+            Log.Info($"chat project {p.Id} created by {AuthOf(ctx).DeviceId ?? "local"}");
+            return Json(ProjectView(p));
+        });
+        app.MapGet("/api/chat-projects/{pid}", (string pid) =>
+            _chatProjects.Get(pid) is { } p ? Json(ProjectView(p)) : Error(404, "프로젝트가 없습니다"));
+        app.MapPut("/api/chat-projects/{pid}", async (HttpContext ctx, string pid) =>
+        {
+            var req = await ReadBody<ChatProjectRequest>(ctx);
+            if (_chatProjects.Get(pid) == null) return Error(404, "프로젝트가 없습니다");
+            if (!_chatProjects.Update(pid, req?.Name, req?.Instructions)) return Error(400, $"이름을 입력하고 지침은 {ChatInstructions.MaxChars}자까지 쓰세요");
+            return _chatProjects.Get(pid) is { } p ? Json(ProjectView(p)) : Error(404, "프로젝트가 없습니다");
+        });
+        app.MapDelete("/api/chat-projects/{pid}", (HttpContext ctx, string pid) =>
+        {
+            try
+            {
+                if (!_chatProjects.Delete(pid)) return Error(404, "프로젝트가 없습니다");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return Error(409, "프로젝트를 지우지 못했습니다(열려 있는 파일?): " + ex.Message);
+            }
+            Log.Info($"chat project {pid} deleted by {AuthOf(ctx).DeviceId ?? "local"}");
+            return Json(new { deleted = true });
+        });
+
         app.MapPost("/api/chats/{id}/stop", (HttpContext ctx, string id) =>
         {
             if (!_chatRunner.Stop(id)) return Json(new { stopped = false });
@@ -123,6 +255,13 @@ public sealed partial class HostServer
             {
                 if (!_chats.SetModel(id, req.Model)) return Error(400, "이 챗에서 쓸 수 없는 모델입니다");
                 Log.Info($"chat {id}: model {(req.Model.Length > 0 ? req.Model : "default")} by {AuthOf(ctx).DeviceId ?? "local"}");
+            }
+            if (req.Effort != null && !_chats.SetEffort(id, req.Effort)) return Error(400, "이 모델에서 쓸 수 없는 생각 수준입니다");
+            if (req.Style != null && !_chats.SetStyle(id, req.Style)) return Error(400, "없는 답변 스타일입니다");
+            if (req.Project != null)
+            {
+                if (req.Project.Length > 0 && _chatProjects.Get(req.Project) == null) return Error(400, "프로젝트가 없습니다");
+                _chats.SetProject(id, req.Project.Length > 0 ? req.Project : null);
             }
             return _chats.Get(id) is { } c ? Json(ChatView(c)) : Error(404, "챗이 없습니다");
         });

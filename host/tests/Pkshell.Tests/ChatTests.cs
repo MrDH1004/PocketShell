@@ -217,7 +217,8 @@ public class ChatStreamTests
     [Fact]
     public void ArgsKeepPermissionsAndResume()
     {
-        var a = ChatRunner.ClaudeArgs("abc-1", "opus");
+        static List<string> Args(ChatRecord c) => ChatRunner.ClaudeArgs(new ChatTurn(c, "f", "p", [], "sys.md", "set.json"));
+        var a = Args(new ChatRecord { SessionId = "abc-1", Model = "opus", Effort = "high" });
         Assert.Contains("--restricted", a);
         Assert.Equal("dontAsk", a[a.IndexOf("--permission-mode") + 1]);
         Assert.Equal("none", a[a.IndexOf("--permission-prompts") + 1]);
@@ -225,8 +226,19 @@ public class ChatStreamTests
         Assert.DoesNotContain("Bash", ChatRunner.ClaudeTools);
         Assert.Equal("abc-1", a[a.IndexOf("--resume") + 1]);
         Assert.Equal("opus", a[a.IndexOf("--model") + 1]);
-        Assert.DoesNotContain("--resume", ChatRunner.ClaudeArgs(null, "sonnet"));
-        Assert.DoesNotContain("--model", ChatRunner.ClaudeArgs(null, null));
+        Assert.Equal("high", a[a.IndexOf("--effort") + 1]);
+        Assert.Equal("sys.md", a[a.IndexOf("--append-system-prompt-file") + 1]);
+        Assert.Equal("off", a[a.IndexOf("--system-prompt-snapshot") + 1]); // else a resumed chat keeps its first instructions
+        Assert.Equal("set.json", a[a.IndexOf("--settings") + 1]);
+        Assert.DoesNotContain("--fork-session", a);
+        Assert.DoesNotContain("--add-dir", a);
+        var plain = Args(new ChatRecord { Effort = "high; calc" });
+        Assert.DoesNotContain("--resume", plain);
+        Assert.DoesNotContain("--effort", plain); // not on the list: never passed
+        var cut = Args(new ChatRecord { SessionId = "abc-1", ResumeAt = "u-1" });
+        Assert.Equal("u-1", cut[cut.IndexOf("--resume-session-at") + 1]);
+        Assert.Contains("--fork-session", cut); // the original session stays as it was
+        Assert.DoesNotContain("--resume", Args(new ChatRecord { SessionId = "--bare" })); // chat.json is in the AI's reach
 
         var x = ChatRunner.CodexArgs("t-1", "gpt-x", [@"C:\chat\files\a.png"]);
         Assert.Equal("gpt-x", x[x.IndexOf("-m") + 1]);
@@ -238,6 +250,7 @@ public class ChatStreamTests
         Assert.Equal("-", x[^1]);
         Assert.DoesNotContain("resume", ChatRunner.CodexArgs(null, null, []));
         Assert.DoesNotContain("-m", ChatRunner.CodexArgs(null, null, []));
+        Assert.Contains("model_reasoning_effort=high", ChatRunner.CodexArgs(null, null, [], "high"));
     }
 
     [Fact]
@@ -304,8 +317,7 @@ public class ChatRunnerTests : IDisposable
         }
     }
 
-    private static ProcessSpec Spec(ChatRecord c, string folder, string prompt, IReadOnlyList<string> images) =>
-        new("fake", ChatRunner.ClaudeArgs(c.SessionId, ChatModels.Effective(c)), folder, prompt);
+    private static ProcessSpec Spec(ChatTurn t) => new("fake", ChatRunner.ClaudeArgs(t), t.Folder, t.Prompt);
 
     private static async Task<ChatLive> Finished(ChatRun run)
     {
@@ -402,7 +414,7 @@ public class ChatRunnerTests : IDisposable
         Assert.Contains("not logged in", live.Error);
         Assert.Equal(ChatStatuses.Error, store.Get(chat.Id)!.Messages[^1].Status);
 
-        var none = new ChatRunner(store, proc, (_, _, _, _) => null);
+        var none = new ChatRunner(store, proc, _ => null);
         var live2 = await Finished(none.Start(chat.Id, "q", null).Run!);
         Assert.Contains("CLI", live2.Error);
     }
@@ -428,7 +440,7 @@ public class ChatRunnerTests : IDisposable
         File.WriteAllText(Path.Combine(_root, chat.Id, "files", "p.png"), "x");
         IReadOnlyList<string>? seenImages = null;
         var proc = new FakeRunner((_, _, _) => Task.FromResult(0));
-        var runner = new ChatRunner(store, proc, (c, f, p, imgs) => { seenImages = imgs; return new ProcessSpec("fake", [], f, p); });
+        var runner = new ChatRunner(store, proc, t => { seenImages = t.Images; return new ProcessSpec("fake", [], t.Folder, t.Prompt); });
         await Finished(runner.Start(chat.Id, "이거 뭐야", ["files/p.png"]).Run!);
         Assert.Contains("- files/p.png", proc.Calls[0].Stdin);
         Assert.Equal(new[] { Path.Combine(_root, chat.Id, "files", "p.png") }, seenImages);
@@ -442,7 +454,7 @@ public class ChatRunnerTests : IDisposable
         var store = new ChatStore(_root);
         var chat = store.Create(ChatEngines.Claude);
         var ping = Path.Combine(Environment.SystemDirectory, "PING.EXE");
-        var runner = new ChatRunner(store, new SystemProcessRunner(), (c, f, p, i) => new ProcessSpec(ping, ["-n", "30", "127.0.0.1"], f, null));
+        var runner = new ChatRunner(store, new SystemProcessRunner(), t => new ProcessSpec(ping, ["-n", "30", "127.0.0.1"], t.Folder, null));
         var (run, _, _) = runner.Start(chat.Id, "q", null);
         await Task.Delay(500);
         var sw = System.Diagnostics.Stopwatch.StartNew();
@@ -462,6 +474,15 @@ public class ChatRunnerTests : IDisposable
     [InlineData("PUT", "/api/chats/20261229-120000-ab12")]
     [InlineData("DELETE", "/api/chats/20261229-120000-ab12")]
     [InlineData("POST", "/api/chats/20261229-120000-ab12/terminal")]
+    [InlineData("POST", "/api/chats/20261229-120000-ab12/redo")]
+    [InlineData("POST", "/api/chats/20261229-120000-ab12/versions/abcd")]
+    [InlineData("GET", "/api/chats/20261229-120000-ab12/thumb")]
+    [InlineData("GET", "/api/chats/settings")]
+    [InlineData("PUT", "/api/chats/settings")]
+    [InlineData("POST", "/api/chat-projects")]
+    [InlineData("GET", "/api/chat-projects/20261229-120000-ab12")]
+    [InlineData("PUT", "/api/chat-projects/20261229-120000-ab12")]
+    [InlineData("DELETE", "/api/chat-projects/20261229-120000-ab12")]
     public void GuestsGetNoChatApi(string method, string path)
     {
         // The auth middleware answers 403 for every path ShareAccess does not allow.

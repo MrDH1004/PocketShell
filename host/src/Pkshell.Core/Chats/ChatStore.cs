@@ -40,6 +40,10 @@ public sealed class ChatMessage
     public List<string>? Files { get; set; }
     /// <summary>The model id an assistant message was answered with ("sonnet", a Codex slug); null = Codex default or older answers.</summary>
     public string? Model { get; set; }
+    /// <summary>Files the AI created or changed for this answer (result cards); on the last assistant message of a run.</summary>
+    public List<ChatOutput>? Outputs { get; set; }
+    /// <summary>Claude's id of this answer in the chat's session: an edit after it resumes from here. null = Codex, stopped, or older answers.</summary>
+    public string? Anchor { get; set; }
 }
 
 /// <summary>A general chat (chat.json in its own folder, DESIGN §16).</summary>
@@ -56,10 +60,21 @@ public sealed class ChatRecord
     public string? SessionId { get; set; }
     /// <summary>The model for the next answers (<see cref="ChatModels"/>); null = the engine default (Claude: Sonnet).</summary>
     public string? Model { get; set; }
+    /// <summary>생각 수준 (<see cref="ChatEfforts"/>); null = the CLI's default.</summary>
+    public string? Effort { get; set; }
+    /// <summary>답변 스타일 (<see cref="ChatStyles"/>); null = none.</summary>
+    public string? Style { get; set; }
+    /// <summary>The project the chat belongs to (<see cref="ChatProjects"/>); null or a deleted one = none.</summary>
+    public string? ProjectId { get; set; }
+    /// <summary>
+    /// Set by an edit / new answer until its run has its own session: continue <see cref="SessionId"/> only up to this
+    /// message, as a copy (Claude). The dropped turns are not in the copy.
+    /// </summary>
+    public string? ResumeAt { get; set; }
     public List<ChatMessage> Messages { get; set; } = new();
 }
 
-public sealed record ChatSummary(string Id, string Title, string Engine, string Created, string Updated, bool Pinned, int Count, string? Preview);
+public sealed record ChatSummary(string Id, string Title, string Engine, string Created, string Updated, bool Pinned, int Count, string? Preview, string? ProjectId = null);
 
 /// <summary>
 /// Chats under one root: <c>&lt;root&gt;\&lt;id&gt;\chat.json</c> plus <c>files\</c> for attachments and outputs. Ids are
@@ -79,8 +94,8 @@ public sealed class ChatStore
 
     public ChatStore(string root) { Root = root; }
 
-    /// <summary>%USERPROFILE%\PocketShell\chats.</summary>
-    public static string DefaultRoot() =>
+    /// <summary>%USERPROFILE%\PocketShell\chats, or $PKSHELL_CHATS.</summary>
+    public static string DefaultRoot() => EnvVars.Get("CHATS") is { Length: > 0 } dev ? Path.GetFullPath(dev) : // a development host's own chats
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), Brand.Name, "chats");
 
     public static bool ValidId(string? id) => id != null && IdPattern.IsMatch(id);
@@ -97,7 +112,7 @@ public sealed class ChatStore
         return Cut(line, TitleFromTextChars);
     }
 
-    public ChatRecord Create(string engine, string? title = null)
+    public ChatRecord Create(string engine, string? title = null, string? projectId = null)
     {
         if (!ChatEngines.Valid(engine)) throw new ArgumentException("engine must be claude or codex", nameof(engine));
         lock (_gate)
@@ -107,7 +122,7 @@ public sealed class ChatStore
             var folder = Path.Combine(Root, id);
             Directory.CreateDirectory(Path.Combine(folder, FilesDir));
             var now = Ids.IsoNow();
-            var chat = new ChatRecord { Id = id, Title = CleanTitle(title) ?? "", Engine = engine, Created = now, Updated = now };
+            var chat = new ChatRecord { Id = id, Title = CleanTitle(title) ?? "", Engine = engine, ProjectId = projectId, Created = now, Updated = now };
             SaveLocked(chat);
             return chat;
         }
@@ -145,7 +160,7 @@ public sealed class ChatStore
         var preview = last?.Text.Replace("\r", "").Replace('\n', ' ').Trim();
         if (preview is { Length: > 80 }) preview = preview[..80];
         return new ChatSummary(c.Id, c.Title.Length > 0 ? c.Title : "새 챗", c.Engine, c.Created, c.Updated, c.Pinned,
-            c.Messages.Count(m => m.Role != ChatRoles.Tool), preview);
+            c.Messages.Count(m => m.Role != ChatRoles.Tool), preview, c.ProjectId);
     }
 
     public bool Rename(string id, string title)
@@ -162,6 +177,101 @@ public sealed class ChatStore
             c.Model = stored;
             return true;
         }, touch: false);
+
+    /// <summary>Sets the thinking level ("" = default); false when the chat's model does not offer it.</summary>
+    public bool SetEffort(string id, string effort) =>
+        Update(id, c =>
+        {
+            if (!ChatEfforts.For(c).Any(o => o.Id == effort)) return false;
+            c.Effort = effort.Length > 0 ? effort : null;
+            return true;
+        }, touch: false);
+
+    /// <summary>Sets the answer style ("" = default); false for an unknown one.</summary>
+    public bool SetStyle(string id, string style) =>
+        ChatStyles.Valid(style) && Update(id, c => { c.Style = style.Length > 0 ? style : null; return true; }, touch: false);
+
+    public bool SetProject(string id, string? projectId) => Update(id, c => { c.ProjectId = projectId; return true; }, touch: false);
+
+    /// <summary>The conversations kept by edits and new answers, newest first.</summary>
+    public List<ChatVersion> Versions(string id)
+    {
+        lock (_gate) return ValidId(id) ? ChatVersions.Load(VersionsFile(id)) : [];
+    }
+
+    /// <summary>
+    /// Goes back to just before the question <paramref name="messageId"/>, keeping the conversation as an earlier version.
+    /// The next run then remembers only what is left: Claude continues a copy of its session up to the answer before the
+    /// question (<see cref="ChatRecord.ResumeAt"/>), otherwise a new session starts from the kept transcript
+    /// (<see cref="ChatRecord.SessionId"/> null). Returns the question, or null when there is no such one.
+    /// </summary>
+    internal ChatMessage? CutBefore(string id, string messageId)
+    {
+        ChatMessage? question = null;
+        Update(id, c =>
+        {
+            var at = c.Messages.FindIndex(m => m.Id == messageId && m.Role == ChatRoles.User);
+            if (at < 0) return false;
+            question = c.Messages[at];
+            var versions = ChatVersions.Load(VersionsFile(id));
+            ChatVersions.Keep(versions, c);
+            ChatVersions.Save(VersionsFile(id), versions);
+            if (at == 0 && c.Title == TitleFrom(question.Text)) c.Title = ""; // named again from the new first question
+            c.Messages.RemoveRange(at, c.Messages.Count - at);
+            c.ResumeAt = c.SessionId != null && at > 0 ? c.Messages[at - 1].Anchor : null;
+            if (c.ResumeAt == null) c.SessionId = null;
+            return true;
+        });
+        return question;
+    }
+
+    /// <summary>Swaps the conversation with an earlier version (the present one is kept in its place).</summary>
+    public bool Restore(string id, string versionId) =>
+        Update(id, c =>
+        {
+            var versions = ChatVersions.Load(VersionsFile(id));
+            var v = versions.Find(x => x.Id == versionId);
+            if (v == null) return false;
+            versions.Remove(v);
+            ChatVersions.Keep(versions, c);
+            ChatVersions.Save(VersionsFile(id), versions);
+            (c.SessionId, c.ResumeAt, c.Messages) = (v.SessionId, v.ResumeAt, v.Messages);
+            return true;
+        });
+
+    // --- settings for all chats --------------------------------------------------------------------------------
+
+    private sealed class SettingsFile { public string Instructions { get; set; } = ""; }
+
+    private string SettingsPath => Path.Combine(Root, "_settings.json");
+
+    /// <summary>모든 챗 지침: the user's instructions added to every chat ("" = none).</summary>
+    public string PersonalInstructions()
+    {
+        lock (_gate)
+        {
+            if (!File.Exists(SettingsPath)) return "";
+            try { return JsonSerializer.Deserialize<SettingsFile>(File.ReadAllText(SettingsPath, Encoding.UTF8), Json.Options)?.Instructions ?? ""; }
+            catch (Exception ex) when (ex is JsonException or IOException)
+            {
+                Log.Warn($"{SettingsPath} unreadable: {ex.Message}");
+                return "";
+            }
+        }
+    }
+
+    /// <summary>false when longer than <see cref="ChatInstructions.MaxChars"/>.</summary>
+    public bool SetPersonalInstructions(string text)
+    {
+        if (text.Length > ChatInstructions.MaxChars) return false;
+        lock (_gate) AtomicFile.WriteAllText(SettingsPath, JsonSerializer.Serialize(new SettingsFile { Instructions = text.Trim() }, Json.Indented));
+        return true;
+    }
+
+    /// <summary>Where the files a CLI reads at start are written (outside every chat folder: the AI cannot change them).</summary>
+    internal string RunFile(string name) => Path.Combine(Root, "_run", name);
+
+    private string VersionsFile(string id) => Path.Combine(Root, "_versions", id + ".json");
 
     public bool SetPinned(string id, bool pinned) => Update(id, c => { c.Pinned = pinned; return true; }, touch: false);
 
@@ -186,15 +296,19 @@ public sealed class ChatStore
             var folder = Folder(id);
             if (folder == null || !File.Exists(Path.Combine(folder, FileName))) return false;
             Directory.Delete(folder, recursive: true);
+            foreach (var f in new[] { RunFile(id + ".md"), VersionsFile(id) })
+                if (File.Exists(f)) File.Delete(f);
             return true;
         }
     }
 
-    private static string? CleanTitle(string? title)
+    private static string? CleanTitle(string? title) => CleanLine(title, MaxTitleChars);
+
+    /// <summary>One line, spaces folded, cut at <paramref name="max"/>; null when nothing is left.</summary>
+    internal static string? CleanLine(string? text, int max)
     {
-        var t = Regex.Replace(title ?? "", @"\s+", " ").Trim();
-        if (t.Length == 0) return null;
-        return Cut(t, MaxTitleChars);
+        var t = Regex.Replace(text ?? "", @"\s+", " ").Trim();
+        return t.Length == 0 ? null : Cut(t, max);
     }
 
     private ChatRecord? LoadLocked(string? id)

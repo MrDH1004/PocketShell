@@ -10,7 +10,13 @@ namespace Pkshell.Core.Chats;
 public sealed record ChatPart(string Role, string Text);
 
 /// <summary>What a run looks like right now (the phone's live view).</summary>
-public sealed record ChatLive(long Rev, bool Running, IReadOnlyList<ChatPart> Parts, string? Status, string? Error);
+public sealed record ChatLive(long Rev, bool Running, IReadOnlyList<ChatPart> Parts, string? Status, string? Error, bool Thinking = false);
+
+/// <summary>
+/// One question for an engine's CLI. <see cref="Prompt"/> goes to stdin; what the AI is told besides it is in
+/// <see cref="InstructionsFile"/> (Claude; for Codex it is the head of the prompt), <see cref="SettingsFile"/> holds Claude's deny rules.
+/// </summary>
+public sealed record ChatTurn(ChatRecord Chat, string Folder, string Prompt, IReadOnlyList<string> Images, string InstructionsFile, string SettingsFile);
 
 /// <summary>
 /// The answer being produced for one chat. Every change bumps <see cref="Rev"/> (unique across all runs) and wakes the
@@ -26,6 +32,8 @@ public sealed class ChatRun
     private bool _running = true;
     private string? _status;
     private string? _error;
+    private bool _thinking;
+    private readonly HashSet<string> _userFiles = new(StringComparer.OrdinalIgnoreCase);
 
     internal CancellationTokenSource Cancel { get; } = new();
     internal Task Done { get; set; } = Task.CompletedTask;
@@ -34,7 +42,7 @@ public sealed class ChatRun
     public ChatLive Snapshot()
     {
         lock (_gate)
-            return new ChatLive(_rev, _running, _parts.Select(p => new ChatPart(p.Role, p.Text.ToString())).ToList(), _status, _error);
+            return new ChatLive(_rev, _running, _parts.Select(p => new ChatPart(p.Role, p.Text.ToString())).ToList(), _status, _error, _thinking && _running);
     }
 
     /// <summary>Returns once <see cref="Rev"/> differs from <paramref name="since"/>, or after <paramref name="wait"/>.</summary>
@@ -55,8 +63,12 @@ public sealed class ChatRun
     {
         lock (_gate)
         {
+            if (e is ChatAnchorEvent a) { Anchor = a.Id; return; }
+            _thinking = e is ChatThinkingEvent;
             switch (e)
             {
+                case ChatThinkingEvent:
+                    break;
                 case ChatTextStart:
                     if (_parts.Count == 0 || _parts[^1].Role != ChatRoles.Assistant || _parts[^1].Text.Length > 0)
                         _parts.Add((ChatRoles.Assistant, new StringBuilder()));
@@ -95,6 +107,17 @@ public sealed class ChatRun
 
     internal string? Error { get { lock (_gate) return _error; } }
 
+    /// <summary>The last message id Claude reported (<see cref="ChatAnchorEvent"/>).</summary>
+    internal string? Anchor { get; private set; }
+
+    /// <summary>A failed start that wrote nothing is tried another way: forgets its error.</summary>
+    internal void ClearError() { lock (_gate) _error = null; }
+
+    /// <summary>A file the user put into the chat folder meanwhile: not a result of this answer.</summary>
+    internal void NoteUserFile(string rel) { lock (_gate) _userFiles.Add(rel); }
+
+    internal IReadOnlyCollection<string> UserFiles { get { lock (_gate) return _userFiles.ToList(); } }
+
     private void ChangedLocked()
     {
         _rev = Interlocked.Increment(ref _revs);
@@ -114,17 +137,28 @@ public sealed class ChatRunner
     public const int MaxTextChars = 20000;
     public const int MaxFiles = 10;
     private const int StderrKeep = 5;
+    /// <summary>The kept conversation given to a new CLI session: at most this much, the latest messages first.</summary>
+    internal const int MaxTranscriptChars = 100_000;
+
+    /// <summary>Claude may read the project's copy and the chat's own record in its folder, never write them.</summary>
+    internal const string ClaudeSettings =
+        $$$"""{"permissions":{"deny":["Edit({{{ChatProjects.MirrorDir}}}/**)","Edit({{{ChatStore.FileName}}})"]}}""";
 
     private readonly ChatStore _store;
     private readonly IProcessRunner _proc;
-    private readonly Func<ChatRecord, string, string, IReadOnlyList<string>, ProcessSpec?> _specFor;
+    private readonly ChatProjects _projects;
+    private readonly Func<ChatTurn, ProcessSpec?> _specFor;
+    private readonly Action<ChatRecord, string?>? _finished;
     private readonly CancellationToken _stopping;
     private readonly ConcurrentDictionary<string, ChatRun> _runs = new();
 
-    /// <param name="specFor">(chat, folder, prompt, image paths) → the command; null when the CLI is not installed.</param>
-    public ChatRunner(ChatStore store, IProcessRunner proc, Func<ChatRecord, string, string, IReadOnlyList<string>, ProcessSpec?> specFor,
-        CancellationToken stopping = default)
+    /// <param name="specFor">The command for a question; null when the CLI is not installed.</param>
+    /// <param name="finished">Called with the saved chat and the run's status after an answer ended (not after 멈추기).</param>
+    public ChatRunner(ChatStore store, IProcessRunner proc, Func<ChatTurn, ProcessSpec?> specFor,
+        CancellationToken stopping = default, Action<ChatRecord, string?>? finished = null)
     {
+        _projects = new ChatProjects(store.Root);
+        _finished = finished;
         _store = store;
         _proc = proc;
         _specFor = specFor;
@@ -139,12 +173,23 @@ public sealed class ChatRunner
     /// Saves the question and starts the answer in the background. Returns the run, or an error text (no such chat,
     /// already answering, bad input) with the HTTP status to answer.
     /// </summary>
-    public (ChatRun? Run, int Status, string? Error) Start(string id, string text, IReadOnlyList<string>? files)
+    /// <param name="redo">
+    /// The id of an earlier question this one replaces (질문 편집, 다시 답변): the conversation from it on is kept as an
+    /// earlier version and forgotten by the AI. <paramref name="text"/> null = the same question again.
+    /// </param>
+    public (ChatRun? Run, int Status, string? Error) Start(string id, string? text, IReadOnlyList<string>? files, string? redo = null)
     {
-        text = text.Trim();
-        files ??= [];
         var folder = _store.Folder(id);
         if (folder == null) return (null, 404, "챗이 없습니다");
+        if (redo != null)
+        {
+            if (_store.Get(id) is not { } now) return (null, 404, "챗이 없습니다");
+            if (now.Messages.Find(m => m.Id == redo && m.Role == ChatRoles.User) is not { } old) return (null, 400, "고칠 질문이 없습니다");
+            // The same question again: attachments removed from the folder since are left out.
+            if (text == null) (text, files) = (old.Text, (old.Files ?? []).Where(f => AttachmentPath(folder, f) != null).ToList());
+        }
+        text = (text ?? "").Trim();
+        files ??= [];
         if (text.Length == 0 && files.Count == 0) return (null, 400, "보낼 내용이 없습니다");
         if (text.Length > MaxTextChars) return (null, 400, $"{MaxTextChars}자까지 보낼 수 있습니다");
         if (files.Count > MaxFiles) return (null, 400, $"파일은 {MaxFiles}개까지 첨부할 수 있습니다");
@@ -161,6 +206,11 @@ public sealed class ChatRunner
         ChatRecord? chat = null;
         try
         {
+            if (redo != null && _store.CutBefore(id, redo) == null)
+            {
+                _runs.TryRemove(id, out _);
+                return (null, 400, "고칠 질문이 없습니다");
+            }
             var ok = _store.Update(id, c =>
             {
                 if (c.Title.Length == 0) c.Title = ChatStore.TitleFrom(text.Length > 0 ? text : Path.GetFileName(attached[0]));
@@ -169,6 +219,8 @@ public sealed class ChatRunner
                     Id = Ids.NewHexId(12), Role = ChatRoles.User, Text = text, Time = Ids.IsoNow(),
                     Files = attached.Count > 0 ? attached : null,
                 });
+                // A new CLI session knows none of the earlier answers' ids.
+                if (c.SessionId == null) c.Messages.ForEach(m => m.Anchor = null);
                 chat = c;
                 return true;
             });
@@ -183,7 +235,7 @@ public sealed class ChatRunner
             _runs.TryRemove(id, out _);
             return (null, 500, "챗을 저장하지 못했습니다: " + ex.Message);
         }
-        Log.Info($"chat {id}: question ({text.Length} chars, {attached.Count} files) to {chat.Engine}");
+        Log.Info($"chat {id}: question ({text.Length} chars, {attached.Count} files{(redo != null ? ", replacing an earlier one" : "")}) to {chat.Engine}");
         run.Done = Task.Run(() => RunAsync(chat, folder, text, attached, run));
         return (run, 200, null);
     }
@@ -206,8 +258,15 @@ public sealed class ChatRunner
         catch (TimeoutException) { Log.Warn($"chat {id}: run did not end within {wait.TotalSeconds:0}s"); }
     }
 
+    /// <summary>The user uploaded or copied <paramref name="path"/>: if it is in a chat being answered, it is not one of the answer's files.</summary>
+    public void NoteUserFile(string path)
+    {
+        foreach (var (id, run) in _runs)
+            if (_store.Folder(id) is { } folder && AttachmentPath(folder, path) is { } rel) run.NoteUserFile(rel);
+    }
+
     /// <summary>A file the phone attached: inside the chat folder only; returned relative with '/' ("files/a.jpg").</summary>
-    internal static string? AttachmentPath(string folder, string file)
+    public static string? AttachmentPath(string folder, string file)
     {
         if (string.IsNullOrWhiteSpace(file)) return null;
         string full;
@@ -231,15 +290,57 @@ public sealed class ChatRunner
         return sb.ToString();
     }
 
+    /// <summary>The conversation so far for a CLI session that does not know it, ahead of the question; "" when there is none.</summary>
+    internal static string Transcript(IReadOnlyList<ChatMessage> messages)
+    {
+        var parts = new List<string>(); // latest first
+        int chars = 0;
+        bool cut = false;
+        for (int i = messages.Count - 1; i >= 0; i--)
+        {
+            var m = messages[i];
+            if (m.Role == ChatRoles.Tool || m.Status == ChatStatuses.Error) continue;
+            var files = m.Role == ChatRoles.User ? m.Files : m.Outputs?.Select(o => o.Path).ToList();
+            var line = (m.Role == ChatRoles.User ? "[사용자]\n" : "[AI]\n") + m.Text
+                + (files is { Count: > 0 } ? "\n(파일: " + string.Join(", ", files) + ")" : "");
+            if (chars + line.Length > MaxTranscriptChars) { cut = true; break; }
+            chars += line.Length;
+            parts.Add(line);
+        }
+        if (parts.Count == 0) return "";
+        parts.Reverse();
+        return "[이 챗의 앞선 대화 기록 — 이어지는 대화임]\n" + (cut ? "(앞부분 생략)\n" : "") + string.Join("\n\n", parts) + "\n[기록 끝]\n\n";
+    }
+
+    /// <summary>Writes what the CLI reads at start and builds the question's input; the project's files are copied in first.</summary>
+    private ChatTurn Turn(ChatRecord chat, string folder, string text, List<string> files)
+    {
+        var project = _projects.Get(chat.ProjectId);
+        var refs = _projects.Mirror(folder, project?.Id);
+        var instructions = ChatInstructions.Build(chat, _store.PersonalInstructions(), project, refs);
+        var prompt = Prompt(text, files);
+        if (chat.SessionId == null) prompt = Transcript(chat.Messages.SkipLast(1).ToList()) + prompt;
+        var (instructionsFile, settingsFile) = (_store.RunFile(chat.Id + ".md"), _store.RunFile("claude-settings.json"));
+        if (chat.Engine == ChatEngines.Codex) prompt = "<instructions>\n" + instructions + "</instructions>\n\n" + prompt;
+        else
+        {
+            AtomicFile.WriteAllText(instructionsFile, instructions);
+            if (!File.Exists(settingsFile) || File.ReadAllText(settingsFile) != ClaudeSettings) AtomicFile.WriteAllText(settingsFile, ClaudeSettings);
+        }
+        var images = files.Where(f => ImageExts.Contains(Path.GetExtension(f))).Select(f => Path.Combine(folder, f.Replace('/', '\\'))).ToList();
+        return new ChatTurn(chat, folder, prompt, images, instructionsFile, settingsFile);
+    }
+
     private async Task RunAsync(ChatRecord chat, string folder, string text, List<string> files, ChatRun run)
     {
         string? status = null;
         string? error = null;
         var model = ChatModels.Effective(chat);
+        ChatFiles? before = null;
         try
         {
-            var images = files.Where(f => ImageExts.Contains(Path.GetExtension(f))).Select(f => Path.Combine(folder, f.Replace('/', '\\'))).ToList();
-            var spec = Directory.Exists(folder) ? _specFor(chat, folder, Prompt(text, files), images) : null;
+            var spec = Directory.Exists(folder) ? _specFor(Turn(chat, folder, text, files)) : null;
+            if (spec != null) before = ChatFiles.Read(folder);
             if (spec == null)
             {
                 status = ChatStatuses.Error;
@@ -253,6 +354,18 @@ public sealed class ChatRunner
                 {
                     var exit = await _proc.RunAsync(spec, sink, both.Token);
                     sink.FlushPending();
+                    if (chat.ResumeAt != null && (exit != 0 || run.Error != null) && run.Snapshot().Parts.Count == 0)
+                    {
+                        // The CLI could not go back to that answer (its session is gone, or the option changed): nothing was
+                        // answered yet, so start a new session from the kept transcript instead.
+                        Log.Warn($"chat {chat.Id}: could not resume at the kept answer ({run.Error ?? "exit " + exit}); starting over from the transcript");
+                        _store.Update(chat.Id, c => { (c.SessionId, c.ResumeAt) = (null, null); c.Messages.ForEach(m => m.Anchor = null); chat = c; return true; }, touch: false);
+                        run.ClearError();
+                        sink = new LineSink(ChatStreamParsers.For(chat.Engine, folder), run, sid => SaveSession(chat.Id, sid));
+                        spec = _specFor(Turn(chat, folder, text, files)) ?? spec;
+                        exit = await _proc.RunAsync(spec, sink, both.Token);
+                        sink.FlushPending();
+                    }
                     if (run.Error is { } failed) { status = ChatStatuses.Error; error = failed; }
                     else if (exit != 0)
                     {
@@ -273,27 +386,43 @@ public sealed class ChatRunner
                 }
             }
         }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            status = ChatStatuses.Error;
+            error = "답변을 준비하지 못했습니다: " + ex.Message;
+        }
         finally
         {
-            try { SaveAnswer(chat.Id, run, status, error, model); }
+            try { SaveAnswer(chat.Id, run, status, error, model, before == null ? [] : Outputs(folder, before, run)); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 Log.Error($"chat {chat.Id}: answer could not be saved: {ex.Message}");
             }
             run.Finish(status, error);
             _runs.TryRemove(chat.Id, out _);
+            if (status != ChatStatuses.Stopped && _store.Get(chat.Id) is { } saved) _finished?.Invoke(saved, status);
             Log.Info($"chat {chat.Id}: answer {status ?? "done"}{(error != null ? " (" + ChatStreamParsers.OneLine(error, 200) + ")" : "")}");
+        }
+    }
+
+    private static List<ChatOutput> Outputs(string folder, ChatFiles before, ChatRun run)
+    {
+        try { return ChatFiles.Read(folder).ChangedSince(before, run.UserFiles); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log.Warn($"{folder}: files not listed: {ex.Message}");
+            return [];
         }
     }
 
     private void SaveSession(string id, string sessionId)
     {
-        try { _store.Update(id, c => { if (c.SessionId == sessionId) return false; c.SessionId = sessionId; return true; }, touch: false); }
+        try { _store.Update(id, c => { if (c.SessionId == sessionId) return false; (c.SessionId, c.ResumeAt) = (sessionId, null); return true; }, touch: false); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Warn($"chat {id}: session id not saved: {ex.Message}"); }
     }
 
     /// <summary>The run's parts become messages; the last answer carries the stopped / error mark.</summary>
-    private void SaveAnswer(string id, ChatRun run, string? status, string? error, string? model)
+    private void SaveAnswer(string id, ChatRun run, string? status, string? error, string? model, List<ChatOutput> outputs)
     {
         var parts = run.Snapshot().Parts.Where(p => p.Text.Trim().Length > 0).ToList();
         _store.Update(id, c =>
@@ -316,6 +445,16 @@ public sealed class ChatRunner
                 }
                 lastAnswer.Status = status;
             }
+            if (outputs.Count > 0 && lastAnswer == null)
+            {
+                lastAnswer = new ChatMessage { Id = Ids.NewHexId(12), Role = ChatRoles.Assistant, Text = "", Time = now, Model = model };
+                c.Messages.Add(lastAnswer);
+            }
+            if (lastAnswer != null)
+            {
+                lastAnswer.Outputs = outputs.Count > 0 ? outputs : null;
+                if (status == null) lastAnswer.Anchor = run.Anchor;
+            }
             return true;
         });
     }
@@ -329,45 +468,59 @@ public sealed class ChatRunner
     /// <para>Codex: <c>-s workspace-write</c> (commands run in Codex's sandbox: writes only in the chat folder, no network
     /// for commands), <c>approval_policy=never</c> (never asks; refused actions fail).</para>
     /// </summary>
-    public static ProcessSpec? EngineSpec(ChatRecord chat, string folder, string prompt, IReadOnlyList<string> images)
+    public static ProcessSpec? EngineSpec(ChatTurn turn)
     {
+        var (chat, folder, prompt, images, _, _) = turn;
         string? Find(string name) => ShellLauncher.FindOnPath(name + ".exe") ?? ShellLauncher.FindOnPath(name + ".cmd");
         if (chat.Engine == ChatEngines.Claude)
         {
             if (Find("claude") is not { } exe) return null;
-            return new ProcessSpec(exe, ClaudeArgs(chat.SessionId, ChatModels.Effective(chat)), folder, prompt);
+            return new ProcessSpec(exe, ClaudeArgs(turn), folder, prompt);
         }
         if (chat.Engine == ChatEngines.Codex)
         {
             if (Find("codex") is not { } exe) return null;
-            return new ProcessSpec(exe, CodexArgs(chat.SessionId, ChatModels.Effective(chat), images), folder, prompt);
+            return new ProcessSpec(exe, CodexArgs(chat.SessionId, ChatModels.Effective(chat), images, ChatEfforts.Effective(chat)), folder, prompt);
         }
         return null;
     }
 
     public const string ClaudeTools = "Read,Write,Edit,Glob,Grep,WebSearch,WebFetch";
 
-    /// <param name="model">An allowlisted id (<see cref="ChatModels"/>); null = the CLI default.</param>
-    public static List<string> ClaudeArgs(string? sessionId, string? model)
+    /// <summary>
+    /// <c>--system-prompt-snapshot off</c>: without it a resumed conversation keeps the instructions it began with, whatever
+    /// the file says now. <c>--resume-session-at</c> + <c>--fork-session</c>: a copy that ends at that answer.
+    /// </summary>
+    public static List<string> ClaudeArgs(ChatTurn turn)
     {
+        var chat = turn.Chat;
+        var (model, effort) = (ChatModels.Effective(chat), ChatEfforts.Effective(chat));
         var a = new List<string>
         {
             "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
             "--restricted", "--strict-mcp-config",
             "--tools", ClaudeTools, "--allowedTools", ClaudeTools,
             "--permission-mode", "dontAsk", "--permission-prompts", "none",
+            "--settings", turn.SettingsFile, "--append-system-prompt-file", turn.InstructionsFile, "--system-prompt-snapshot", "off",
         };
         if (!string.IsNullOrEmpty(model)) { a.Add("--model"); a.Add(model); }
-        if (!string.IsNullOrEmpty(sessionId)) { a.Add("--resume"); a.Add(sessionId); }
+        if (effort != null) { a.Add("--effort"); a.Add(effort); }
+        if (!string.IsNullOrEmpty(chat.SessionId) && IsSafeId(chat.SessionId))
+        {
+            a.Add("--resume");
+            a.Add(chat.SessionId);
+            if (!string.IsNullOrEmpty(chat.ResumeAt) && IsSafeId(chat.ResumeAt)) { a.Add("--resume-session-at"); a.Add(chat.ResumeAt); a.Add("--fork-session"); }
+        }
         return a;
     }
 
     /// <param name="model">An allowlisted Codex model id; null = Codex's own default (config.toml).</param>
-    public static List<string> CodexArgs(string? sessionId, string? model, IReadOnlyList<string> images)
+    public static List<string> CodexArgs(string? sessionId, string? model, IReadOnlyList<string> images, string? effort = null)
     {
         var a = new List<string> { "exec", "--json", "--skip-git-repo-check", "-s", "workspace-write", "-c", "approval_policy=never" };
         if (!string.IsNullOrEmpty(model)) { a.Add("-m"); a.Add(model); }
-        if (!string.IsNullOrEmpty(sessionId)) { a.Add("resume"); a.Add(sessionId); }
+        if (effort != null) { a.Add("-c"); a.Add("model_reasoning_effort=" + effort); }
+        if (!string.IsNullOrEmpty(sessionId) && IsSafeId(sessionId)) { a.Add("resume"); a.Add(sessionId); }
         foreach (var img in images) { a.Add("-i"); a.Add(img); }
         a.Add("-"); // the prompt from stdin
         return a;
@@ -379,12 +532,13 @@ public sealed class ChatRunner
         var codex = chat.Engine == ChatEngines.Codex;
         var model = ChatModels.Effective(chat); // allowlisted ids only: safe to type into a shell
         var modelArg = model == null ? "" : (codex ? " -m " : " --model ") + model;
-        if (string.IsNullOrEmpty(chat.SessionId) || !IsSafeId(chat.SessionId)) return (codex ? "codex" : "claude") + modelArg;
+        // An edit whose answer never started: the session still has the dropped turns.
+        if (string.IsNullOrEmpty(chat.SessionId) || !IsSafeId(chat.SessionId) || chat.ResumeAt != null) return (codex ? "codex" : "claude") + modelArg;
         return codex ? $"codex resume {chat.SessionId}{modelArg}" : $"claude --resume {chat.SessionId}{modelArg}";
     }
 
     /// <summary>A CLI conversation id typed into a shell: letters, digits and '-' only (UUIDs).</summary>
-    private static bool IsSafeId(string id) => id.Length <= 80 && id.All(ch => char.IsAsciiLetterOrDigit(ch) || ch == '-');
+    private static bool IsSafeId(string id) => id.Length <= 80 && id[0] != '-' && id.All(ch => char.IsAsciiLetterOrDigit(ch) || ch == '-');
 
     /// <summary>Process output line by line into the parser and the run; non-JSON lines (stderr) kept for errors.</summary>
     private sealed class LineSink : TextWriter

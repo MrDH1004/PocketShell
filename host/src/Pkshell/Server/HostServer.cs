@@ -107,6 +107,7 @@ public sealed partial class HostServer : IDisposable
     private ScheduleRunner _scheduleRunner = null!;
     private Pkshell.Core.Chats.ChatStore _chats = null!;
     private Pkshell.Core.Chats.ChatRunner _chatRunner = null!;
+    private Pkshell.Core.Chats.ChatProjects _chatProjects = null!;
     private TokenAuthenticator _auth = null!;
     private WebForward? _web;
     private PairingManager _pairing = null!;
@@ -188,7 +189,8 @@ public sealed partial class HostServer : IDisposable
         _scheduleRunner = new ScheduleRunner(_schedules, new SystemProcessRunner(), ScheduleRunner.AgentSpec, RecordScheduleEvent, _bgCts.Token);
         _ = Task.Run(() => WatchSchedulesAsync(_bgCts.Token));
         _chats = new Pkshell.Core.Chats.ChatStore(Pkshell.Core.Chats.ChatStore.DefaultRoot());
-        _chatRunner = new Pkshell.Core.Chats.ChatRunner(_chats, new SystemProcessRunner(), Pkshell.Core.Chats.ChatRunner.EngineSpec, _bgCts.Token);
+        _chatRunner = new Pkshell.Core.Chats.ChatRunner(_chats, new SystemProcessRunner(), Pkshell.Core.Chats.ChatRunner.EngineSpec, _bgCts.Token, RecordChatEvent);
+        _chatProjects = new Pkshell.Core.Chats.ChatProjects(_chats.Root);
         var attachArgs = new List<string> { "--port", _port.ToString(System.Globalization.CultureInfo.InvariantCulture) };
         if (!string.IsNullOrWhiteSpace(Pkshell.Core.Util.EnvVars.Get("HOME"))) { attachArgs.Add("--home"); attachArgs.Add(_home); }
         _wt = new WtTabLauncher(_exe, attachArgs);
@@ -1035,10 +1037,12 @@ public sealed partial class HostServer : IDisposable
         {
             long after = long.TryParse(ctx.Request.Query["after"].ToString(), out var a) ? a : -1;
             int wait = int.TryParse(ctx.Request.Query["wait"].ToString(), out var w) ? Math.Clamp(w, 0, 50) : 0;
-            // First call (after < 0): only tell where the log is now, never replay old events.
-            var events = after < 0 ? new List<AgentEventDto>() : await _events.WaitAfterAsync(after, TimeSpan.FromSeconds(wait), ctx.RequestAborted);
             var auth = AuthOf(ctx);
-            if (auth.IsGuest) events = events.Where(e => e.SessionId == auth.SharedSession).ToList();
+            // Finished chat answers only for an app that knows them (chats=1): an older one would show them as a session.
+            bool chats = ctx.Request.Query["chats"].ToString() == "1";
+            bool Want(AgentEventDto e) => auth.IsGuest ? e.SessionId == auth.SharedSession : chats || !e.SessionId.StartsWith(ChatEventPrefix, StringComparison.Ordinal);
+            // First call (after < 0): only tell where the log is now, never replay old events.
+            var events = after < 0 ? new List<AgentEventDto>() : await _events.WaitAfterAsync(after, TimeSpan.FromSeconds(wait), ctx.RequestAborted, Want);
             return Json(new { epoch = _events.Epoch, seq = _events.LastSeq, events });
         });
 
@@ -1652,6 +1656,7 @@ public sealed partial class HostServer : IDisposable
             {
                 var saved = await ProjectFiles.SaveAsync(folder, name, ctx.Request.Body, overwrite == "1", ctx.RequestAborted);
                 var size = new FileInfo(saved).Length;
+                _chatRunner.NoteUserFile(saved);
                 Log.Info($"files: uploaded {saved} ({size} bytes) by {AuthOf(ctx).DeviceId ?? "local"}");
                 return Json(new { path = saved, size });
             }
@@ -1681,6 +1686,7 @@ public sealed partial class HostServer : IDisposable
             try
             {
                 var r = TextFileEdit.Write(file, buf.ToArray(), expected, overwrite);
+                _chatRunner.NoteUserFile(file);
                 Log.Info($"files: edited {file} ({r.Size} bytes{(overwrite ? ", overwrite after conflict" : "")}) by {who}");
                 return Json(r);
             }
@@ -1716,6 +1722,7 @@ public sealed partial class HostServer : IDisposable
                         if (dest == null) return Error(400, "대상 폴더 경로가 필요합니다");
                         if (sources.Count == 0) return Error(400, "항목이 없습니다");
                         var r = req.Op == "copy" ? FileOps.Copy(sources, dest) : FileOps.Move(sources, dest);
+                        r.Paths.ForEach(_chatRunner.NoteUserFile);
                         Log.Info($"files: {req.Op} {r.Done}/{sources.Count} to {dest} by {who}");
                         return Json(r);
                     }

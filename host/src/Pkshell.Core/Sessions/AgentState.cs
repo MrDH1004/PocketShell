@@ -552,17 +552,26 @@ public sealed class AgentEventLog
     }
 
     /// <summary>Events after <paramref name="seq"/>, waiting up to <paramref name="wait"/> for the first one.</summary>
-    public async Task<List<AgentEventDto>> WaitAfterAsync(long seq, TimeSpan wait, CancellationToken ct)
+    /// <param name="want">
+    /// Only these events count. A caller not told about the others keeps asking after the same seq, so they must not end
+    /// the wait (it would ask again at once, over and over).
+    /// </param>
+    public async Task<List<AgentEventDto>> WaitAfterAsync(long seq, TimeSpan wait, CancellationToken ct, Func<AgentEventDto, bool>? want = null)
     {
-        Task signal;
-        lock (_lock)
+        var until = DateTime.UtcNow + wait;
+        while (true)
         {
-            var now = _events.Where(e => e.Seq > seq).ToList();
-            if (now.Count > 0 || wait <= TimeSpan.Zero) return now;
-            signal = _signal.Task;
+            Task signal;
+            lock (_lock)
+            {
+                var now = _events.Where(e => e.Seq > seq && (want == null || want(e))).ToList();
+                if (now.Count > 0) return now;
+                signal = _signal.Task;
+            }
+            var left = until - DateTime.UtcNow;
+            if (left <= TimeSpan.Zero) return [];
+            try { await signal.WaitAsync(left, ct); }
+            catch (TimeoutException) { }
         }
-        try { await signal.WaitAsync(wait, ct); }
-        catch (TimeoutException) { }
-        return After(seq);
     }
 }

@@ -28,6 +28,7 @@ public static class ChatModels
     private static readonly object CacheGate = new();
     private static DateTime _cacheTime;
     private static IReadOnlyList<ChatModel> _codexCached = [];
+    private static Dictionary<string, List<string>> _codexEfforts = new();
 
     /// <summary>The choices for an engine, the default first.</summary>
     public static IReadOnlyList<ChatModel> For(string engine) =>
@@ -71,6 +72,31 @@ public static class ChatModels
         return list;
     }
 
+    /// <summary>The reasoning efforts per listed model (<c>supported_reasoning_levels</c>) in a Codex models_cache.json.</summary>
+    public static Dictionary<string, List<string>> ParseCodexEfforts(string json)
+    {
+        var map = new Dictionary<string, List<string>>();
+        var listed = ParseCodexCache(json).Select(m => m.Id).ToHashSet();
+        using var doc = JsonDocument.Parse(json);
+        foreach (var m in doc.RootElement.Arr("models"))
+        {
+            if (m.Str("slug") is { } slug && listed.Contains(slug))
+                map[slug] = m.Arr("supported_reasoning_levels").Select(l => l.Str("effort")).OfType<string>().ToList();
+        }
+        return map;
+    }
+
+    /// <summary>The efforts a Codex model takes; for the CLI's default model (null) those every listed model takes.</summary>
+    internal static IReadOnlyCollection<string> CodexEfforts(string? model)
+    {
+        CodexListed();
+        lock (CacheGate)
+        {
+            if (model != null) return _codexEfforts.TryGetValue(model, out var own) ? own : [];
+            return _codexEfforts.Count == 0 ? [] : _codexEfforts.Values.Aggregate((IEnumerable<string>)_codexEfforts.Values.First(), (a, b) => a.Intersect(b)).ToList();
+        }
+    }
+
     /// <summary>Codex's listed models from its cache file (re-read when the file changes); empty when there is none.</summary>
     private static IReadOnlyList<ChatModel> CodexListed()
     {
@@ -85,7 +111,9 @@ public static class ChatModels
                 var time = File.Exists(path) ? File.GetLastWriteTimeUtc(path) : default;
                 if (time == default) return _codexCached = [];
                 if (time == _cacheTime) return _codexCached;
-                _codexCached = ParseCodexCache(File.ReadAllText(path));
+                var json = File.ReadAllText(path);
+                _codexCached = ParseCodexCache(json);
+                _codexEfforts = ParseCodexEfforts(json);
                 _cacheTime = time;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
