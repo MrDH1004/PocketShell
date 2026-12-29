@@ -69,7 +69,7 @@ class SessionListActivity : AppCompatActivity() {
     /** Sessions of the last list (folders for "worktree로 새 작업"). */
     private var lastSessions: List<SessionInfo> = emptyList()
     private var loading = false
-    /** The 챗 tab (null for a guest); [tab] 0 = 세션, 1 = 챗. */
+    /** 챗 mode (null for a guest); [tab] 0 = 세션 mode, 1 = 챗 mode (top bar toggle). */
     private var chatList: AiChatListController? = null
     private var tab = 0
 
@@ -123,6 +123,9 @@ class SessionListActivity : AppCompatActivity() {
         toolbar.setNavigationIcon(R.drawable.ic_arrow_back)
         toolbar.setNavigationContentDescription(R.string.pcs_back)
         toolbar.setNavigationOnClickListener { finish() }
+        // 세션 / 챗 mode toggle (0.2.207): the icon shows the current mode, a tap switches.
+        toolbar.menu.add(0, MENU_MODE, 0, R.string.mode_sessions).setIcon(R.drawable.ic_code)
+            .setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS)
         toolbar.menu.add(0, MENU_PC_BROWSER, 0, R.string.pc_browser).setIcon(R.drawable.ic_folder_open)
             .setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS)
         toolbar.menu.add(0, MENU_WEB, 0, R.string.web_view).setIcon(R.drawable.ic_language)
@@ -135,10 +138,11 @@ class SessionListActivity : AppCompatActivity() {
         appUpdate.addMenuItems(toolbar.menu, 1)
         toolbar.menu.add(0, MENU_UNPAIR, 2, R.string.unpair)
         if (BuildConfig.DEBUG) toolbar.menu.add(0, MENU_DEBUG_UPDATE_URL, 5, R.string.update_debug_url)
-        if (guest != null) listOf(MENU_PC_BROWSER, MENU_WEB, MENU_PC_SCREEN, MENU_SCHEDULES).forEach { toolbar.menu.removeItem(it) }
+        if (guest != null) listOf(MENU_MODE, MENU_PC_BROWSER, MENU_WEB, MENU_PC_SCREEN, MENU_SCHEDULES).forEach { toolbar.menu.removeItem(it) }
         toolbar.setOnMenuItemClickListener {
             if (appUpdate.onMenuItem(it)) return@setOnMenuItemClickListener true
             when (it.itemId) {
+                MENU_MODE -> switchMode(if (tab == TAB_CHATS) TAB_SESSIONS else TAB_CHATS)
                 MENU_PC_BROWSER -> pcBrowser.launch(FileBrowserActivity.pcIntent(this, app.pairing()?.displayName.orEmpty()))
                 MENU_WEB -> startActivity(WebActivity.intent(this))
                 MENU_PC_SCREEN -> startActivity(ScreenActivity.intent(this))
@@ -226,35 +230,25 @@ class SessionListActivity : AppCompatActivity() {
         chatList?.stop()
     }
 
-    /** 세션 | 챗 tabs (not for a guest); the tab picked last comes back. */
+    /** 세션 / 챗 mode (not for a guest); the mode picked last comes back. */
     private fun setUpTabs() {
-        val tabs = findViewById<com.google.android.material.tabs.TabLayout>(R.id.mainTabs)
-        if (guest != null) {
-            tabs.visibility = View.GONE
-            return
-        }
+        if (guest != null) return
         chatList = AiChatListController(this, findViewById(R.id.chatTab), { (application as PkshellApp).api() }, ::openSession)
-        tabs.addTab(tabs.newTab().setText(R.string.tab_sessions))
-        tabs.addTab(tabs.newTab().setText(R.string.tab_chats))
         tab = UiPrefs(this).mainTab.coerceIn(TAB_SESSIONS, TAB_CHATS)
-        tabs.getTabAt(tab)?.select()
         showTab(tab)
-        tabs.addOnTabSelectedListener(object : com.google.android.material.tabs.TabLayout.OnTabSelectedListener {
-            override fun onTabSelected(t: com.google.android.material.tabs.TabLayout.Tab) {
-                tab = t.position
-                UiPrefs(this@SessionListActivity).mainTab = tab
-                showTab(tab)
-                if (tab == TAB_CHATS) {
-                    showMessage(null) // "세션이 없습니다" is not for this tab; a connection error comes back with the next refresh
-                    chatList?.start()
-                } else {
-                    chatList?.stop()
-                    refresh(silent = true)
-                }
-            }
-            override fun onTabUnselected(t: com.google.android.material.tabs.TabLayout.Tab) {}
-            override fun onTabReselected(t: com.google.android.material.tabs.TabLayout.Tab) {}
-        })
+    }
+
+    private fun switchMode(which: Int) {
+        tab = which
+        UiPrefs(this).mainTab = tab
+        showTab(tab)
+        if (tab == TAB_CHATS) {
+            showMessage(null) // "세션이 없습니다" is not for this mode; a connection error comes back with the next refresh
+            chatList?.start()
+        } else {
+            chatList?.stop()
+            refresh(silent = true)
+        }
     }
 
     private fun showTab(which: Int) {
@@ -262,6 +256,11 @@ class SessionListActivity : AppCompatActivity() {
         swipe.visibility = if (chats) View.GONE else View.VISIBLE
         findViewById<View>(R.id.chatTab).visibility = if (chats) View.VISIBLE else View.GONE
         findViewById<FloatingActionButton>(R.id.fab).contentDescription = getString(if (chats) R.string.aichat_new else R.string.new_session)
+        findViewById<MaterialToolbar>(R.id.toolbar).menu.findItem(MENU_MODE)?.apply {
+            setIcon(if (chats) R.drawable.ic_chat else R.drawable.ic_code)
+            setTitle(if (chats) R.string.mode_chats else R.string.mode_sessions)
+            contentDescription = getString(if (chats) R.string.mode_chats else R.string.mode_sessions)
+        }
     }
 
     /**
@@ -1005,6 +1004,7 @@ class SessionListActivity : AppCompatActivity() {
         const val MENU_WEB = 8
         const val MENU_PC_SCREEN = 9
         const val MENU_SCHEDULES = 10
+        const val MENU_MODE = 11
         const val HOST_RESTART_WAIT_MS = 5000L
         const val AUTO_REFRESH_MS = 5000L
         const val LOAD_REFRESH_MS = 2000L

@@ -92,6 +92,8 @@ class AiChatActivity : AppCompatActivity() {
         io.noties.markwon.Markwon.builder(this)
             .usePlugin(io.noties.markwon.ext.tables.TablePlugin.create(this))
             .usePlugin(io.noties.markwon.ext.strikethrough.StrikethroughPlugin.create())
+            // A single line break in an answer stays a line break (chat answers are not wrapped markdown prose).
+            .usePlugin(io.noties.markwon.SoftBreakAddsNewLinePlugin.create())
             .usePlugin(object : io.noties.markwon.AbstractMarkwonPlugin() {
                 override fun configureConfiguration(builder: io.noties.markwon.MarkwonConfiguration.Builder) {
                     builder.linkResolver { _, link -> openLink(link) }
@@ -230,7 +232,10 @@ class AiChatActivity : AppCompatActivity() {
         val atEnd = stickToEnd || !list.canScrollVertically(1)
         rows = shown
         adapter.notifyDataSetChanged()
-        if (rows.isEmpty()) showStatus(getString(R.string.aichat_start_hint, AiChatView.engineName(c.engine)))
+        if (rows.isEmpty()) {
+            val hint = getString(R.string.aichat_start_hint, AiChatView.engineName(c.engine))
+            showStatus(if (c.engine == AiChatView.ENGINE_CODEX) getString(R.string.aichat_notice_codex) + "\n\n" + hint else hint)
+        }
         else status.visibility = View.GONE
         if (atEnd && rows.isNotEmpty()) {
             list.scrollToPosition(rows.size - 1)

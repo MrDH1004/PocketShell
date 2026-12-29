@@ -123,10 +123,22 @@ class AiChatListController(
                 toast(activity.getString(R.string.aichat_no_engine))
                 return@launch
             }
-            val names = list.map { activity.getString(if (it == AiChatView.ENGINE_CODEX) R.string.aichat_engine_codex else R.string.aichat_engine_claude) }
+            // Each engine with its permission line under the name (Codex reads the whole PC: the user should know).
+            val muted = androidx.core.content.ContextCompat.getColor(activity, R.color.text_muted)
+            val names = list.map {
+                val codex = it == AiChatView.ENGINE_CODEX
+                val name = activity.getString(if (codex) R.string.aichat_engine_codex else R.string.aichat_engine_claude)
+                val notice = activity.getString(if (codex) R.string.aichat_notice_codex else R.string.aichat_notice_claude)
+                android.text.SpannableStringBuilder(name).append("\n").also { sb ->
+                    val start = sb.length
+                    sb.append(notice)
+                    sb.setSpan(android.text.style.RelativeSizeSpan(0.8f), start, sb.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    sb.setSpan(android.text.style.ForegroundColorSpan(muted), start, sb.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+            }
             AlertDialog.Builder(activity)
                 .setTitle(R.string.aichat_new_title)
-                .setItems(names.toTypedArray()) { _, which -> create(a, list[which]) }
+                .setItems(names.toTypedArray<CharSequence>()) { _, which -> create(a, list[which]) }
                 .setNegativeButton(R.string.cancel, null)
                 .show()
         }

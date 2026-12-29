@@ -717,12 +717,14 @@
     <string name="schedule_log_failed">로그를 불러오지 못했습니다: %1$s</string>
     <string name="pc_pick_folder">이 폴더 선택</string>
     <!-- 챗 (general chat, 0.2.206+) -->
-    <string name="tab_sessions">세션</string>
-    <string name="tab_chats">챗</string>
+    <string name="mode_sessions">세션 모드</string>
+    <string name="mode_chats">챗 모드</string>
     <string name="aichat_new">새 챗</string>
     <string name="aichat_new_title">새 챗 — 답할 AI</string>
     <string name="aichat_engine_claude">Claude (Claude Code)</string>
     <string name="aichat_engine_codex">Codex</string>
+    <string name="aichat_notice_claude">Claude: 챗 폴더 안에서만</string>
+    <string name="aichat_notice_codex">Codex: PC 파일 읽기 가능 · 쓰기는 챗 폴더만 · 명령은 인터넷 없음</string>
     <string name="aichat_no_engine">PC에 Claude Code나 Codex CLI가 없습니다</string>
     <string name="aichat_search_hint">챗 찾기 (제목·내용)</string>
     <string name="aichat_empty">아직 챗이 없습니다. + 로 새 챗을 시작하세요.\nPC의 Claude Code·Codex가 답하고, 챗마다 PC에 폴더가 하나씩 생깁니다.</string>
