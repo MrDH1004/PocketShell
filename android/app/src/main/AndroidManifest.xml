@@ -124,6 +124,11 @@
             android:windowSoftInputMode="adjustResize|stateHidden" />
 
         <activity
+            android:name=".ui.HwpViewerActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode"
+            android:exported="false" />
+
+        <activity
             android:name=".ui.ScheduleActivity"
             android:exported="false" />
 

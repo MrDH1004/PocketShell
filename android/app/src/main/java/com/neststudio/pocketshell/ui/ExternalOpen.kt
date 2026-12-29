@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.SystemClock
 import android.widget.Toast
+import androidx.annotation.StringRes
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
@@ -22,6 +23,7 @@ import java.io.IOException
 /**
  * A PC document opened in an app on the phone (Collabora, ONLYOFFICE, MS Office, Polaris…): downloaded into
  * cache/open/<version>/<name>, then ACTION_VIEW with a read grant. View only: edits made there stay on the phone.
+ * [download] also feeds the app's own HWP viewer.
  */
 object ExternalOpen {
     /** Must match file_paths.xml. */
@@ -33,15 +35,29 @@ object ExternalOpen {
     fun open(activity: AppCompatActivity, api: ApiClient, path: String, name: String, size: Long, modified: String) {
         val mime = ExternalDocs.mime(name) ?: "application/octet-stream"
         if (!canOpen(activity, mime)) return noApp(activity)
+        download(activity, api, path, name, size, modified, R.string.files_open_external) { launch(activity, it, mime) }
+    }
+
+    /** A copy already on the phone, in another app. */
+    fun openFile(activity: AppCompatActivity, file: File) {
+        val mime = ExternalDocs.mime(file.name) ?: "application/octet-stream"
+        if (canOpen(activity, mime)) launch(activity, file, mime) else noApp(activity)
+    }
+
+    /** The PC file as a cached copy (downloaded unless this version is there already), then [ready] with it. */
+    fun download(
+        activity: AppCompatActivity, api: ApiClient, path: String, name: String, size: Long, modified: String,
+        @StringRes title: Int, ready: (File) -> Unit,
+    ) {
         val root = File(activity.cacheDir, DIR)
         val dir = File(root, ExternalDocs.cacheKey(path, size, modified))
         val file = File(dir, ExternalDocs.safeName(name))
         if (file.isFile && (size < 0 || file.length() == size)) {
             dir.setLastModified(System.currentTimeMillis())
-            return launch(activity, file, mime)
+            return ready(file)
         }
         val progress = AlertDialog.Builder(activity)
-            .setTitle(R.string.files_open_external)
+            .setTitle(title)
             .setMessage(activity.getString(R.string.files_downloading, name))
             .setCancelable(false)
             .setNegativeButton(R.string.cancel, null)
@@ -66,7 +82,7 @@ object ExternalOpen {
                     if (!part.renameTo(file)) throw IOException("캐시에 저장하지 못했습니다")
                 }
                 progress.dismiss()
-                if (!activity.isFinishing) launch(activity, file, mime)
+                if (!activity.isFinishing) ready(file)
             } catch (e: IOException) {
                 progress.dismiss()
                 fail(activity, "${e.javaClass.simpleName}: ${e.message}")

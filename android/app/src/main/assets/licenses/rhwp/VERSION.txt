@@ -1,0 +1,9 @@
+@rhwp/core 0.9.3 (MIT, https://github.com/edwardkim/rhwp), unmodified, in assets/hwp:
+
+npm tarball  https://registry.npmjs.org/@rhwp/core/-/core-0.9.3.tgz
+             sha256 6e4d77579599fedbe753af95303a3114b8e1126f20bb7aae6f2f891237334d8d
+rhwp.js      sha256 bd1c9d50a37eafa33b62b3cd732cdab27539e7c512d591611d3ee369ed11a90e
+rhwp_bg.wasm sha256 f4540b6d5de9fbcf47174ff0ff80dd104e671848c1f71ed32dd2a10c3d22f003
+
+LICENSE.txt and notices/ come from the same package. Left out of notices/: the three license PDFs of the Cafe24 and
+HappinessSans web fonts (the package has no such font files).

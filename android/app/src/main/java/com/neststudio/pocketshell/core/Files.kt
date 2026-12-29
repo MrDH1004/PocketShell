@@ -225,10 +225,10 @@ object FilePreview {
 }
 
 /** Where a tap on a PC file goes. */
-enum class OpenRoute { VIEWER, VIDEO, EXTERNAL }
+enum class OpenRoute { VIEWER, VIDEO, HWP, EXTERNAL }
 
 /**
- * Office documents (Word / Excel / PowerPoint, HWP, ODF, RTF) open in an app installed on the phone: downloaded into
+ * Office documents (Word / Excel / PowerPoint, ODF, RTF) open in an app installed on the phone (HWP in the app itself): downloaded into
  * the app cache and handed over by content URI. The cached copy is one version of the PC file (path, size, mtime).
  * PDF and CSV are not here: they keep the app's own viewer.
  */
@@ -248,6 +248,8 @@ object ExternalDocs {
         "rtf" to "application/rtf",
     )
 
+    private val HWP = setOf("hwp", "hwpx")
+
     const val MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000
     const val CAP_BYTES = 500L * 1024 * 1024
 
@@ -255,6 +257,7 @@ object ExternalDocs {
 
     fun route(name: String): OpenRoute = when {
         FilePreview.isVideo(name) -> OpenRoute.VIDEO
+        FilePreview.extension(name) in HWP -> OpenRoute.HWP
         mime(name) != null -> OpenRoute.EXTERNAL
         else -> OpenRoute.VIEWER
     }

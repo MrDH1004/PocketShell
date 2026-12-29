@@ -31,9 +31,10 @@ class ExternalDocsTest {
 
     @Test
     fun routesTaps() {
-        for (n in listOf("a.doc", "a.docx", "a.xls", "a.xlsx", "a.ppt", "a.pptx", "a.hwp", "a.hwpx", "a.odt", "a.ods", "a.odp", "a.rtf")) {
+        for (n in listOf("a.doc", "a.docx", "a.xls", "a.xlsx", "a.ppt", "a.pptx", "a.odt", "a.ods", "a.odp", "a.rtf")) {
             assertEquals(n, OpenRoute.EXTERNAL, ExternalDocs.route(n))
         }
+        for (n in listOf("a.hwp", "a.hwpx", "제안서.HWP")) assertEquals(n, OpenRoute.HWP, ExternalDocs.route(n))
         // PDF (any size) and CSV keep the app's own viewer, as before.
         assertEquals(OpenRoute.VIEWER, ExternalDocs.route("a.pdf"))
         assertEquals(OpenRoute.VIEWER, ExternalDocs.route("a.PDF"))

@@ -1,0 +1,5 @@
+html { background: #444; }
+body { margin: 0; }
+.page { position: relative; margin: 0 auto 8px; background: #fff; overflow: hidden; }
+.page img { display: block; width: 100%; height: 100%; }
+.page.failed::after { content: "이 쪽을 표시하지 못했습니다"; display: block; padding: 24px; color: #555; font: 14px sans-serif; }
