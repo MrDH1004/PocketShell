@@ -196,6 +196,7 @@ Session { id: string(12 hex), kind: "host"|"external"|"history"|"recent",
 - 외부 콘솔 목록은 2초 캐시. `console-info`가 정보를 못 얻는 프로세스(콘솔 없음)는 제외. external `cwd`는 PEB에서 best-effort(실패 시 빈 문자열).
 - 서버 정상 종료 시 실행 중 host 세션 셸을 종료하고 history로 남긴다. 강제 종료/재부팅 후에는 시작 시 state=running인 meta를 exited(history)로 변환.
 - attach CLI 분리 키 감지는 원시 `0x1d` 외에 win32-input-mode 시퀀스(`ESC[Vk;Sc;Uc;Kd;Cs;Rc_`, ConPTY가 `?9001h`를 요청하면 콘솔이 보냄)도 인식한다. 입력은 가공 없이 전달.
+- ESC만으로 된 입력은 호스트가 win32-input-mode ESC 키(누름+뗌)로 바꿔 ConPTY에 쓴다(`EscapeKey`, `HostSession.WriteInput`). ConPTY는 win32 시퀀스를 한 번이라도 받으면(Windows Terminal의 `psh attach`에서 친 키) 그 뒤로 단독 `0x1b`를 시퀀스의 시작으로 보고 붙잡아 두어, 폰·웹의 ESC가 프로그램에 닿지 않는다.
 
 ## 11. 자동 업데이트 (PC 호스트 + Android)
 ### 11.1 버전 단일 출처

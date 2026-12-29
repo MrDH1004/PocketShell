@@ -313,7 +313,7 @@ public sealed class HostSession : IDisposable
     {
         var pty = _pty;
         if (pty == null || !IsRunning) return;
-        pty.Write(data);
+        pty.Write(EscapeKey.ForConPty(data));
         lock (Hub.SyncRoot) { _meta.LastActivity = Ids.IsoNow(); _dirty = true; _activity.Input(DateTime.UtcNow); }
     }
 
