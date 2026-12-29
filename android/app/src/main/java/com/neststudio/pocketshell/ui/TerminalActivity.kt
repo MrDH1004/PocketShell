@@ -539,10 +539,19 @@ class TerminalActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun plainText(): String = if (sessionKind == SessionInfo.KIND_EXTERNAL) history.plainText()
+        else com.neststudio.pocketshell.core.TerminalText.join(terminalView.mEmulator?.screen?.transcriptText.orEmpty().split('\n'))
+
+    /** ⋮ 최근 출력으로 챗: the last lines as a file of a chat. */
+    private fun chatWithOutput() {
+        val text = com.neststudio.pocketshell.core.ChatSource.recentLines(plainText())
+        if (text.isBlank()) Toast.makeText(this, R.string.chatwith_no_output, Toast.LENGTH_SHORT).show()
+        else ChatWith.start(this, ChatWith.Item.Text(text, "terminal"))
+    }
+
     /** Screen and history as text in [TerminalTextActivity]: select / copy, or search when [search]. */
     private fun openText(search: Boolean) {
-        val text = if (sessionKind == SessionInfo.KIND_EXTERNAL) history.plainText()
-        else com.neststudio.pocketshell.core.TerminalText.join(terminalView.mEmulator?.screen?.transcriptText.orEmpty().split('\n'))
+        val text = plainText()
         if (text.isBlank()) {
             Toast.makeText(this, R.string.term_search_none, Toast.LENGTH_SHORT).show()
             return
@@ -610,6 +619,7 @@ class TerminalActivity : AppCompatActivity() {
             cards.section(getString(R.string.term_options_tools)) {
                 row(getString(R.string.term_select_copy), null) { go { openText(search = false) } }
                 row(getString(R.string.term_search), null) { go { openText(search = true) } }
+                if (guest == null) row(getString(R.string.chatwith_output), null) { go { chatWithOutput() } }
                 // Someone else's PC: its project stays theirs.
                 if (guest == null && sessionKind != SessionInfo.KIND_HISTORY) row(getString(R.string.git_menu), null) { go { openGit() } }
                 if (!readOnly) row(getString(R.string.snippets_title), null) { go { showSnippets(anchor) } }

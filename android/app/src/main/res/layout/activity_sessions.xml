@@ -145,6 +145,27 @@
                 android:textColorHint="@color/text_muted"
                 android:textSize="15sp" />
 
+            <!-- 전체 / projects / + 프로젝트 (AiChatListController.showProjects) -->
+            <HorizontalScrollView
+                android:id="@+id/chatProjectScroll"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:clipToPadding="false"
+                android:overScrollMode="never"
+                android:paddingStart="16dp"
+                android:paddingTop="4dp"
+                android:paddingEnd="10dp"
+                android:paddingBottom="4dp"
+                android:scrollbars="none"
+                android:visibility="gone">
+
+                <LinearLayout
+                    android:id="@+id/chatProjects"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal" />
+            </HorizontalScrollView>
+
             <TextView
                 android:id="@+id/chatEmpty"
                 android:layout_width="match_parent"

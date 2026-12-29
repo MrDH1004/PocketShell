@@ -4,4 +4,6 @@
     <cache-path name="updates" path="updates/" />
     <!-- Must match ExternalOpen.DIR: documents handed to an app on the phone -->
     <cache-path name="open" path="open/" />
+    <!-- Must match AiChatActivity.PHOTO_DIR: the camera app writes the picture here -->
+    <cache-path name="photos" path="photos/" />
 </paths>

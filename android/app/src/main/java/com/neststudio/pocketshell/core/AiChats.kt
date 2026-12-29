@@ -17,10 +17,17 @@ data class AiChatSummary(
     val count: Int,
     val preview: String?,
     val running: Boolean,
+    /** Its project's id, or null. */
+    val project: String? = null,
 )
 
 /** `GET /api/chats`: the chats, the engines installed on the PC ("claude", "codex"). */
-data class AiChatList(val chats: List<AiChatSummary>, val engines: List<String>) {
+data class AiChatList(
+    val chats: List<AiChatSummary>,
+    val engines: List<String>,
+    /** null from a host before projects (0.2.216). */
+    val projects: List<AiChatProjectRef>? = null,
+) {
     companion object {
         fun parse(text: String): AiChatList {
             val o = JSONObject(text)
@@ -32,11 +39,12 @@ data class AiChatList(val chats: List<AiChatSummary>, val engines: List<String>)
                     if (id.isEmpty()) continue
                     chats += AiChatSummary(
                         id, c.optString("title"), c.optString("engine"), c.optString("updated"), c.optBoolean("pinned"),
-                        c.optInt("count"), c.str("preview"), c.optBoolean("running"),
+                        c.optInt("count"), c.str("preview"), c.optBoolean("running"), c.str("project"),
                     )
                 }
             }
-            return AiChatList(chats, o.optJSONArray("engines").strings())
+            val projects = if (o.has("projects")) o.optJSONArray("projects").objects().map { AiChatProjectRef(it.optString("id"), it.optString("name")) } else null
+            return AiChatList(chats, o.optJSONArray("engines").strings(), projects)
         }
 
         /** The list order: pinned first, then the most recently updated (as the PC sorts; used after a local change). */
@@ -56,13 +64,15 @@ data class AiChatMessage(
     val time: String? = null,
     /** The model id an answer was written with ("sonnet", a Codex slug); null = Codex default or an older answer. */
     val model: String? = null,
+    /** Files the AI created or changed for this answer (result cards). */
+    val outputs: List<AiChatFile> = emptyList(),
 ) {
     val isUser: Boolean get() = role == ChatMessage.ROLE_USER
     val isTool: Boolean get() = role == ChatMessage.ROLE_TOOL
 }
 
 /** The answer being written: [parts] are text pieces and tool lines in order; [rev] goes back as `since`. */
-data class AiChatLive(val rev: Long, val running: Boolean, val parts: List<AiChatMessage>, val status: String?, val error: String?) {
+data class AiChatLive(val rev: Long, val running: Boolean, val parts: List<AiChatMessage>, val status: String?, val error: String?, val thinking: Boolean = false) {
     companion object {
         fun parse(o: JSONObject): AiChatLive {
             val parts = ArrayList<AiChatMessage>()
@@ -72,7 +82,7 @@ data class AiChatLive(val rev: Long, val running: Boolean, val parts: List<AiCha
                     parts += AiChatMessage("live-$i", p.optString("role"), p.optString("text"), null, emptyList())
                 }
             }
-            return AiChatLive(o.optLong("rev"), o.optBoolean("running"), parts, o.str("status"), o.str("error"))
+            return AiChatLive(o.optLong("rev"), o.optBoolean("running"), parts, o.str("status"), o.str("error"), o.optBoolean("thinking"))
         }
 
         fun parse(text: String): AiChatLive = parse(JSONObject(text))
@@ -93,7 +103,17 @@ data class AiChat(
     val model: String = "",
     /** The models this chat can switch to (⋮ 모델 변경), the default first; empty from an older host. */
     val models: List<AiChatModel> = emptyList(),
+    val effort: String = "",
+    /** 생각 수준 choices for the present model; empty from a host before 0.2.216. */
+    val efforts: List<AiChatOption> = emptyList(),
+    val style: String = "",
+    val styles: List<AiChatOption> = emptyList(),
+    val project: AiChatProjectRef? = null,
+    val versions: List<AiChatVersion> = emptyList(),
 ) {
+    /** The PC can edit / answer again, and knows effort, styles and projects (0.2.216+). */
+    val extended: Boolean get() = efforts.isNotEmpty()
+
     companion object {
         fun parse(text: String): AiChat {
             val o = JSONObject(text)
@@ -101,7 +121,8 @@ data class AiChat(
             o.optJSONArray("messages")?.let { a ->
                 for (i in 0 until a.length()) {
                     val m = a.optJSONObject(i) ?: continue
-                    msgs += AiChatMessage(m.optString("id"), m.optString("role"), m.optString("text"), m.str("status"), m.optJSONArray("files").strings(), m.str("time"), m.str("model"))
+                    msgs += AiChatMessage(m.optString("id"), m.optString("role"), m.optString("text"), m.str("status"), m.optJSONArray("files").strings(), m.str("time"), m.str("model"),
+                        m.optJSONArray("outputs").objects().map { AiChatFile(it.optString("path"), it.optLong("size", -1)) })
                 }
             }
             val live = o.optJSONObject("live")?.let(AiChatLive::parse)
@@ -115,6 +136,9 @@ data class AiChat(
             return AiChat(
                 o.getString("id"), o.optString("title"), o.optString("engine"), o.optBoolean("pinned"), o.str("sessionId"),
                 o.optString("folder"), msgs, live, o.optString("model"), models,
+                o.optString("effort"), o.optJSONArray("efforts").options(), o.optString("style"), o.optJSONArray("styles").options(),
+                o.optJSONObject("project")?.let { AiChatProjectRef(it.optString("id"), it.optString("name")) },
+                o.optJSONArray("versions").objects().map { AiChatVersion(it.optString("id"), it.optString("time"), it.optInt("count"), it.optString("preview")) },
             )
         }
     }
@@ -146,9 +170,19 @@ object AiChatView {
     fun modelName(id: String, models: List<AiChatModel>): String =
         models.firstOrNull { it.id == id }?.name ?: if (id.isEmpty()) "기본" else id.replaceFirstChar { it.uppercaseChar() }
 
-    /** The top bar under the title: "Claude · Sonnet"; just the engine from a host without models. */
-    fun subtitle(chat: AiChat): String =
-        if (chat.models.isEmpty()) engineName(chat.engine) else engineName(chat.engine) + " · " + modelName(chat.model, chat.models)
+    /** The top bar under the title: "Claude · Sonnet · 높음 · 여행"; just the engine from a host without models. */
+    fun subtitle(chat: AiChat): String = listOfNotNull(
+        engineName(chat.engine),
+        if (chat.models.isEmpty()) null else modelName(chat.model, chat.models),
+        chat.efforts.firstOrNull { it.id == chat.effort && it.id.isNotEmpty() }?.name,
+        chat.project?.name,
+    ).joinToString(" · ")
+
+    /** The question 다시 답변 repeats: the last one, once the PC has saved it (not the local copy just sent). */
+    fun lastQuestion(messages: List<AiChatMessage>): AiChatMessage? = messages.lastOrNull { it.isUser }?.takeUnless { it.id.startsWith(LOCAL) }
+
+    /** Id prefix of a question shown before the PC's copy of it arrived. */
+    const val LOCAL = "local-"
 
     /** The text sent with attachments, as the user sees it in the bubble. */
     fun attachLine(files: List<String>): String = "첨부: " + files.joinToString(", ") { it.substringAfterLast('/') }
@@ -159,7 +193,7 @@ object AiChatView {
      * The screen's rows with each run of tool lines folded into one [AiChatItem.Tools]. The run at the very end of
      * an answer being written is [AiChatItem.Tools.live] (shows the latest tool as "웹 검색 중: …").
      */
-    fun items(rows: List<AiChatMessage>, running: Boolean): List<AiChatItem> {
+    fun items(rows: List<AiChatMessage>, running: Boolean, thinking: Boolean = false): List<AiChatItem> {
         val out = ArrayList<AiChatItem>()
         var tools = ArrayList<AiChatMessage>()
         fun flush(last: Boolean) {
@@ -175,6 +209,8 @@ object AiChatView {
             }
         }
         flush(true)
+        // "생각하는 중…" / "답을 만드는 중…" unless a tool at the end already says what is happening.
+        if (running && (thinking || rows.lastOrNull()?.isUser != false)) out += AiChatItem.Status(thinking)
         return out
     }
 
@@ -279,6 +315,7 @@ object AiChatView {
                         inTools = true
                     } else {
                         if (m.text.isNotBlank()) sb.append("\n").append(m.text.trim()).append("\n")
+                        if (m.outputs.isNotEmpty()) sb.append("\n").append("만든 파일: ").append(m.outputs.joinToString(", ") { it.name }).append("\n")
                         when (m.status) {
                             STATUS_STOPPED -> sb.append("\n_(멈춤)_\n")
                             STATUS_ERROR -> sb.append("\n_(오류)_\n")
@@ -304,6 +341,8 @@ sealed class AiChatItem {
     data class Message(val m: AiChatMessage) : AiChatItem()
     /** [key] stays the same while the run grows (its first tool's id): the expanded state follows it. */
     data class Tools(val key: String, val tools: List<AiChatMessage>, val live: Boolean) : AiChatItem()
+    /** The quiet line at the end while an answer is on its way. */
+    data class Status(val thinking: Boolean) : AiChatItem()
 }
 
 /** Under a finished answer: [time] "13:52" (local), [seconds] it took, [copy] the turn's answer markdown, [model] its name. */

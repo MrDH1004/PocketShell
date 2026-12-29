@@ -75,8 +75,10 @@ class DocViewerActivity : AppCompatActivity() {
             menu.add(0, MENU_DOWNLOAD, 0, R.string.files_download).setIcon(R.drawable.ic_download)
                 .setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
             menu.add(0, MENU_EXTERNAL, 1, R.string.files_open_external).setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
+            if (ChatWith.offered(this@DocViewerActivity)) menu.add(0, MENU_CHAT, 2, R.string.chatwith).setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
             setOnMenuItemClickListener {
                 when (it.itemId) {
+                    MENU_CHAT -> ChatWith.start(this@DocViewerActivity, ChatWith.Item.PcFiles(listOf(intent.getStringExtra(EXTRA_PATH).orEmpty())))
                     MENU_DOWNLOAD -> { TailscaleControl.holdForPicker(); save.launch(name()) }
                     MENU_EXTERNAL -> ExternalOpen.openFile(this@DocViewerActivity, file)
                 }
@@ -238,6 +240,7 @@ class DocViewerActivity : AppCompatActivity() {
         private const val EXTRA_FILE = "file"
         private const val MENU_DOWNLOAD = 1
         private const val MENU_EXTERNAL = 2
+        private const val MENU_CHAT = 3
 
         /** A host reserved for app assets (androidx.webkit WebViewAssetLoader): nothing is served there. */
         private const val BASE = "https://appassets.androidplatform.net/"

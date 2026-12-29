@@ -192,6 +192,10 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
             },
         )
         keyInput.bridge = bridge
+        findViewById<View>(R.id.chat).apply {
+            visibility = if (ChatWith.offered(this@ScreenActivity)) View.VISIBLE else View.GONE
+            setOnClickListener { chatWithFrame() }
+        }
         monitorButton.setOnClickListener { nextMonitor() }
         monitorButton.setOnLongClickListener {
             pickMonitor()
@@ -392,6 +396,20 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
     }
 
     /** The monitor button: straight to the next PC monitor (0 → 1 → … → 0), "모니터 2/3" briefly. */
+    /** 이것으로 챗: the picture as it is now. */
+    private fun chatWithFrame() {
+        val frame = if (decoder?.hasPicture == true && videoW > 0 && videoH > 0) video.getBitmap(videoW, videoH) else null
+        if (frame == null) {
+            Toast.makeText(this, R.string.screen_waiting, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val out = java.io.ByteArrayOutputStream()
+        frame.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out)
+        frame.recycle()
+        val name = com.neststudio.pocketshell.core.ChatSource.fileName("screen", "jpg", java.time.LocalDateTime.now())
+        ChatWith.start(this, ChatWith.Item.Bytes(name, out.toByteArray()))
+    }
+
     private fun nextMonitor() {
         // From the one asked for last: quick taps go on before the PC's hello for the previous one arrived.
         val next = ScreenProtocol.nextMonitor(monitors, wantedMonitor) ?: return

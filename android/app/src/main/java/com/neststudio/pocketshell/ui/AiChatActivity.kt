@@ -8,7 +8,6 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
-import android.provider.OpenableColumns
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.text.TextUtils
@@ -38,27 +37,32 @@ import com.google.android.material.appbar.MaterialToolbar
 import com.neststudio.pocketshell.PkshellApp
 import com.neststudio.pocketshell.R
 import com.neststudio.pocketshell.core.AiChat
+import com.neststudio.pocketshell.core.AiChatFile
 import com.neststudio.pocketshell.core.AiChatItem
 import com.neststudio.pocketshell.core.AiChatLive
 import com.neststudio.pocketshell.core.AiChatModel
 import com.neststudio.pocketshell.core.AiChatMessage
+import com.neststudio.pocketshell.core.AiChatOption
 import com.neststudio.pocketshell.core.AiChatView
 import com.neststudio.pocketshell.core.AnswerFooter
 import com.neststudio.pocketshell.core.ChatMessage
 import com.neststudio.pocketshell.core.OutboxRules
 import com.neststudio.pocketshell.core.PcPath
+import com.neststudio.pocketshell.core.SpeechText
 import com.neststudio.pocketshell.data.OutboxStore
 import com.neststudio.pocketshell.data.UiPrefs
 import com.neststudio.pocketshell.net.ApiClient
 import com.neststudio.pocketshell.net.ApiException
-import kotlinx.coroutines.Dispatchers
+import com.neststudio.pocketshell.net.TailscaleControl
+import com.neststudio.pocketshell.notify.AgentWatchService
+import com.neststudio.pocketshell.notify.Foreground
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONException
+import java.io.File
 import java.io.IOException
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -67,9 +71,11 @@ import kotlin.math.abs
 
 /**
  * One 챗 (general chat, DESIGN §16): the PC's Claude Code / Codex answers; the answer streams in through long polls
- * (`/api/chats/{id}/live`) and is saved on the PC even when this screen is closed. Top bar: 챗 폴더 (file browser) and
- * ⋮ (모델 변경, 터미널로 이어가기, 대화 내보내기, 이름 바꾸기, 고정, 삭제). Paths in answers open with one tap; answers render through
- * [ChatRenderer] (tables, highlighted code, long-press selection), tool runs fold into one line, pinch zooms the text.
+ * (`/api/chats/{id}/live`) and is saved on the PC even when this screen is closed. Top bar: 새 챗, 챗 폴더 (file browser)
+ * and ⋮ (모델, 생각 수준, 답변 스타일·지침, 프로젝트, 이전 버전, 터미널로 이어가기, 내보내기, …). Paths in answers open with one tap;
+ * answers render through [ChatRenderer] (tables, highlighted code, long-press selection), files through [ChatMedia]
+ * (thumbnails, cards), tool runs fold into one line, pinch zooms the text. Under an answer: 복사, 소리로 듣기, 다시 답변
+ * (the last one); long press on a question: 복사, 질문 편집.
  */
 class AiChatActivity : AppCompatActivity() {
     private lateinit var chatId: String
@@ -87,6 +93,19 @@ class AiChatActivity : AppCompatActivity() {
     private var sending = false
     /** Uploaded attachments waiting for the next send (relative to the chat folder: "files/a.jpg"). */
     private val attached = ArrayList<String>()
+    /** The question being edited: sending replaces it and what came after ([draft] comes back on cancel). */
+    private var editing: AiChatMessage? = null
+    private var draft: Pair<String, List<String>>? = null
+    private lateinit var editInfo: TextView
+    private lateinit var starters: LinearLayout
+    private var photo: File? = null
+    private var pcId = ""
+    private val media by lazy { ChatMedia(this, chatId, { api }, { chat?.folder }, ::openFile, ::fileActions) }
+    private val reader by lazy {
+        SpeechReader(this, onChange = { keepPosition { adapter.notifyDataSetChanged() } }) {
+            Toast.makeText(this, R.string.aichat_speak_unavailable, Toast.LENGTH_LONG).show()
+        }
+    }
     private var stickToEnd = true
     private var items: List<AiChatItem> = emptyList()
     private var footers: Map<String, AnswerFooter> = emptyMap()
@@ -127,6 +146,29 @@ class AiChatActivity : AppCompatActivity() {
     private val pickFiles = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) upload(uris.take(MAX_ATTACH))
     }
+    private val takePhoto = registerForActivityResult(ActivityResultContracts.TakePicture()) { taken ->
+        val file = photo
+        photo = null
+        if (file == null) return@registerForActivityResult
+        if (taken) upload(listOf(Uri.fromFile(file))) { file.delete() } else file.delete()
+    }
+    private val cameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) openCamera() else Toast.makeText(this, R.string.aichat_no_camera, Toast.LENGTH_LONG).show()
+    }
+    private val pickPc = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        val paths = r.data?.getStringArrayListExtra(FileBrowserActivity.RESULT_FILES).orEmpty()
+        if (paths.isNotEmpty()) attach(ChatWith.Item.PcFiles(paths)) else suggested = null
+    }
+    /** A starter's question, put in once its file is attached. */
+    private var suggested: Int? = null
+    private var save: AiChatFile? = null
+    private val saveFile = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        val f = save
+        val a = api
+        val path = f?.let(::pcPath)
+        save = null
+        if (uri != null && a != null && path != null) FileTransfers.download(this, a, path, uri, f.name)
+    }
     private var dictation: VoiceDictation? = null
     private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) dictation?.start() else startVoiceInput()
@@ -140,6 +182,10 @@ class AiChatActivity : AppCompatActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         chatId = intent.getStringExtra(EXTRA_ID) ?: run { finish(); return }
+        val app = application as PkshellApp
+        // From a notification: that PC's chat.
+        intent.getStringExtra(EXTRA_PC_ID)?.let { id -> if (app.store.get(id) != null) app.select(id) }
+        pcId = app.pairing()?.id.orEmpty()
         setContentView(R.layout.activity_ai_chat)
         findViewById<View>(R.id.root).applySystemInsets(includeIme = true)
         toolbar = findViewById(R.id.toolbar)
@@ -148,12 +194,21 @@ class AiChatActivity : AppCompatActivity() {
         input = findViewById(R.id.chatInput)
         send = findViewById(R.id.chatSend)
         attachInfo = findViewById(R.id.attachInfo)
+        editInfo = findViewById(R.id.editInfo)
+        starters = findViewById(R.id.chatStarters)
+        editInfo.setOnClickListener { endEdit(restore = true) }
 
         toolbar.setNavigationIcon(R.drawable.ic_arrow_back)
         toolbar.setNavigationOnClickListener { finish() }
+        toolbar.menu.add(0, MENU_NEW, 0, R.string.aichat_new).setIcon(R.drawable.ic_add)
+            .setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
         toolbar.menu.add(0, MENU_FILES, 0, R.string.aichat_files).setIcon(R.drawable.ic_folder_open)
             .setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
         toolbar.menu.add(0, MENU_MODEL, 1, R.string.aichat_model)
+        toolbar.menu.add(0, MENU_EFFORT, 1, R.string.aichat_effort)
+        toolbar.menu.add(0, MENU_STYLE, 1, R.string.aichat_style)
+        toolbar.menu.add(0, MENU_PROJECT, 1, R.string.aichat_project_move)
+        toolbar.menu.add(0, MENU_VERSIONS, 1, R.string.aichat_versions)
         toolbar.menu.add(0, MENU_TERMINAL, 1, R.string.aichat_terminal)
         toolbar.menu.add(0, MENU_EXPORT, 1, R.string.aichat_export)
         toolbar.menu.add(0, MENU_RENAME, 2, R.string.aichat_rename)
@@ -174,11 +229,30 @@ class AiChatActivity : AppCompatActivity() {
         attachInfo.setOnClickListener { clearAttachments() }
         dictation = VoiceDictation(this, findViewById(R.id.voiceButton), toolbar) { insertText(it) }
         findViewById<View>(R.id.voiceButton).setOnClickListener { onVoiceButton() }
+        buildStarters()
+        // "이것으로 챗": already in the chat's files, waiting for the question. A recreated screen keeps its own list.
+        attached += savedInstanceState?.getStringArrayList(STATE_ATTACHED) ?: intent.getStringArrayListExtra(EXTRA_FILES).orEmpty()
+        photo = savedInstanceState?.getString(STATE_PHOTO)?.let(::File)
+        if (savedInstanceState == null) intent.getStringExtra(EXTRA_TEXT)?.let { input.setText(it); input.append("\n") }
+        showAttached()
+        // Opened to ask about something: straight to the question.
+        if (savedInstanceState == null && intent.hasExtra(EXTRA_FILES)) input.postDelayed({ if (!isFinishing) showKeyboard() }, 300)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        // A question being edited is not kept: its files must not turn into attachments of a new one.
+        if (editing == null) outState.putStringArrayList(STATE_ATTACHED, ArrayList(attached))
+        photo?.let { outState.putString(STATE_PHOTO, it.path) }
     }
 
     override fun onResume() {
         super.onResume()
         load()
+        // Looking at the chat: its "answer finished" notification is not needed.
+        Foreground.enter(pcId, AgentWatchService.CHAT_PREFIX + chatId)
+        getSystemService(android.app.NotificationManager::class.java)
+            ?.cancel(AgentWatchService.notificationId(pcId, AgentWatchService.CHAT_PREFIX + chatId))
         (application as PkshellApp).pairing()?.let { OutboxStore.flushLater(this, it.id) }
     }
 
@@ -188,10 +262,13 @@ class AiChatActivity : AppCompatActivity() {
         liveJob?.cancel()
         liveJob = null
         dictation?.cancel()
+        reader.stop()
+        Foreground.leave(pcId, AgentWatchService.CHAT_PREFIX + chatId)
     }
 
     override fun onDestroy() {
         dictation?.release()
+        reader.release()
         super.onDestroy()
     }
 
@@ -247,20 +324,22 @@ class AiChatActivity : AppCompatActivity() {
 
     private fun render() {
         val c = chat ?: return
+        // The question being edited is gone (answered again, another version): nothing left to replace.
+        editing?.let { e -> if (!sending && c.messages.none { it.id == e.id }) endEdit(restore = true) }
         toolbar.title = c.title.ifBlank { getString(R.string.aichat_new) }
         toolbar.subtitle = AiChatView.subtitle(c)
         toolbar.menu.findItem(MENU_MODEL)?.isVisible = c.models.isNotEmpty()
         toolbar.menu.findItem(MENU_PIN)?.setTitle(if (c.pinned) R.string.aichat_unpin else R.string.aichat_pin)
         val running = live?.running == true
-        val shown = AiChatView.rows(c.messages, live).toMutableList()
-        // A run of tools at the end already says what is happening ("웹 검색 중: …").
-        if (running && shown.lastOrNull()?.let { it.role == ChatMessage.ROLE_ASSISTANT || it.isTool } != true) {
-            shown += AiChatMessage(THINKING_ID, ChatMessage.ROLE_TOOL, getString(R.string.aichat_thinking), null, emptyList())
-        }
+        toolbar.menu.findItem(MENU_EFFORT)?.isVisible = c.extended
+        toolbar.menu.findItem(MENU_STYLE)?.isVisible = c.styles.isNotEmpty()
+        toolbar.menu.findItem(MENU_PROJECT)?.isVisible = c.extended
+        toolbar.menu.findItem(MENU_VERSIONS)?.isVisible = c.versions.isNotEmpty() && !running
+        val shown = AiChatView.rows(c.messages, live)
         // Follow the answer only for someone already at the end; reading further up is left alone (↓ jumps back).
         val atEnd = stickToEnd || !list.canScrollVertically(1)
         rows = shown
-        items = AiChatView.items(shown, running)
+        items = AiChatView.items(shown, running, live?.thinking == true)
         footers = AiChatView.footers(shown, running, ZoneId.systemDefault(), c.models)
         if (atEnd) adapter.notifyDataSetChanged() else keepPosition { adapter.notifyDataSetChanged() }
         if (rows.isEmpty()) {
@@ -268,6 +347,7 @@ class AiChatActivity : AppCompatActivity() {
             showStatus(if (c.engine == AiChatView.ENGINE_CODEX) getString(R.string.aichat_notice_codex) + "\n\n" + hint else hint)
         }
         else status.visibility = View.GONE
+        starters.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
         if (atEnd && items.isNotEmpty()) {
             scrollToEnd()
             stickToEnd = false
@@ -352,6 +432,7 @@ class AiChatActivity : AppCompatActivity() {
         if (a == null || pcId == null) return
         sending = true
         send.isEnabled = false
+        editing?.let { return redo(a, it.id, text, files) }
         lifecycleScope.launch {
             try {
                 val l = a.sendAiChat(chatId, text, files)
@@ -360,7 +441,7 @@ class AiChatActivity : AppCompatActivity() {
                 chat = chat?.let { c ->
                     c.copy(
                         title = c.title.ifBlank { AiChatView.titleFrom(text) },
-                        messages = c.messages + AiChatMessage("local-${System.currentTimeMillis()}", ChatMessage.ROLE_USER, text, null, files),
+                        messages = c.messages + AiChatMessage("${AiChatView.LOCAL}${System.currentTimeMillis()}", ChatMessage.ROLE_USER, text, null, files),
                     )
                 }
                 live = l
@@ -385,6 +466,76 @@ class AiChatActivity : AppCompatActivity() {
                 send.isEnabled = true
             }
         }
+    }
+
+    /** 질문 편집 / 다시 답변: the PC drops [messageId] and what follows (kept as 이전 버전) and answers [text], or the same question for null. */
+    private fun redo(a: ApiClient, messageId: String, text: String?, files: List<String>) {
+        sending = true
+        send.isEnabled = false
+        reader.stop()
+        lifecycleScope.launch {
+            try {
+                a.redoAiChat(chatId, messageId, text, files)
+                if (text != null) endEdit(restore = false)
+                stickToEnd = true
+                load()
+            } catch (e: ApiException) {
+                Toast.makeText(this@AiChatActivity, if (e.code == 409) getString(R.string.aichat_busy) else getString(R.string.aichat_send_failed, e.message), Toast.LENGTH_LONG).show()
+            } catch (e: IOException) {
+                Toast.makeText(this@AiChatActivity, getString(R.string.aichat_send_failed, e.message ?: e.javaClass.simpleName), Toast.LENGTH_LONG).show()
+                load() // cut off after sending: the PC may be answering already
+            } catch (e: JSONException) {
+                Toast.makeText(this@AiChatActivity, R.string.aichat_old_host, Toast.LENGTH_LONG).show()
+            } finally {
+                sending = false
+                send.isEnabled = true
+            }
+        }
+    }
+
+    /** The question goes back into the message field with its attachments. */
+    private fun startEdit(m: AiChatMessage) {
+        if (editing == null) draft = input.text.toString() to attached.toList()
+        editing = m
+        editInfo.visibility = View.VISIBLE
+        setInput(m.text, m.files)
+        showKeyboard()
+    }
+
+    private fun endEdit(restore: Boolean) {
+        editing = null
+        editInfo.visibility = View.GONE
+        val (text, files) = draft ?: ("" to emptyList())
+        draft = null
+        // Sent: what was being written before the edit comes back too, so nothing is lost.
+        setInput(text, files)
+        if (restore) hideKeyboard()
+    }
+
+    private fun setInput(text: String, files: List<String>) {
+        input.setText(text)
+        input.setSelection(input.length())
+        attached.clear()
+        attached += files
+        showAttached()
+    }
+
+    private fun showKeyboard() {
+        input.requestFocus()
+        getSystemService(android.view.inputmethod.InputMethodManager::class.java)?.showSoftInput(input, 0)
+    }
+
+    private fun hideKeyboard() {
+        getSystemService(android.view.inputmethod.InputMethodManager::class.java)?.hideSoftInputFromWindow(input.windowToken, 0)
+    }
+
+    private fun questionActions(m: AiChatMessage) {
+        if (chat?.extended != true || live?.running == true || m.id.startsWith(AiChatView.LOCAL)) return copy(m.text)
+        AlertDialog.Builder(this)
+            .setItems(arrayOf(getString(R.string.aichat_copy_question), getString(R.string.aichat_edit))) { _, which ->
+                if (which == 0) copy(m.text) else startEdit(m)
+            }
+            .show()
     }
 
     private fun stopAnswer() {
@@ -423,6 +574,15 @@ class AiChatActivity : AppCompatActivity() {
             }
             MENU_DELETE -> AiChatActions.delete(this, api, chatId, c.title) { finish() }
             MENU_MODEL -> chooseModel(c)
+            MENU_NEW -> newChat(c)
+            MENU_EFFORT -> choose(R.string.aichat_effort, c.efforts, c.effort) { pick ->
+                update(getString(R.string.aichat_effort_set, pick.name)) { it.updateAiChat(chatId, effort = pick.id) }
+            }
+            MENU_STYLE -> choose(R.string.aichat_style, c.styles, c.style, instructions = true) { pick ->
+                update(getString(R.string.aichat_style_set, pick.name)) { it.updateAiChat(chatId, style = pick.id) }
+            }
+            MENU_PROJECT -> AiChatActions.moveToProject(this, api, chatId, c.project?.id) { applySettings(it) }
+            MENU_VERSIONS -> chooseVersion(c)
             MENU_EXPORT -> AlertDialog.Builder(this)
                 .setTitle(R.string.aichat_export)
                 .setItems(arrayOf(getString(R.string.aichat_export_share), getString(R.string.aichat_export_save))) { _, which ->
@@ -448,14 +608,101 @@ class AiChatActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun setModel(pick: AiChatModel) {
+    private fun setModel(pick: AiChatModel) =
+        update(getString(R.string.aichat_model_set, pick.name)) { it.updateAiChat(chatId, model = pick.id) }
+
+    /** One choice of a list the PC sent; [instructions] adds the way to 모든 챗 지침. */
+    private fun choose(title: Int, options: List<AiChatOption>, current: String, instructions: Boolean = false, done: (AiChatOption) -> Unit) {
+        val b = AlertDialog.Builder(this)
+            .setTitle(title)
+            .setSingleChoiceItems(options.map { it.name }.toTypedArray(), options.indexOfFirst { it.id == current }) { d, which ->
+                d.dismiss()
+                if (options[which].id != current) done(options[which])
+            }
+            .setNegativeButton(R.string.cancel, null)
+        if (instructions) b.setNeutralButton(R.string.aichat_instructions) { _, _ -> editInstructions() }
+        b.show()
+    }
+
+    /** 모든 챗 지침: one text for every chat on this PC. */
+    private fun editInstructions() = call { a ->
+        val now = a.aiChatInstructions()
+        if (isFinishing) return@call
+        val field = EditText(this).apply {
+            setText(now)
+            setHint(R.string.aichat_instructions_hint)
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            gravity = Gravity.TOP
+            minLines = 4
+            maxLines = 10
+        }
+        val pad = (20 * resources.displayMetrics.density).toInt()
+        AlertDialog.Builder(this)
+            .setTitle(R.string.aichat_instructions)
+            .setView(FrameLayout(this).apply { setPadding(pad, pad / 2, pad, 0); addView(field) })
+            .setPositiveButton(R.string.save) { _, _ ->
+                val text = field.text.toString().trim()
+                call {
+                    it.setAiChatInstructions(text)
+                    Toast.makeText(this, R.string.aichat_saved, Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    /** ⋮ 이전 버전: conversations kept by an edit or a new answer; picking one swaps it with the present one. */
+    private fun chooseVersion(c: AiChat) {
+        val labels = c.versions.map { v ->
+            val at = try {
+                java.time.OffsetDateTime.parse(v.time).atZoneSameInstant(ZoneId.systemDefault()).format(java.time.format.DateTimeFormatter.ofPattern("M/d HH:mm"))
+            } catch (e: java.time.format.DateTimeParseException) {
+                ""
+            }
+            getString(R.string.aichat_version_item, at, v.count, v.preview)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.aichat_versions)
+            .setItems(labels.toTypedArray()) { _, which ->
+                call {
+                    chat = it.restoreAiChat(chatId, c.versions[which].id)
+                    live = null
+                    stickToEnd = true
+                    render()
+                    Toast.makeText(this, R.string.aichat_restored, Toast.LENGTH_LONG).show()
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    /** 새 챗 with the same AI, in the same project; an empty chat is already one. */
+    private fun newChat(c: AiChat) {
+        if (rows.isEmpty()) return showKeyboard()
+        call {
+            startActivity(intent(this, AiChatActions.unusedOrNew(this, it, c.engine, c.project?.id)))
+            finish()
+        }
+    }
+
+    private fun applySettings(updated: AiChat) {
+        chat = chat?.copy(
+            model = updated.model, models = updated.models, effort = updated.effort, efforts = updated.efforts,
+            style = updated.style, styles = updated.styles, project = updated.project,
+        )
+        render()
+    }
+
+    private fun update(message: String, change: suspend (ApiClient) -> AiChat) = call {
+        applySettings(change(it))
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun call(block: suspend (ApiClient) -> Unit) {
         val a = api ?: return
         lifecycleScope.launch {
             try {
-                val updated = a.updateAiChat(chatId, model = pick.id)
-                chat = chat?.copy(model = updated.model, models = updated.models)
-                render()
-                Toast.makeText(this@AiChatActivity, getString(R.string.aichat_model_set, pick.name), Toast.LENGTH_SHORT).show()
+                block(a)
             } catch (e: IOException) {
                 Toast.makeText(this@AiChatActivity, getString(R.string.aichat_failed, e.message ?: ""), Toast.LENGTH_LONG).show()
             } catch (e: JSONException) {
@@ -480,7 +727,8 @@ class AiChatActivity : AppCompatActivity() {
         val bytes = AiChatView.exportMarkdown(c, ZoneId.systemDefault()).toByteArray(Charsets.UTF_8)
         lifecycleScope.launch {
             try {
-                val name = uploadUnique(a, PcPath.child(folder, "files"), AiChatView.exportFileName(LocalDateTime.now()), bytes)
+                val name = a.uploadUnique(PcPath.child(folder, "files"), AiChatView.exportFileName(LocalDateTime.now()),
+                    bytes.toRequestBody("application/octet-stream".toMediaType()))
                 Toast.makeText(this@AiChatActivity, getString(R.string.aichat_export_saved, "files/$name"), Toast.LENGTH_LONG).show()
             } catch (e: IOException) {
                 Toast.makeText(this@AiChatActivity, getString(R.string.aichat_failed, e.message ?: e.javaClass.simpleName), Toast.LENGTH_LONG).show()
@@ -493,74 +741,185 @@ class AiChatActivity : AppCompatActivity() {
     /** A path or address in an answer: relative paths are inside the chat folder. */
     private fun openLink(link: String) = PcLinks.open(this, api, link, chat?.folder)
 
+    private fun pcPath(f: AiChatFile): String? = chat?.folder?.takeIf { it.isNotBlank() }?.let { PcPath.child(it, f.path.replace('/', '\\')) }
+
+    /** A card or thumbnail: the file in its viewer. */
+    private fun openFile(f: AiChatFile) {
+        val a = api ?: return
+        PcLinks.openPcFile(this, a, pcPath(f) ?: return)
+    }
+
+    private fun fileActions(f: AiChatFile) {
+        AlertDialog.Builder(this)
+            .setTitle(f.name)
+            .setItems(arrayOf(getString(R.string.aichat_file_open), getString(R.string.files_download), getString(R.string.aichat_file_share))) { _, which ->
+                when (which) {
+                    0 -> openFile(f)
+                    1 -> {
+                        save = f
+                        TailscaleControl.holdForPicker()
+                        saveFile.launch(f.name)
+                    }
+                    else -> shareFile(f)
+                }
+            }
+            .show()
+    }
+
+    /** The file itself (as it is on the PC now) to another app. */
+    private fun shareFile(f: AiChatFile) {
+        val path = pcPath(f) ?: return
+        call { a ->
+            val e = a.listFiles(PcPath.parentOrTop(path)).entries.firstOrNull { it.name.equals(f.name, ignoreCase = true) }
+            if (e == null) {
+                Toast.makeText(this, getString(R.string.term_link_no_file, path), Toast.LENGTH_LONG).show()
+                return@call
+            }
+            ExternalOpen.download(this, a, path, e.name, e.size, e.modified, R.string.aichat_file_share) { file ->
+                val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+                val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase(Locale.ROOT)) ?: "application/octet-stream"
+                val send = Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                send.clipData = ClipData.newRawUri(null, uri) // the share sheet's preview may read it too
+                startActivity(Intent.createChooser(send, null))
+            }
+        }
+    }
+
+    // --- empty chat ----------------------------------------------------------------------------------------------
+
+    /** Suggestions of a chat without messages: each fills the message field or attaches something, never sends. */
+    private fun buildStarters() {
+        val d = resources.displayMetrics.density
+        fun add(icon: Int, label: Int, run: () -> Unit) {
+            val row = layoutInflater.inflate(R.layout.item_sheet_action, starters, false)
+            row.findViewById<android.widget.ImageView>(R.id.actionIcon).setImageResource(icon)
+            row.findViewById<TextView>(R.id.actionLabel).setText(label)
+            row.setBackgroundResource(R.drawable.bg_card)
+            row.setOnClickListener { run() }
+            starters.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (52 * d).toInt()).apply { bottomMargin = (8 * d).toInt() })
+        }
+        fun write(text: Int) {
+            input.setText(getString(text))
+            input.setSelection(input.length())
+            showKeyboard()
+        }
+        add(R.drawable.ic_image, R.string.aichat_start_photo) { choosePhoto() }
+        add(R.drawable.ic_file, R.string.aichat_start_pc) { suggested = R.string.aichat_draft_pc; choosePcFile() }
+        add(R.drawable.ic_language, R.string.aichat_start_web) { write(R.string.aichat_draft_web) }
+        add(R.drawable.ic_edit, R.string.aichat_start_doc) { write(R.string.aichat_draft_doc) }
+    }
+
     // --- attachments and voice ---------------------------------------------------------------------------------
 
     private fun chooseAttach() {
-        val items = arrayOf(getString(R.string.aichat_attach_photo), getString(R.string.aichat_attach_file))
+        suggested = null
+        val items = arrayOf(R.string.aichat_attach_photo, R.string.aichat_attach_camera, R.string.aichat_attach_file, R.string.aichat_attach_pc)
         AlertDialog.Builder(this)
             .setTitle(R.string.aichat_attach)
-            .setItems(items) { _, which ->
-                com.neststudio.pocketshell.net.TailscaleControl.holdForPicker()
-                if (which == 0) pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                else pickFiles.launch(arrayOf("*/*"))
+            .setItems(items.map { getString(it) }.toTypedArray()) { _, which ->
+                when (which) {
+                    0 -> pickPhotos()
+                    1 -> camera()
+                    2 -> {
+                        TailscaleControl.holdForPicker()
+                        pickFiles.launch(arrayOf("*/*"))
+                    }
+                    else -> choosePcFile()
+                }
             }
             .setNegativeButton(R.string.cancel, null)
             .show()
     }
 
+    private fun choosePhoto() {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.aichat_start_photo)
+            .setItems(arrayOf(getString(R.string.aichat_attach_photo), getString(R.string.aichat_attach_camera))) { _, which ->
+                suggested = R.string.aichat_draft_photo
+                if (which == 0) pickPhotos() else camera()
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun pickPhotos() {
+        TailscaleControl.holdForPicker()
+        pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+    }
+
+    private fun choosePcFile() = pickPc.launch(FileBrowserActivity.pickFilesIntent(this, chat?.title.orEmpty()))
+
+    /** The app declares CAMERA (the QR scanner), so Android wants it granted before another app may take the picture. */
+    private fun camera() {
+        if (checkSelfPermission(android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED) return openCamera()
+        TailscaleControl.holdForPicker()
+        cameraPermission.launch(android.Manifest.permission.CAMERA)
+    }
+
+    private fun openCamera() {
+        val dir = File(cacheDir, PHOTO_DIR).apply { mkdirs() }
+        dir.listFiles()?.forEach { if (System.currentTimeMillis() - it.lastModified() > PHOTO_KEEP_MS) it.delete() }
+        val file = File(dir, com.neststudio.pocketshell.core.ChatSource.fileName("photo", "jpg", LocalDateTime.now()))
+        photo = file
+        try {
+            TailscaleControl.holdForPicker()
+            takePhoto.launch(androidx.core.content.FileProvider.getUriForFile(this, "$packageName.fileprovider", file))
+        } catch (e: ActivityNotFoundException) {
+            photo = null
+            Toast.makeText(this, R.string.aichat_no_camera, Toast.LENGTH_LONG).show()
+        }
+    }
+
     /** Uploads the picked files into the chat's files folder; they go with the next message. */
-    private fun upload(uris: List<Uri>) {
-        val a = api ?: return
-        val folder = chat?.folder?.takeIf { it.isNotBlank() } ?: return
-        val dir = PcPath.child(folder, "files")
+    private fun upload(uris: List<Uri>, done: () -> Unit = {}) {
         lifecycleScope.launch {
             for ((i, uri) in uris.withIndex()) {
                 attachInfo.text = getString(R.string.aichat_uploading, i + 1, uris.size)
                 attachInfo.visibility = View.VISIBLE
-                try {
-                    val (name, bytes) = withContext(Dispatchers.IO) {
-                        val n = displayName(uri)
-                        val data = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: throw IOException("파일을 열 수 없습니다")
-                        n to data
-                    }
-                    attached += "files/" + uploadUnique(a, dir, name, bytes)
-                } catch (e: IOException) {
-                    Toast.makeText(this@AiChatActivity, getString(R.string.aichat_upload_failed, e.message ?: e.javaClass.simpleName), Toast.LENGTH_LONG).show()
-                } catch (e: SecurityException) {
-                    Toast.makeText(this@AiChatActivity, getString(R.string.aichat_upload_failed, e.message.orEmpty()), Toast.LENGTH_LONG).show()
-                }
+                if (!copyIn(ChatWith.Item.Phone(listOf(uri)))) break
             }
-            showAttached()
+            attachedNow()
+            done()
         }
     }
 
-    /** Uploads under [name], or "name-2.ext" … when the folder has one already (never overwrites). */
-    private suspend fun uploadUnique(a: ApiClient, dir: String, name: String, bytes: ByteArray): String {
-        val base = name.substringBeforeLast('.')
-        val ext = name.substringAfterLast('.', "").let { if (it.isEmpty()) "" else ".$it" }
-        var n = 1
-        while (true) {
-            val candidate = if (n == 1) name else "$base-$n$ext"
-            try {
-                a.upload(dir, candidate, bytes.toRequestBody("application/octet-stream".toMediaType()), overwrite = false)
-                return candidate
-            } catch (e: ApiException) {
-                if (e.code != 409 || n >= 50) throw e
-                n++
-            }
+    /** Files on the PC: copied there, nothing goes through the phone. */
+    private fun attach(item: ChatWith.Item) {
+        lifecycleScope.launch {
+            attachInfo.setText(R.string.chatwith_copying)
+            attachInfo.visibility = View.VISIBLE
+            copyIn(item)
+            attachedNow()
         }
     }
 
-    private fun displayName(uri: Uri): String {
-        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-            if (c.moveToFirst()) c.getString(0)?.let { return safeName(it) }
+    private suspend fun copyIn(item: ChatWith.Item): Boolean {
+        val a = api ?: return false
+        try {
+            // Back from the camera in a recreated screen, the chat may not be loaded yet.
+            val folder = (chat ?: a.aiChat(chatId)).folder
+            attached += ChatWith.copyIn(contentResolver, a, PcPath.child(folder, "files"), item)
+            return true
+        } catch (e: IOException) {
+            Toast.makeText(this, getString(R.string.aichat_upload_failed, e.message ?: e.javaClass.simpleName), Toast.LENGTH_LONG).show()
+        } catch (e: SecurityException) {
+            Toast.makeText(this, getString(R.string.aichat_upload_failed, e.message.orEmpty()), Toast.LENGTH_LONG).show()
+        } catch (e: JSONException) {
+            Toast.makeText(this, R.string.aichat_old_host, Toast.LENGTH_LONG).show()
         }
-        return safeName(uri.lastPathSegment ?: "file")
+        return false
     }
 
-    /** A Windows file name: no path separators or reserved characters. */
-    private fun safeName(name: String): String =
-        name.substringAfterLast('/').replace(Regex("""[\\/:*?"<>|\x00-\x1f]"""), "_").trim().trimEnd('.').ifEmpty { "file" }
+    /** Shows what is attached; a starter's question goes into the empty message field. */
+    private fun attachedNow() {
+        showAttached()
+        val text = suggested ?: return
+        suggested = null
+        if (attached.isNotEmpty() && input.text.isBlank()) {
+            input.setText(text)
+            input.setSelection(input.length())
+        }
+    }
 
     private fun showAttached() {
         if (attached.isEmpty()) {
@@ -620,6 +979,10 @@ class AiChatActivity : AppCompatActivity() {
         val footer: TextView? = null,
         val footerRow: View? = null,
         val copyButton: View? = null,
+        val speakButton: ImageButton? = null,
+        val redoButton: View? = null,
+        /** Thumbnails and cards of the message's files. */
+        val files: LinearLayout? = null,
     ) :
         RecyclerView.ViewHolder(frame)
 
@@ -627,12 +990,8 @@ class AiChatActivity : AppCompatActivity() {
         override fun getItemCount(): Int = items.size
 
         override fun getItemViewType(position: Int): Int = when (val it = items[position]) {
-            is AiChatItem.Tools -> TYPE_TOOL
-            is AiChatItem.Message -> when {
-                it.m.isUser -> TYPE_USER
-                it.m.isTool -> TYPE_TOOL // the "thinking" line
-                else -> TYPE_AI
-            }
+            is AiChatItem.Tools, is AiChatItem.Status -> TYPE_TOOL
+            is AiChatItem.Message -> if (it.m.isUser) TYPE_USER else TYPE_AI
         }
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
@@ -652,6 +1011,8 @@ class AiChatActivity : AppCompatActivity() {
                         setPadding(px(14), px(10), px(14), px(12))
                     }
                     column.addView(body, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                    val files = LinearLayout(parent.context).apply { orientation = LinearLayout.VERTICAL }
+                    column.addView(files, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = px(6) })
                     val footerRow = LinearLayout(parent.context).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
@@ -660,21 +1021,24 @@ class AiChatActivity : AppCompatActivity() {
                     val footer = TextView(parent.context).apply {
                         setTextColor(ContextCompat.getColor(context, R.color.text_muted))
                     }
-                    val copyButton = ImageButton(parent.context).apply {
-                        setImageResource(R.drawable.ic_copy)
+                    fun button(icon: Int, label: Int) = ImageButton(parent.context).apply {
+                        setImageResource(icon)
                         setColorFilter(ContextCompat.getColor(context, R.color.text_muted))
-                        contentDescription = getString(R.string.aichat_copy)
+                        contentDescription = getString(label)
                         setBackgroundResource(R.drawable.bg_row)
                         scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
                         setPadding(px(9), px(9), px(9), px(9))
+                        footerRow.addView(this, LinearLayout.LayoutParams(px(40), px(36)))
                     }
-                    footerRow.addView(copyButton, LinearLayout.LayoutParams(px(36), px(36)))
+                    val copyButton = button(R.drawable.ic_copy, R.string.aichat_copy)
+                    val speakButton = button(R.drawable.ic_volume, R.string.aichat_speak)
+                    val redoButton = button(R.drawable.ic_refresh, R.string.aichat_redo)
                     footerRow.addView(footer, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
                     column.addView(footerRow)
                     frame.addView(column, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                         setMargins(side, px(4), side, px(2))
                     })
-                    return Holder(frame, null, body, footer, footerRow, copyButton)
+                    return Holder(frame, null, body, footer, footerRow, copyButton, speakButton, redoButton, files)
                 }
                 TYPE_TOOL -> {
                     val tv = TextView(parent.context).apply {
@@ -696,11 +1060,14 @@ class AiChatActivity : AppCompatActivity() {
                         setPadding(px(14), px(10), px(14), px(10))
                         maxWidth = (parent.resources.displayMetrics.widthPixels * 0.86f).toInt()
                     }
-                    frame.addView(tv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                        gravity = Gravity.END
+                    val column = LinearLayout(parent.context).apply { orientation = LinearLayout.VERTICAL }
+                    val files = LinearLayout(parent.context).apply { orientation = LinearLayout.VERTICAL }
+                    column.addView(files, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                    column.addView(tv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { gravity = Gravity.END })
+                    frame.addView(column, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                         setMargins(side, px(8), side, px(4))
                     })
-                    return Holder(frame, tv)
+                    return Holder(frame, tv, files = files)
                 }
             }
         }
@@ -713,23 +1080,33 @@ class AiChatActivity : AppCompatActivity() {
             val s = renderer.scale
             when (val item = items[position]) {
                 is AiChatItem.Tools -> bindTools(h.text!!, item, s)
+                is AiChatItem.Status -> h.text!!.apply {
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, ChatRenderer.TOOL_SP * s)
+                    setOnClickListener(null)
+                    setOnLongClickListener(null)
+                    isClickable = false
+                    isLongClickable = false
+                    maxLines = 1
+                    setText(if (item.thinking) R.string.aichat_reasoning else R.string.aichat_thinking)
+                }
                 is AiChatItem.Message -> {
                     val m = item.m
                     when {
-                        m.isTool -> h.text!!.apply { // the "thinking" line
-                            setTextSize(TypedValue.COMPLEX_UNIT_SP, ChatRenderer.TOOL_SP * s)
-                            setOnClickListener(null)
-                            isClickable = false
-                            maxLines = 1
-                            text = m.text
-                        }
-                        m.isUser -> h.text!!.apply {
-                            setTextSize(TypedValue.COMPLEX_UNIT_SP, ChatRenderer.BODY_SP * s)
-                            setOnLongClickListener { copy(m.text); true }
-                            text = if (m.files.isEmpty()) m.text else listOf(m.text, AiChatView.attachLine(m.files)).filter { it.isNotBlank() }.joinToString("\n")
+                        m.isUser -> {
+                            // An older PC has no small pictures: the names, as before.
+                            val shown = chat?.extended == true
+                            media.bind(h.files!!, if (shown) m.files.map { AiChatFile(it) } else emptyList(), end = true)
+                            h.text!!.apply {
+                                setTextSize(TypedValue.COMPLEX_UNIT_SP, ChatRenderer.BODY_SP * s)
+                                setOnLongClickListener { questionActions(m); true }
+                                text = if (shown || m.files.isEmpty()) m.text else listOf(m.text, AiChatView.attachLine(m.files)).filter { it.isNotBlank() }.joinToString("\n")
+                                visibility = if (text.isNullOrBlank()) View.GONE else View.VISIBLE
+                            }
                         }
                         else -> {
                             renderer.bind(h.body!!, m.text)
+                            h.body.visibility = if (m.text.isBlank() && m.outputs.isNotEmpty()) View.GONE else View.VISIBLE
+                            media.bind(h.files!!, m.outputs, end = false)
                             val f = footers[m.id]
                             if (f == null) h.footerRow!!.visibility = View.GONE
                             else {
@@ -742,6 +1119,20 @@ class AiChatActivity : AppCompatActivity() {
                                 h.footer!!.setTextSize(TypedValue.COMPLEX_UNIT_SP, ChatRenderer.FOOTER_SP)
                                 h.footer.text = AiChatView.footerLine(f, mark)
                                 h.copyButton!!.setOnClickListener { copy(f.copy) }
+                                val speaking = reader.speaking == m.id
+                                h.speakButton!!.setImageResource(if (speaking) R.drawable.ic_stop else R.drawable.ic_volume)
+                                h.speakButton.contentDescription = getString(if (speaking) R.string.aichat_speak_stop else R.string.aichat_speak)
+                                h.speakButton.setOnClickListener {
+                                    val text = SpeechText.of(f.copy)
+                                    if (text.isEmpty()) Toast.makeText(this@AiChatActivity, R.string.aichat_speak_nothing, Toast.LENGTH_SHORT).show()
+                                    else reader.toggle(m.id, text)
+                                }
+                                val question = if (position == items.size - 1 && live?.running != true && chat?.extended == true) AiChatView.lastQuestion(rows) else null
+                                h.redoButton!!.visibility = if (question != null) View.VISIBLE else View.GONE
+                                h.redoButton.setOnClickListener {
+                                    val a = api
+                                    if (question != null && a != null && !sending) redo(a, question.id, null, emptyList())
+                                }
                             }
                         }
                     }
@@ -782,11 +1173,27 @@ class AiChatActivity : AppCompatActivity() {
         private const val TYPE_USER = 0
         private const val TYPE_AI = 1
         private const val TYPE_TOOL = 2
-        private const val THINKING_ID = "thinking"
+        private const val MENU_NEW = 8
+        private const val MENU_EFFORT = 9
+        private const val MENU_STYLE = 10
+        private const val MENU_PROJECT = 11
+        private const val MENU_VERSIONS = 12
+        private const val EXTRA_FILES = "files"
+        private const val EXTRA_TEXT = "text"
+        const val EXTRA_PC_ID = "pcId"
+        private const val STATE_ATTACHED = "attached"
+        private const val STATE_PHOTO = "photo"
+        /** Must match file_paths.xml. */
+        private const val PHOTO_DIR = "photos"
+        private const val PHOTO_KEEP_MS = 24 * 3_600_000L
         private const val RETRY_MS = 2000L
         private const val SCROLL_TO_END_PX = 1_000_000
         private const val MAX_ATTACH = 10
 
         fun intent(context: Context, id: String): Intent = Intent(context, AiChatActivity::class.java).putExtra(EXTRA_ID, id)
+
+        /** Opens with [files] ("files/a.txt", already in the chat's folder) attached and [text] in the message field. */
+        fun intent(context: Context, id: String, files: List<String>, text: String?): Intent =
+            intent(context, id).putStringArrayListExtra(EXTRA_FILES, ArrayList(files)).putExtra(EXTRA_TEXT, text)
     }
 }

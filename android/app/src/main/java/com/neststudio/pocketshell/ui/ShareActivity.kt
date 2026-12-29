@@ -11,6 +11,7 @@ import androidx.lifecycle.lifecycleScope
 import com.neststudio.pocketshell.PkshellApp
 import com.neststudio.pocketshell.R
 import com.neststudio.pocketshell.core.AgentState
+import com.neststudio.pocketshell.core.ChatSource
 import com.neststudio.pocketshell.core.SessionInfo
 import com.neststudio.pocketshell.core.ShareTargets
 import com.neststudio.pocketshell.data.Pairing
@@ -27,29 +28,73 @@ import java.io.IOException
 /**
  * "Share → PocketShell" from any app: text (or a link) is typed into the chosen session without Enter, an image is
  * attached the way the terminal's image button does (PC clipboard + Alt+V, Claude Code). The user picks one live
- * session from all paired PCs, AI sessions waiting on a question first; the terminal then opens on it.
+ * session from all paired PCs, AI sessions waiting on a question first; the terminal then opens on it. "챗에 넣기" on top
+ * (the only way for documents and several files) puts it into a chat instead ([ChatWith]).
  */
 class ShareActivity : AppCompatActivity() {
 
     private var text: String? = null
     private var image: Uri? = null
+    /** Everything shared as a file ([image] included), for a chat. */
+    private var files: List<Uri> = emptyList()
+    private var link: String? = null
     /** [image] copied into the app's cache while this activity holds the sharing app's read grant. */
     private var copy: kotlinx.coroutines.Deferred<File?>? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val intent = intent
-        if (intent?.action != Intent.ACTION_SEND) return finish()
+        val many = intent?.action == Intent.ACTION_SEND_MULTIPLE
+        if (intent?.action != Intent.ACTION_SEND && !many) return finish()
         val type = intent.type.orEmpty()
-        if (type.startsWith("image/")) image = streamOf(intent)
+        if (type.startsWith("image/") && !many) image = streamOf(intent)
+        // Files a session cannot take (documents, several pictures) go to a chat.
+        files = if (many) streamsOf(intent) else listOfNotNull(image ?: streamOf(intent))
+        link = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()?.takeIf { ChatSource.isLink(it) }
         text = ShareTargets.text(intent.getStringExtra(Intent.EXTRA_TEXT), intent.getStringExtra(Intent.EXTRA_SUBJECT))
-        if (image == null && text == null) return done(getString(R.string.share_nothing))
+        if (files.isEmpty() && text == null) return done(getString(R.string.share_nothing))
         val app = application as PkshellApp
         val pcs = app.pcs()
         if (pcs.isEmpty()) return done(getString(R.string.share_no_pcs))
         if (savedInstanceState != null) return finish() // a dialog does not survive recreation; share again
         image?.let { uri -> copy = lifecycleScope.async(Dispatchers.IO) { copyToCache(uri) } }
-        load(app, pcs)
+        if (files.isNotEmpty() && image == null) toChat(app, pcs) else load(app, pcs)
+    }
+
+    /** What a chat gets: the files, a lone link as the start of the question, other text as a file. */
+    private fun chatItem(): ChatWith.Item = when {
+        files.isNotEmpty() -> ChatWith.Item.Phone(files)
+        link != null -> ChatWith.Item.Link(link.orEmpty())
+        else -> ChatWith.Item.Text(text.orEmpty(), "shared")
+    }
+
+    /** 챗에 넣기: the PC first when there are several (someone else's PC has no chats for us), then which chat. */
+    private fun toChat(app: PkshellApp, pcs: List<Pairing>) {
+        opened = true
+        val own = pcs.filter { it.share == null }
+        fun go(p: Pairing) {
+            app.select(p.id)
+            ChatWith.start(this, chatItem()) { finish() }
+        }
+        when (own.size) {
+            0 -> done(getString(R.string.share_no_pcs))
+            1 -> go(own[0])
+            else -> {
+                var picked = false
+                AlertDialog.Builder(this)
+                    .setTitle(R.string.chatwith_pick_pc)
+                    .setItems(own.map { it.displayName }.toTypedArray()) { _, which -> picked = true; go(own[which]) }
+                    .setNegativeButton(R.string.cancel, null)
+                    .setOnDismissListener { if (!picked) finish() }
+                    .show()
+            }
+        }
+    }
+
+    private fun streamsOf(intent: Intent): List<Uri> {
+        val extra = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        else @Suppress("DEPRECATION") intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+        return (extra ?: intent.clipData?.let { c -> (0 until c.itemCount).mapNotNull { c.getItemAt(it).uri } }.orEmpty()).take(MAX_FILES)
     }
 
     /** EXTRA_STREAM, else the first ClipData item (senders put the granted Uri there too). */
@@ -128,7 +173,9 @@ class ShareActivity : AppCompatActivity() {
 
     private fun choose(targets: List<Pair<Pairing, SessionInfo>>, unreachable: List<String>, manyPcs: Boolean) {
         val note = if (unreachable.isEmpty()) null else getString(R.string.share_unreachable, unreachable.joinToString(", "))
-        if (targets.isEmpty()) {
+        val pcs = (application as PkshellApp).pcs()
+        val chats = pcs.any { it.share == null }
+        if (targets.isEmpty() && !chats) {
             AlertDialog.Builder(this)
                 .setTitle(R.string.share_label)
                 .setMessage(listOfNotNull(getString(R.string.share_none), note).joinToString("\n\n"))
@@ -137,10 +184,14 @@ class ShareActivity : AppCompatActivity() {
                 .show()
             return
         }
-        val labels = targets.map { (p, s) -> label(p, s, manyPcs) }.toTypedArray()
+        val first = if (chats) listOf(getString(R.string.chatwith_share)) else emptyList()
+        val labels = (first + targets.map { (p, s) -> label(p, s, manyPcs) }).toTypedArray()
         AlertDialog.Builder(this)
-            .setTitle(if (note == null) getString(R.string.share_title) else "${getString(R.string.share_title)}\n$note")
-            .setItems(labels) { _, which -> open(targets[which].first, targets[which].second) }
+            .setTitle(listOfNotNull(getString(if (chats) R.string.share_title_any else R.string.share_title), note).joinToString("\n"))
+            .setItems(labels) { _, which ->
+                if (which < first.size) toChat(application as PkshellApp, pcs)
+                else targets[which - first.size].let { (p, s) -> open(p, s) }
+            }
             .setNegativeButton(R.string.cancel, null)
             .setOnDismissListener { if (!opened) finish() }
             .show()
@@ -172,6 +223,7 @@ class ShareActivity : AppCompatActivity() {
 
     private companion object {
         const val LOAD_TIMEOUT_MS = 6000L
+        const val MAX_FILES = 10
         /** Same order as the host's clipboard limit; the terminal shrinks the picture before sending anyway. */
         const val MAX_IMAGE_BYTES = 50L shl 20
     }

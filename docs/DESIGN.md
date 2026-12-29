@@ -289,6 +289,7 @@ Session { id: string(12 hex), kind: "host"|"external"|"history"|"recent",
   - `GET /api/events?after=<seq>&wait=<초, 최대 50>`: 멈춤 이벤트 롱폴. 응답 `{epoch, seq, events[{seq, sessionId, title, agent, state, prompt, preview?, time}]}`. `preview`는 done일 때 에이전트가 마지막에 쓴 줄들(`AgentPreview`: 입력 칸 위에서 마지막 글머리표(● • ⏺)부터 최대 5줄·400자, 구분선·소요 시간 줄·오른쪽 정렬 안내·사용자 입력 줄 제외). `after=-1`은 현재 seq만 알려 준다. `epoch`이 바뀌면 호스트가 재시작한 것(seq가 처음부터).
   - `POST /api/sessions/{id}/input {text, enter}`: 세션을 열지 않고 입력. Enter는 150ms 뒤 따로 보낸다(TUI가 한 덩어리를 붙여넣기로 보고 줄바꿈으로 처리하는 것을 막음). 외부 콘솔은 이미 읽고 있는 것만.
 - 폰
+  - `&chats=1`(0.2.216+): 챗 답이 끝난 이벤트도 받음(sessionId `chat-<챗 id>`). 이 값이 없는 옛 앱에는 가지 않는다. 폰은 `chat-` 알림을 누르면 그 챗을 연다. 보고 있는 챗은 알리지 않는다.
   - `AgentWatchService`(포그라운드 서비스, specialUse): PC마다 `/api/events` 롱폴 1개. waiting은 선택지 버튼(3개까지; 4개 이상이면 앞의 2개 + 세션을 여는 "선택지 n개 보기"), done은 미리보기 + 답장(RemoteInput, 자주 쓰는 문구가 칩으로 붙음) + "이 세션 알림 끄기". 보고 있는 세션과 알림을 끈 세션은 띄우지 않는다. 푸시 서버가 없어 폰이 직접 기다리는 구조라 고정 알림이 필요하고, Doze 중에는 늦을 수 있다.
   - 고정 알림은 PC별 마지막 롱폴 결과를 보여 준다: 모두 성공 "PC n대 연결됨", 실패 "연결 안 됨: 이름", 404(0.2.59 미만) "PC 업데이트 필요: 이름", 401 "다시 연결(PIN) 필요: 이름".
   - 방해 금지 시간(`UiPrefs.quiet*`, 분 단위, 자정을 넘을 수 있음): 그 시간대에는 같은 알림을 소리 없는 채널(`agent_quiet`, IMPORTANCE_LOW)로 보낸다.
@@ -318,3 +319,13 @@ Session { id: string(12 hex), kind: "host"|"external"|"history"|"recent",
 - 답 보기(0.2.208+, `ChatRenderer` — 챗 화면과 터미널의 채팅으로 보기가 함께 씀): 답을 `ChatBlocks.split`으로 글 / 펜스 코드 / 파이프 표로 나눠 그림. 글은 Markwon(한 줄 바꿈 유지, 목록은 걸린 들여쓰기), 표는 진짜 표(행 높이 = 내용, 칸 안 여백 10·6dp, 칸 최대 220dp에서 줄바꿈, 머리 행 굵게 + `ink_3` 배경, 1px 격자, 말풍선보다 넓으면 옆으로 스크롤, `<br>`은 줄바꿈), 코드 블록은 `ink_1` 상자 + 언어 이름 + 복사 버튼, D2Coding, 줄바꿈 없이 옆으로 스크롤, 색은 의존성 없는 `CodeHighlight`(키워드·문자열·주석·숫자, 언어 모르면 색 없음). 글·표·코드는 길게 눌러 선택(복사 메뉴), 링크는 그대로 한 번 누르기.
 - 글자 크기(sp, 챗 화면은 두 손가락으로 0.8~1.6배 확대·축소, `UiPrefs.chatTextScale`에 기억, 터미널 채팅 보기는 1배): 본문 15, 줄 간격 1.15배, H1 ×1.30 · H2 ×1.18 · H3 ×1.07 · H4~ ×1(모두 굵게, 밑줄 없음), 목록 들여쓰기 18dp · 글머리 5dp, 표 14, 코드 블록 13, 도구 줄 13(`text_muted`, 고정폭 아님), 바닥 줄 12. 덩어리 사이 10dp. 말풍선 안쪽 여백 14·10dp(아래 12dp), 답은 전체 폭·왼쪽 정렬.
 - 챗 화면: 이어진 도구 줄은 한 줄로 접음(`도구 6개 사용 ▸`, 하나면 그 줄, 누르면 펼침·접음, 답하는 중 맨 끝 묶음은 `웹 검색 중: …`처럼 지금 도구). 끝난 답 아래 바닥 줄 = 복사 버튼(그 턴의 답 전체 마크다운) + `13:52 · 24초 · Sonnet`(모델 = 그 답 메시지의 `model` 이름, 없으면 생략; PC 저장 시각: 질문 `time` → 마지막 답 `time`, 호스트 변경 없음, 시각 없으면 복사 버튼만) + 멈춤·오류 표시. 맨 아래에 있을 때만 새 글을 따라 내려가고, 위로 올리면 읽던 자리를 지키며 ↓ 버튼(맨 아래로). 위쪽 바 부제 = `Claude · Sonnet`(엔진 · 지금 모델). ⋮ 모델 변경(0.2.210+): 그 챗의 모델 중 하나 고르기(지금 모델 체크), 다음 질문부터. ⋮ 대화 내보내기: 공유(전체 대화 마크다운을 텍스트로 공유 시트) 또는 챗 폴더에 저장(`files/chat-export-<yyyyMMdd-HHmm>.md`, `/api/files/upload`, 덮어쓰지 않음).
+
+### 16.1 클로드 앱처럼 (0.2.216+)
+권한은 그대로다(위 실행 규칙). 새 필드가 없는 옛 `chat.json`은 그대로 읽힌다.
+- 결과 파일: 답이 끝나면 그 턴에 챗 폴더 안에서 새로 생기거나 바뀐 파일을 답 메시지에 `outputs:[{path,size}]`로 저장, 폰은 카드로 보임(열기·다운로드·공유). 그림은 `GET /api/chats/{id}/thumb?path=`(JPEG, 챗 폴더 밖이면 404, 그림이 아니면 415).
+- 질문 편집·다시 답변: `POST /api/chats/{id}/redo {messageId, text?, files?}`. 그 질문부터 뒤를 버리고 다시 답한다. Claude는 `--resume <id> --resume-session-at <남길 마지막 답 uuid> --fork-session`이라 버린 턴을 모른다. Codex는 지점에서 갈라지는 기능이 없어 새 세션에 남긴 대화를 첫 입력으로 넣는다. 버리기 전 대화는 `<챗 루트>\_versions\<챗 id>.json`에 둔다(챗 폴더 밖이라 Claude가 읽을 수 없음). `POST /api/chats/{id}/versions/{vid}`로 되돌린다(실행 중이면 409). 이전 버전의 결과 카드는 지금 파일 내용을 연다(파일은 되돌리지 않음).
+- 생각 수준: 챗마다 `effort`, 허용 목록 = 챗 보기의 `efforts`. Claude `--effort`, Codex `-c model_reasoning_effort=`. 목록 밖 값은 400.
+- 지침·스타일: 모든 챗 지침 `GET/PUT /api/chats/settings {instructions}`, 챗마다 `style`(허용 목록). 글은 명령줄에 넣지 않고 파일로: Claude `--append-system-prompt-file` + `--system-prompt-snapshot off`(이어 묻기에도 바뀐 지침 적용), 파일은 `<챗 루트>\_run\<챗 id>.md`.
+- 프로젝트: `POST /api/chat-projects {name}`, `GET/PUT/DELETE /api/chat-projects/{pid}`, 챗은 `project`. 참고 파일은 실행 때 챗 폴더 `_project\`에 복사. Claude는 `--settings` 파일의 `permissions.deny`(`Edit(_project/**)`, `Edit(chat.json)`)로 복사본을 못 고친다. 프로젝트를 지워도 챗은 남는다.
+- 새 주소도 모두 게스트 403. id·모델·생각 수준·스타일은 정규식이나 허용 목록으로 검사.
+- 폰: "이것으로 챗"(`ChatWith`: PC 파일, 파일 보기 화면, 터미널 최근 출력·선택한 글, PC 화면 한 장, 공유 시트)은 새 챗이나 고른 챗의 `files\`에 복사하고 첨부로 붙이기만 한다. 자동으로 보내지 않는다. 소리로 듣기 = 폰 TTS(`SpeechReader`), 화면을 벗어나면 멈춤. 묻지 않은 빈 챗은 새 챗을 누를 때 다시 쓴다.

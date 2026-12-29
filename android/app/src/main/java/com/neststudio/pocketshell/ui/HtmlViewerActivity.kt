@@ -108,8 +108,10 @@ class HtmlViewerActivity : AppCompatActivity() {
                 .setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
             menu.add(0, MENU_SOURCE, 1, R.string.html_source).setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
             menu.add(0, MENU_RELOAD, 2, R.string.html_reload).setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
+            if (ChatWith.offered(this@HtmlViewerActivity)) menu.add(0, MENU_CHAT, 3, R.string.chatwith).setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
             setOnMenuItemClickListener {
                 when (it.itemId) {
+                    MENU_CHAT -> ChatWith.start(this@HtmlViewerActivity, ChatWith.Item.PcFiles(listOf(shownPath())))
                     MENU_DOWNLOAD -> { TailscaleControl.holdForPicker(); save.launch(PcPath.name(shownPath())) }
                     MENU_SOURCE -> source.launch(FileViewerActivity.intent(this@HtmlViewerActivity, shownPath(),
                         PcPath.name(shownPath()), sizes[shownPath()] ?: -1))
@@ -413,6 +415,7 @@ class HtmlViewerActivity : AppCompatActivity() {
         private const val MENU_DOWNLOAD = 1
         private const val MENU_SOURCE = 2
         private const val MENU_RELOAD = 3
+        private const val MENU_CHAT = 4
         private const val PROFILE = "html"
         private const val MAX_DIALOGS = 5
 

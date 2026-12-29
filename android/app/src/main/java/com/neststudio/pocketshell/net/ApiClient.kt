@@ -270,7 +270,7 @@ class ApiClient(
      * as there is one, or after [waitSeconds]; [client] must allow a read that long.
      */
     suspend fun events(after: Long, waitSeconds: Int, client: OkHttpClient): AgentEvents =
-        AgentEvents.parse(request("GET", "/api/events?after=$after&wait=$waitSeconds", client = client))
+        AgentEvents.parse(request("GET", "/api/events?after=$after&wait=$waitSeconds&chats=1", client = client))
 
     /** `GET /api/sessions/{id}/chat` (host ≥ 0.2.192): the AI CLI's conversation after [since] (null = its tail). */
     suspend fun chat(id: String, since: String?): com.neststudio.pocketshell.core.ChatPage {
@@ -284,8 +284,68 @@ class ApiClient(
         return com.neststudio.pocketshell.core.AiChatList.parse(request("GET", "/api/chats$q"))
     }
 
-    suspend fun createAiChat(engine: String): com.neststudio.pocketshell.core.AiChat =
-        com.neststudio.pocketshell.core.AiChat.parse(request("POST", "/api/chats", JSONObject().put("engine", engine)))
+    suspend fun createAiChat(engine: String, project: String? = null): com.neststudio.pocketshell.core.AiChat =
+        com.neststudio.pocketshell.core.AiChat.parse(request("POST", "/api/chats", JSONObject().put("engine", engine).putOpt("project", project)))
+
+    /**
+     * 질문 편집 / 다시 답변 (host ≥ 0.2.216): replaces the question [messageId] and forgets what came after it; [text] null
+     * asks the same question again. Sent once.
+     */
+    suspend fun redoAiChat(id: String, messageId: String, text: String?, files: List<String>): com.neststudio.pocketshell.core.AiChatLive {
+        val body = JSONObject().put("messageId", messageId)
+        if (text != null) body.put("text", text).put("files", org.json.JSONArray(files))
+        return com.neststudio.pocketshell.core.AiChatLive.parse(request("POST", "/api/chats/${q(id)}/redo", body, once = true))
+    }
+
+    /** Swaps the conversation with an earlier version (the present one is kept in its place). */
+    suspend fun restoreAiChat(id: String, version: String): com.neststudio.pocketshell.core.AiChat =
+        com.neststudio.pocketshell.core.AiChat.parse(request("POST", "/api/chats/${q(id)}/versions/${q(version)}", once = true))
+
+    /** A small JPEG of a picture in the chat folder; 415 when the PC cannot make one. */
+    suspend fun aiChatThumb(id: String, path: String): ByteArray = call("GET", "/api/chats/${q(id)}/thumb?path=${q(path)}", null, true, http) { resp ->
+        if (!resp.isSuccessful) throw ApiException(resp.code, httpErrorMessage(resp.code, resp.body?.string().orEmpty()))
+        resp.body?.bytes() ?: throw IOException("빈 응답")
+    }
+
+    /** 모든 챗 지침: the instructions added to every chat. */
+    suspend fun aiChatInstructions(): String = JSONObject(request("GET", "/api/chats/settings")).optString("instructions")
+
+    suspend fun setAiChatInstructions(text: String) {
+        request("PUT", "/api/chats/settings", JSONObject().put("instructions", text))
+    }
+
+    suspend fun createAiChatProject(name: String): com.neststudio.pocketshell.core.AiChatProject =
+        com.neststudio.pocketshell.core.AiChatProject.parse(request("POST", "/api/chat-projects", JSONObject().put("name", name), once = true))
+
+    suspend fun aiChatProject(id: String): com.neststudio.pocketshell.core.AiChatProject =
+        com.neststudio.pocketshell.core.AiChatProject.parse(request("GET", "/api/chat-projects/${q(id)}"))
+
+    suspend fun updateAiChatProject(id: String, name: String? = null, instructions: String? = null): com.neststudio.pocketshell.core.AiChatProject =
+        com.neststudio.pocketshell.core.AiChatProject.parse(
+            request("PUT", "/api/chat-projects/${q(id)}", JSONObject().putOpt("name", name).putOpt("instructions", instructions)),
+        )
+
+    /** The project and its reference files; its chats stay. */
+    suspend fun deleteAiChatProject(id: String) {
+        request("DELETE", "/api/chat-projects/${q(id)}")
+    }
+
+    /** Uploads under [name], or "name-2.ext" … when the folder has one already (never overwrites); returns the name used. */
+    suspend fun uploadUnique(dir: String, name: String, body: RequestBody): String {
+        val base = name.substringBeforeLast('.')
+        val ext = name.substringAfterLast('.', "").let { if (it.isEmpty()) "" else ".$it" }
+        var n = 1
+        while (true) {
+            val candidate = if (n == 1) name else "$base-$n$ext"
+            try {
+                upload(dir, candidate, body, overwrite = false)
+                return candidate
+            } catch (e: ApiException) {
+                if (e.code != 409 || n >= 50) throw e
+                n++
+            }
+        }
+    }
 
     suspend fun aiChat(id: String): com.neststudio.pocketshell.core.AiChat =
         com.neststudio.pocketshell.core.AiChat.parse(request("GET", "/api/chats/${q(id)}"))
@@ -304,11 +364,18 @@ class ApiClient(
         request("POST", "/api/chats/${q(id)}/stop")
     }
 
-    suspend fun updateAiChat(id: String, title: String? = null, pinned: Boolean? = null, model: String? = null): com.neststudio.pocketshell.core.AiChat {
+    /** Changes what is given; [effort], [style] "" = default, [project] "" = none (these three: host ≥ 0.2.216). */
+    suspend fun updateAiChat(
+        id: String, title: String? = null, pinned: Boolean? = null, model: String? = null,
+        effort: String? = null, style: String? = null, project: String? = null,
+    ): com.neststudio.pocketshell.core.AiChat {
         val body = JSONObject()
         if (title != null) body.put("title", title)
         if (pinned != null) body.put("pinned", pinned)
         if (model != null) body.put("model", model)
+        if (effort != null) body.put("effort", effort)
+        if (style != null) body.put("style", style)
+        if (project != null) body.put("project", project)
         return com.neststudio.pocketshell.core.AiChat.parse(request("PUT", "/api/chats/${q(id)}", body))
     }
 

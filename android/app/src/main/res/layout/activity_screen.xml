@@ -82,6 +82,14 @@
             android:visibility="gone" />
 
         <ImageButton
+            android:id="@+id/chat"
+            style="@style/ScreenBarIcon"
+            android:contentDescription="@string/chatwith"
+            android:src="@drawable/ic_chat"
+            android:tooltipText="@string/chatwith"
+            android:visibility="gone" />
+
+        <ImageButton
             android:id="@+id/monitor"
             style="@style/ScreenBarIcon"
             android:contentDescription="@string/screen_monitor_next"

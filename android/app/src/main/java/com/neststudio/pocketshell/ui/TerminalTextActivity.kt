@@ -9,6 +9,9 @@ import android.text.Spannable
 import android.text.SpannableString
 import android.text.style.BackgroundColorSpan
 import android.text.style.ForegroundColorSpan
+import android.view.ActionMode
+import android.view.Menu
+import android.view.MenuItem
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
@@ -62,6 +65,7 @@ class TerminalTextActivity : AppCompatActivity() {
         textView = findViewById(R.id.text)
         scroll = findViewById(R.id.scroll)
         count = findViewById(R.id.count)
+        if (ChatWith.offered(this)) addChatToSelection()
         textView.text = plain
         // Newest output first. (Not fullScroll: it moves the focus into the text and away from the search field.)
         scroll.post { scroll.scrollTo(0, textView.bottom) }
@@ -78,6 +82,29 @@ class TerminalTextActivity : AppCompatActivity() {
                 query.requestFocus()
                 getSystemService(InputMethodManager::class.java)?.showSoftInput(query, InputMethodManager.SHOW_IMPLICIT)
             }
+        }
+    }
+
+    /** 이것으로 챗 in the menu over the selected text. */
+    private fun addChatToSelection() {
+        textView.customSelectionActionModeCallback = object : ActionMode.Callback {
+            override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+                menu.add(0, MENU_CHAT, 6, R.string.chatwith) // right after 복사 (its order is 5), before the ⋮ of the menu
+                return true
+            }
+
+            override fun onPrepareActionMode(mode: ActionMode, menu: Menu) = false
+
+            override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
+                if (item.itemId != MENU_CHAT) return false
+                val from = minOf(textView.selectionStart, textView.selectionEnd).coerceAtLeast(0)
+                val to = maxOf(textView.selectionStart, textView.selectionEnd)
+                if (to > from) ChatWith.start(this@TerminalTextActivity, ChatWith.Item.Text(textView.text.substring(from, to), "terminal"))
+                mode.finish()
+                return true
+            }
+
+            override fun onDestroyActionMode(mode: ActionMode) = Unit
         }
     }
 
@@ -138,6 +165,7 @@ class TerminalTextActivity : AppCompatActivity() {
         private const val EXTRA_TITLE = "title"
         private const val EXTRA_SEARCH = "search"
         private const val MENU_COPY_ALL = 1
+        private const val MENU_CHAT = 2
 
         /** Text for the next [TerminalTextActivity] (see onCreate). */
         @Volatile private var pending: String? = null

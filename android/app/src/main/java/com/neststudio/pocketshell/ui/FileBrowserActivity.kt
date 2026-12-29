@@ -87,6 +87,8 @@ class FileBrowserActivity : AppCompatActivity() {
     private var pcMode = false
     /** PC mode started to pick a folder (예약 작업): "이 폴더 선택" returns the path. */
     private var pickOnly = false
+    /** PC mode started to pick files (챗 첨부): a tap on one, or 첨부 on the selected ones, returns [RESULT_FILES]. */
+    private var pickFiles = false
     /** PC mode at "내 PC": the place behind each shown name. */
     private var placePaths: Map<String, String> = emptyMap()
     private var agents: List<ProjectAgent>? = null
@@ -133,6 +135,7 @@ class FileBrowserActivity : AppCompatActivity() {
         val apiClient = (application as PkshellApp).api()
         pcMode = intent.getBooleanExtra(EXTRA_PC, false)
         pickOnly = pcMode && intent.getBooleanExtra(EXTRA_PICK, false)
+        pickFiles = pcMode && intent.getBooleanExtra(EXTRA_PICK_FILES, false)
         root = if (pcMode) "" else intent.getStringExtra(EXTRA_ROOT).orEmpty()
         if (apiClient == null || (!pcMode && root.isEmpty())) {
             Toast.makeText(this, R.string.files_no_folder, Toast.LENGTH_LONG).show()
@@ -145,7 +148,7 @@ class FileBrowserActivity : AppCompatActivity() {
 
         toolbar = findViewById(R.id.toolbar)
         toolbar.subtitle = intent.getStringExtra(EXTRA_TITLE)
-        if (pcMode) toolbar.setTitle(R.string.pc_browser)
+        if (pcMode) toolbar.setTitle(if (pickFiles) R.string.pc_pick_files else R.string.pc_browser)
         baseTitle = toolbar.title
         pcId = (application as PkshellApp).pairing()?.id.orEmpty()
         toolbar.setNavigationIcon(R.drawable.ic_arrow_back)
@@ -180,7 +183,7 @@ class FileBrowserActivity : AppCompatActivity() {
         toolbar.menu.add(0, MENU_NEW_FOLDER, 3, R.string.files_new_folder).setIcon(R.drawable.ic_new_folder)
         toolbar.menu.add(0, MENU_NEW_FILE, 3, R.string.files_new_file).setIcon(R.drawable.ic_add)
         toolbar.menu.add(0, MENU_REFRESH, 4, R.string.refresh)
-        if (pcMode) {
+        if (pcMode && !pickFiles) {
             toolbar.menu.add(0, MENU_OPEN_HERE, 0, if (pickOnly) R.string.pc_pick_folder else R.string.pc_open_here).setIcon(R.drawable.ic_new_terminal_here)
                 .setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS)
         }
@@ -190,6 +193,7 @@ class FileBrowserActivity : AppCompatActivity() {
                 .setShowAsAction(if (always) android.view.MenuItem.SHOW_AS_ACTION_ALWAYS else android.view.MenuItem.SHOW_AS_ACTION_NEVER)
         toolbar.menu.add(1, MENU_DOWNLOAD, 16, R.string.files_download).setIcon(R.drawable.ic_download)
             .setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS)
+        if (chatOffered) selectAction(MENU_CHAT, if (pickFiles) R.string.pc_pick_attach else R.string.chatwith, R.drawable.ic_chat, pickFiles)
         selectAction(MENU_COPY, R.string.files_copy, R.drawable.ic_copy, true)
         selectAction(MENU_CUT, R.string.files_cut, R.drawable.ic_cut, true)
         selectAction(MENU_DELETE, R.string.files_delete, R.drawable.ic_delete, true)
@@ -206,6 +210,10 @@ class FileBrowserActivity : AppCompatActivity() {
                 MENU_NEW_FILE -> newFile()
                 MENU_REFRESH -> load()
                 MENU_DOWNLOAD -> downloadSelected()
+                MENU_CHAT -> selectedEntries().filter { !it.dir }.map { pathOf(it) }.let { paths ->
+                    clearSelection()
+                    if (pickFiles) pickedFiles(paths) else ChatWith.start(this, ChatWith.Item.PcFiles(paths))
+                }
                 MENU_COPY -> toClipboard(cut = false)
                 MENU_CUT -> toClipboard(cut = true)
                 MENU_DELETE -> confirmDelete()
@@ -266,6 +274,7 @@ class FileBrowserActivity : AppCompatActivity() {
             when {
                 selecting -> toggle(e)
                 e.dir -> open(pathOf(e))
+                pickFiles -> pickedFiles(listOf(pathOf(e)))
                 else -> preview(e)
             }
         }
@@ -591,10 +600,11 @@ class FileBrowserActivity : AppCompatActivity() {
         val path = pathOf(e)
         if (e.dir) {
             action(R.drawable.ic_folder_open, R.string.files_open) { open(path) }
-            if (pcMode) action(R.drawable.ic_new_terminal_here, if (pickOnly) R.string.pc_pick_folder else R.string.pc_open_here) { chooseLaunch(path) }
+            if (pcMode && !pickFiles) action(R.drawable.ic_new_terminal_here, if (pickOnly) R.string.pc_pick_folder else R.string.pc_open_here) { chooseLaunch(path) }
         } else {
             action(R.drawable.ic_visibility, R.string.files_view) { preview(e) }
             if ('\\' in e.name) action(R.drawable.ic_folder_open, R.string.files_go_to_folder) { open(PcPath.parentOrTop(path)) }
+            if (chatOffered && !pickOnly && !pickFiles) action(R.drawable.ic_chat, R.string.chatwith) { ChatWith.start(this, ChatWith.Item.PcFiles(listOf(path))) }
             action(R.drawable.ic_download, R.string.files_download) { startDownload(e) }
         }
         if (e.dir) {
@@ -648,6 +658,7 @@ class FileBrowserActivity : AppCompatActivity() {
         // Entered from the toolbar with nothing picked yet: only "select all" applies.
         for (id in intArrayOf(MENU_DOWNLOAD, MENU_COPY, MENU_CUT, MENU_DELETE)) menu.findItem(id)?.isVisible = n > 0
         menu.findItem(MENU_RENAME)?.isVisible = n == 1
+        menu.findItem(MENU_CHAT)?.isVisible = selectedEntries().any { !it.dir }
         menu.findItem(MENU_MORE)?.isVisible = n == 1
         menu.findItem(MENU_SEARCH)?.let { it.isVisible = !selecting || it.isActionViewExpanded }
         menu.findItem(MENU_SORT)?.isVisible = !selecting
@@ -834,6 +845,14 @@ class FileBrowserActivity : AppCompatActivity() {
     }
 
     /** PC mode: 터미널 or an AI CLI found on the PC, then back to the session list, which opens it. */
+    private val chatOffered by lazy { ChatWith.offered(this) }
+
+    private fun pickedFiles(paths: List<String>) {
+        if (paths.isEmpty()) return
+        setResult(RESULT_OK, Intent().putStringArrayListExtra(RESULT_FILES, ArrayList(paths)))
+        finish()
+    }
+
     private fun chooseLaunch(path: String) {
         if (path.isEmpty()) return
         if (pickOnly) { // a folder for another screen (예약 작업): just the path
@@ -1117,9 +1136,12 @@ class FileBrowserActivity : AppCompatActivity() {
         private const val MENU_DOWNLOAD = 13
         private const val MENU_NEW_FILE = 14
         private const val MENU_SELECT = 15
+        private const val MENU_CHAT = 16
         private const val NL = "\n"
         private const val EXTRA_PC = "pc"
         private const val EXTRA_PICK = "pick"
+        private const val EXTRA_PICK_FILES = "pickFiles"
+        const val RESULT_FILES = "files"
         const val RESULT_PATH = "path"
         const val RESULT_AGENT = "agent"
 
@@ -1132,5 +1154,8 @@ class FileBrowserActivity : AppCompatActivity() {
 
         /** The whole PC, to pick a folder: the result carries only [RESULT_PATH]. */
         fun pickFolderIntent(context: Context, title: String): Intent = pcIntent(context, title).putExtra(EXTRA_PICK, true)
+
+        /** The whole PC, to pick files: the result carries [RESULT_FILES]. */
+        fun pickFilesIntent(context: Context, title: String): Intent = pcIntent(context, title).putExtra(EXTRA_PICK_FILES, true)
     }
 }

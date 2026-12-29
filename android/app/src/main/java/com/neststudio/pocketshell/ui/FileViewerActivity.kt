@@ -102,8 +102,11 @@ class FileViewerActivity : AppCompatActivity() {
             setNavigationOnClickListener { onBackPressedDispatcher.onBackPressed() }
             if (url == null) menu.add(0, MENU_DOWNLOAD, 0, R.string.files_download).setIcon(R.drawable.ic_download)
                 .setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS)
+            if (url == null && ChatWith.offered(this@FileViewerActivity)) menu.add(0, MENU_CHAT, 9, R.string.chatwith)
+                .setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_NEVER)
             setOnMenuItemClickListener {
                 when (it.itemId) {
+                    MENU_CHAT -> ChatWith.start(this@FileViewerActivity, ChatWith.Item.PcFiles(listOf(path)))
                     MENU_DOWNLOAD -> { com.neststudio.pocketshell.net.TailscaleControl.holdForPicker(); save.launch(name) }
                     MENU_MARKDOWN -> toggleMarkdown()
                     MENU_EDIT -> startEdit()
@@ -705,6 +708,7 @@ class FileViewerActivity : AppCompatActivity() {
         private const val MENU_MARKDOWN = 2
         private const val MENU_EDIT = 3
         private const val MENU_SAVE = 4
+        private const val MENU_CHAT = 5
 
         fun intent(context: Context, path: String, name: String, size: Long): Intent =
             Intent(context, FileViewerActivity::class.java)
