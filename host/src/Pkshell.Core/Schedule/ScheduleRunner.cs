@@ -7,7 +7,8 @@ using Pkshell.Core.Util;
 namespace Pkshell.Core.Schedule;
 
 /// <summary>A program to run: fixed arguments only; user text (the prompt) goes in through stdin.</summary>
-public sealed record ProcessSpec(string FileName, IReadOnlyList<string> Args, string WorkingDirectory, string? Stdin);
+/// <param name="Talk">Set: gets the program's stdin, writes to it while the program runs (<paramref name="Stdin"/> included) and closes it.</param>
+public sealed record ProcessSpec(string FileName, IReadOnlyList<string> Args, string WorkingDirectory, string? Stdin, Action<TextWriter>? Talk = null);
 
 /// <summary>Starts a process and copies its stdout/stderr to <c>output</c>; returns the exit code.</summary>
 public interface IProcessRunner
@@ -43,8 +44,12 @@ public sealed class SystemProcessRunner : IProcessRunner
         p.BeginErrorReadLine();
         try
         {
-            if (spec.Stdin != null) await p.StandardInput.WriteAsync(spec.Stdin);
-            p.StandardInput.Close();
+            if (spec.Talk != null) spec.Talk(p.StandardInput);
+            else
+            {
+                if (spec.Stdin != null) await p.StandardInput.WriteAsync(spec.Stdin);
+                p.StandardInput.Close();
+            }
         }
         catch (IOException) { /* exited before reading its input; the exit code tells */ }
         try

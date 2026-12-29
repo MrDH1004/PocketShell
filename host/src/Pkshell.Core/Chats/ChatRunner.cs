@@ -10,7 +10,8 @@ namespace Pkshell.Core.Chats;
 public sealed record ChatPart(string Role, string Text);
 
 /// <summary>What a run looks like right now (the phone's live view).</summary>
-public sealed record ChatLive(long Rev, bool Running, IReadOnlyList<ChatPart> Parts, string? Status, string? Error, bool Thinking = false);
+public sealed record ChatLive(long Rev, bool Running, IReadOnlyList<ChatPart> Parts, string? Status, string? Error, bool Thinking = false,
+    IReadOnlyList<ChatApproval>? Approvals = null);
 
 /// <summary>
 /// One question for an engine's CLI. <see cref="Prompt"/> goes to stdin; what the AI is told besides it is in
@@ -34,6 +35,8 @@ public sealed class ChatRun
     private string? _error;
     private bool _thinking;
     private readonly HashSet<string> _userFiles = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<(ChatApproval Request, Action<ChatAnswer> Answered)> _approvals = new();
+    private readonly HashSet<string> _written = new(StringComparer.OrdinalIgnoreCase);
 
     internal CancellationTokenSource Cancel { get; } = new();
     internal Task Done { get; set; } = Task.CompletedTask;
@@ -42,7 +45,8 @@ public sealed class ChatRun
     public ChatLive Snapshot()
     {
         lock (_gate)
-            return new ChatLive(_rev, _running, _parts.Select(p => new ChatPart(p.Role, p.Text.ToString())).ToList(), _status, _error, _thinking && _running);
+            return new ChatLive(_rev, _running, _parts.Select(p => new ChatPart(p.Role, p.Text.ToString())).ToList(), _status, _error, _thinking && _running,
+                _approvals.Select(a => a.Request).ToList());
     }
 
     /// <summary>Returns once <see cref="Rev"/> differs from <paramref name="since"/>, or after <paramref name="wait"/>.</summary>
@@ -94,10 +98,53 @@ public sealed class ChatRun
         }
     }
 
+    /// <summary>A request that waits for the user; <see cref="NextApproval"/> is told when it is the first in line.</summary>
+    internal void Ask(ChatApproval request, Action<ChatAnswer> answered)
+    {
+        bool first;
+        lock (_gate)
+        {
+            _approvals.Add((request, answered));
+            first = _approvals.Count == 1;
+            ChangedLocked();
+        }
+        if (first) NextApproval?.Invoke(request);
+    }
+
+    /// <summary>
+    /// Settles exactly the request with this id. False when it is not waiting (answered already, too late, stopped):
+    /// a second or a stale answer does nothing.
+    /// </summary>
+    public bool Answer(string approvalId, ChatAnswer answer)
+    {
+        Action<ChatAnswer> answered;
+        ChatApproval? next;
+        lock (_gate)
+        {
+            var i = _approvals.FindIndex(a => a.Request.Id == approvalId);
+            if (i < 0 || !_running || Cancel.IsCancellationRequested) return false;
+            answered = _approvals[i].Answered;
+            _approvals.RemoveAt(i);
+            next = i == 0 && _approvals.Count > 0 ? _approvals[0].Request : null;
+            ChangedLocked();
+        }
+        answered(answer);
+        if (next != null) NextApproval?.Invoke(next);
+        return true;
+    }
+
+    internal Action<ChatApproval>? NextApproval { get; set; }
+
+    /// <summary>A file outside the chat folder the AI was let write: a result of this answer if it changed.</summary>
+    internal bool NoteWritten(string path) { lock (_gate) return _written.Add(path); }
+
+    internal IReadOnlyList<string> Written { get { lock (_gate) return _written.ToList(); } }
+
     internal void Finish(string? status, string? error)
     {
         lock (_gate)
         {
+            _approvals.Clear();
             _running = false;
             _status = status;
             _error = error;
@@ -149,14 +196,25 @@ public sealed class ChatRunner
     private readonly ChatProjects _projects;
     private readonly Func<ChatTurn, ProcessSpec?> _specFor;
     private readonly Action<ChatRecord, string?>? _finished;
+    private readonly Action<ChatRecord, ChatApproval>? _asking;
+    private readonly ChatPlaces _places;
+    private readonly TimeSpan _approvalWait;
+    /// <summary>An unanswered request counts as refused after this.</summary>
+    public static readonly TimeSpan ApprovalWait = TimeSpan.FromMinutes(30);
     private readonly CancellationToken _stopping;
     private readonly ConcurrentDictionary<string, ChatRun> _runs = new();
 
     /// <param name="specFor">The command for a question; null when the CLI is not installed.</param>
     /// <param name="finished">Called with the saved chat and the run's status after an answer ended (not after 멈추기).</param>
+    /// <param name="asking">Called when a request starts to wait for the user (one at a time per chat).</param>
+    /// <param name="places">Null: this PC's, with the chats root as PocketShell's.</param>
     public ChatRunner(ChatStore store, IProcessRunner proc, Func<ChatTurn, ProcessSpec?> specFor,
-        CancellationToken stopping = default, Action<ChatRecord, string?>? finished = null)
+        CancellationToken stopping = default, Action<ChatRecord, string?>? finished = null,
+        Action<ChatRecord, ChatApproval>? asking = null, ChatPlaces? places = null, TimeSpan? approvalWait = null)
     {
+        _asking = asking;
+        _places = places ?? ChatPlaces.ForThisPc([store.Root]);
+        _approvalWait = approvalWait ?? ApprovalWait;
         _projects = new ChatProjects(store.Root);
         _finished = finished;
         _store = store;
@@ -316,8 +374,9 @@ public sealed class ChatRunner
     private ChatTurn Turn(ChatRecord chat, string folder, string text, List<string> files)
     {
         var project = _projects.Get(chat.ProjectId);
+        var backups = chat.Engine == ChatEngines.Claude ? _store.BackupFolder(chat.Id) : null;
         var refs = _projects.Mirror(folder, project?.Id);
-        var instructions = ChatInstructions.Build(chat, _store.PersonalInstructions(), project, refs);
+        var instructions = ChatInstructions.Build(chat, _store.PersonalInstructions(), project, refs, backups);
         var prompt = Prompt(text, files);
         if (chat.SessionId == null) prompt = Transcript(chat.Messages.SkipLast(1).ToList()) + prompt;
         var (instructionsFile, settingsFile) = (_store.RunFile(chat.Id + ".md"), _store.RunFile("claude-settings.json"));
@@ -337,10 +396,12 @@ public sealed class ChatRunner
         string? error = null;
         var model = ChatModels.Effective(chat);
         ChatFiles? before = null;
+        var started = DateTime.UtcNow;
         try
         {
             var spec = Directory.Exists(folder) ? _specFor(Turn(chat, folder, text, files)) : null;
             if (spec != null) before = ChatFiles.Read(folder);
+            run.NextApproval = a => _asking?.Invoke(_store.Get(chat.Id) ?? chat, a);
             if (spec == null)
             {
                 status = ChatStatuses.Error;
@@ -349,7 +410,14 @@ public sealed class ChatRunner
             else
             {
                 using var both = CancellationTokenSource.CreateLinkedTokenSource(_stopping, run.Cancel.Token);
-                var sink = new LineSink(ChatStreamParsers.For(chat.Engine, folder), run, sid => SaveSession(chat.Id, sid));
+                LineSink Sink()
+                {
+                    var talk = chat.Engine == ChatEngines.Claude
+                        ? new ClaudeDialog(spec.Stdin ?? "", folder, run, new ChatAccess(folder, _places), _store.BackupFolder(chat.Id), _approvalWait, both.Token) : null;
+                    if (talk != null) spec = spec with { Talk = talk.Start };
+                    return new LineSink(ChatStreamParsers.For(chat.Engine, folder), run, sid => SaveSession(chat.Id, sid), talk);
+                }
+                var sink = Sink();
                 try
                 {
                     var exit = await _proc.RunAsync(spec, sink, both.Token);
@@ -361,8 +429,8 @@ public sealed class ChatRunner
                         Log.Warn($"chat {chat.Id}: could not resume at the kept answer ({run.Error ?? "exit " + exit}); starting over from the transcript");
                         _store.Update(chat.Id, c => { (c.SessionId, c.ResumeAt) = (null, null); c.Messages.ForEach(m => m.Anchor = null); chat = c; return true; }, touch: false);
                         run.ClearError();
-                        sink = new LineSink(ChatStreamParsers.For(chat.Engine, folder), run, sid => SaveSession(chat.Id, sid));
                         spec = _specFor(Turn(chat, folder, text, files)) ?? spec;
+                        sink = Sink();
                         exit = await _proc.RunAsync(spec, sink, both.Token);
                         sink.FlushPending();
                     }
@@ -393,7 +461,7 @@ public sealed class ChatRunner
         }
         finally
         {
-            try { SaveAnswer(chat.Id, run, status, error, model, before == null ? [] : Outputs(folder, before, run)); }
+            try { SaveAnswer(chat.Id, run, status, error, model, before == null ? [] : Outputs(folder, before, run, started)); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 Log.Error($"chat {chat.Id}: answer could not be saved: {ex.Message}");
@@ -405,9 +473,15 @@ public sealed class ChatRunner
         }
     }
 
-    private static List<ChatOutput> Outputs(string folder, ChatFiles before, ChatRun run)
+    private static List<ChatOutput> Outputs(string folder, ChatFiles before, ChatRun run, DateTime started)
     {
-        try { return ChatFiles.Read(folder).ChangedSince(before, run.UserFiles); }
+        try
+        {
+            // Files outside the chat folder by their full path, after the folder's own.
+            var outside = run.Written.Where(p => !ChatPaths.In(p, folder)).Select(p => new FileInfo(p)).Where(f => f.Exists && f.LastWriteTimeUtc >= started)
+                .Select(f => new ChatOutput(f.FullName, f.Length));
+            return ChatFiles.Read(folder).ChangedSince(before, run.UserFiles).Concat(outside).TakeLast(ChatFiles.MaxOutputs).ToList();
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             Log.Warn($"{folder}: files not listed: {ex.Message}");
@@ -460,11 +534,11 @@ public sealed class ChatRunner
     }
 
     /// <summary>
-    /// The command for a chat's engine (DESIGN §16). Prompt on stdin, cwd = the chat folder, no permission prompt can
-    /// ever wait (headless):
-    /// <para>Claude: <c>--restricted</c> confines the file tools to the chat folder and drops the command tools;
-    /// <c>--tools</c> offers only file tools and web search / fetch, <c>--permission-mode dontAsk</c> +
-    /// <c>--permission-prompts none</c> deny anything not pre-approved, <c>--strict-mcp-config</c> loads no MCP server.</para>
+    /// The command for a chat's engine (DESIGN §16). Prompt on stdin, cwd = the chat folder.
+    /// <para>Claude: <c>--restricted</c> ignores the user's and any folder's settings, hooks and allow rules and confines the
+    /// file tools to the working folders: the chat folder and, with <c>--add-dir</c>, this PC's drives.
+    /// <c>--strict-mcp-config</c> loads no MCP server, <c>--tools</c> offers only what <see cref="ChatAccess"/> knows. Every
+    /// tool call is decided by <see cref="ClaudeDialog"/> (hook + permission prompt over stdin / stdout).</para>
     /// <para>Codex: <c>-s workspace-write</c> (commands run in Codex's sandbox: writes only in the chat folder, no network
     /// for commands), <c>approval_policy=never</c> (never asks; refused actions fail).</para>
     /// </summary>
@@ -485,7 +559,10 @@ public sealed class ChatRunner
         return null;
     }
 
-    public const string ClaudeTools = "Read,Write,Edit,Glob,Grep,WebSearch,WebFetch";
+    public const string ClaudeTools = "Read,Write,Edit,Glob,Grep,WebSearch,WebFetch,PowerShell";
+
+    private static IEnumerable<string> Drives() =>
+        DriveInfo.GetDrives().Where(d => d.DriveType is DriveType.Fixed or DriveType.Removable && d.IsReady).Select(d => d.RootDirectory.FullName);
 
     /// <summary>
     /// <c>--system-prompt-snapshot off</c>: without it a resumed conversation keeps the instructions it began with, whatever
@@ -497,12 +574,12 @@ public sealed class ChatRunner
         var (model, effort) = (ChatModels.Effective(chat), ChatEfforts.Effective(chat));
         var a = new List<string>
         {
-            "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+            "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
             "--restricted", "--strict-mcp-config",
-            "--tools", ClaudeTools, "--allowedTools", ClaudeTools,
-            "--permission-mode", "dontAsk", "--permission-prompts", "none",
+            "--tools", ClaudeTools, "--permission-mode", "manual", "--permission-prompts", "host", "--permission-prompt-tool", "stdio",
             "--settings", turn.SettingsFile, "--append-system-prompt-file", turn.InstructionsFile, "--system-prompt-snapshot", "off",
         };
+        foreach (var d in Drives()) { a.Add("--add-dir"); a.Add(d); }
         if (!string.IsNullOrEmpty(model)) { a.Add("--model"); a.Add(model); }
         if (effort != null) { a.Add("--effort"); a.Add(effort); }
         if (!string.IsNullOrEmpty(chat.SessionId) && IsSafeId(chat.SessionId))
@@ -550,8 +627,11 @@ public sealed class ChatRunner
         private readonly object _gate = new();
         public List<string> Stderr { get; } = new();
 
-        public LineSink(IChatStreamParser parser, ChatRun run, Action<string> onSession)
+        private readonly ClaudeDialog? _talk;
+
+        public LineSink(IChatStreamParser parser, ChatRun run, Action<string> onSession, ClaudeDialog? talk = null)
         {
+            _talk = talk;
             _parser = parser;
             _run = run;
             _onSession = onSession;
@@ -591,7 +671,9 @@ public sealed class ChatRunner
 
         private void LineLocked(string line)
         {
+            if (_talk?.Handle(line) == true) return;
             var events = _parser.Parse(line);
+            if (_talk != null) events = events.Where(e => e is not ChatToolEvent).ToList(); // the dialog writes these, once a call may run
             if (events.Count == 0)
             {
                 var t = line.Trim();

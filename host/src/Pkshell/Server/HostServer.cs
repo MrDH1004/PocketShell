@@ -189,7 +189,8 @@ public sealed partial class HostServer : IDisposable
         _scheduleRunner = new ScheduleRunner(_schedules, new SystemProcessRunner(), ScheduleRunner.AgentSpec, RecordScheduleEvent, _bgCts.Token);
         _ = Task.Run(() => WatchSchedulesAsync(_bgCts.Token));
         _chats = new Pkshell.Core.Chats.ChatStore(Pkshell.Core.Chats.ChatStore.DefaultRoot());
-        _chatRunner = new Pkshell.Core.Chats.ChatRunner(_chats, new SystemProcessRunner(), Pkshell.Core.Chats.ChatRunner.EngineSpec, _bgCts.Token, RecordChatEvent);
+        _chatRunner = new Pkshell.Core.Chats.ChatRunner(_chats, new SystemProcessRunner(), Pkshell.Core.Chats.ChatRunner.EngineSpec, _bgCts.Token, RecordChatEvent,
+            RecordChatApproval, Pkshell.Core.Chats.ChatPlaces.ForThisPc([_home, PkshellPaths.Home, AppContext.BaseDirectory, _chats.Root, Pkshell.Core.Chats.ChatStore.DefaultRoot()]));
         _chatProjects = new Pkshell.Core.Chats.ChatProjects(_chats.Root);
         var attachArgs = new List<string> { "--port", _port.ToString(System.Globalization.CultureInfo.InvariantCulture) };
         if (!string.IsNullOrWhiteSpace(Pkshell.Core.Util.EnvVars.Get("HOME"))) { attachArgs.Add("--home"); attachArgs.Add(_home); }

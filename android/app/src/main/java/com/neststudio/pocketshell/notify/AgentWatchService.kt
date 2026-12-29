@@ -212,6 +212,16 @@ class AgentWatchService : Service() {
             .setContentIntent(openIntent(p, e, id))
         if (scheduled || chat) {
             b.setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            if (chat && waiting) {
+                b.setContentTitle(getString(R.string.notify_chat_approval_title, name))
+                // 승인 / 거절 only when the PC says the whole request is in the text above; else it is read in the chat.
+                permission?.permission?.let { ask ->
+                    // The buttons may show on the folded card too, where most of the request is cut off.
+                    b.setContentText(getString(R.string.notify_chat_approval_expand))
+                    b.addAction(0, getString(R.string.aichat_approve), answerIntent(p, e, id, permission.id, ask.allow))
+                    b.addAction(0, getString(R.string.aichat_refuse), answerIntent(p, e, id, permission.id, ask.deny))
+                }
+            }
         } else if (permission != null) {
             b.setContentTitle(getString(R.string.notify_permission_title, name))
             b.setStyle(NotificationCompat.BigTextStyle().bigText(text))
@@ -361,7 +371,7 @@ class AgentWatchService : Service() {
         /** Session id of a scheduled task's finished-run event. */
         const val SCHEDULE_PREFIX = "sched-"
 
-        /** Session id of a finished 챗 answer. */
+        /** Session id of a 챗: a finished answer, or a request that waits for 승인 (option 0 = 승인). */
         const val CHAT_PREFIX = "chat-"
 
         fun notificationId(pcId: String, sessionId: String): Int = ("$pcId/$sessionId").hashCode() or 0x10000

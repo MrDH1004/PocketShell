@@ -271,6 +271,9 @@ public sealed class ChatStore
     /// <summary>Where the files a CLI reads at start are written (outside every chat folder: the AI cannot change them).</summary>
     internal string RunFile(string name) => Path.Combine(Root, "_run", name);
 
+    /// <summary>Copies of files outside the chat folder from before the AI changed them; removed with the chat.</summary>
+    internal string BackupFolder(string id) => Path.Combine(Root, "_backup", id);
+
     private string VersionsFile(string id) => Path.Combine(Root, "_versions", id + ".json");
 
     public bool SetPinned(string id, bool pinned) => Update(id, c => { c.Pinned = pinned; return true; }, touch: false);
@@ -298,6 +301,7 @@ public sealed class ChatStore
             Directory.Delete(folder, recursive: true);
             foreach (var f in new[] { RunFile(id + ".md"), VersionsFile(id) })
                 if (File.Exists(f)) File.Delete(f);
+            if (Directory.Exists(BackupFolder(id))) Directory.Delete(BackupFolder(id), recursive: true);
             return true;
         }
     }

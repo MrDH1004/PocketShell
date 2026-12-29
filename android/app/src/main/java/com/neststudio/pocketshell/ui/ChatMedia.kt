@@ -124,7 +124,7 @@ class ChatMedia(
 
     /** The PC's small JPEG; formats it cannot read (webp, heic) are fetched whole and shrunk here. Null: not a picture. */
     private suspend fun load(a: ApiClient, f: AiChatFile): Bitmap? {
-        val small = try {
+        val small = if (f.isAbsolute) null else try { // the PC makes thumbnails for the chat folder only
             a.aiChatThumb(chatId, f.path)
         } catch (e: ApiException) {
             if (e.code == 404) return null
@@ -136,7 +136,7 @@ class ChatMedia(
         if (f.size > MAX_WHOLE_BYTES) return null
         return withContext(Dispatchers.IO) {
             val out = ByteArrayOutputStream()
-            a.download(PcPath.child(base, f.path.replace('/', '\\')), out) { bytes, _ -> if (bytes > MAX_WHOLE_BYTES) throw IOException("too large") }
+            a.download(if (f.isAbsolute) f.path else PcPath.child(base, f.path.replace('/', '\\')), out) { bytes, _ -> if (bytes > MAX_WHOLE_BYTES) throw IOException("too large") }
             val bytes = out.toByteArray()
             val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, size)

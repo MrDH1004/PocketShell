@@ -121,7 +121,7 @@ public sealed class ClaudeStreamParser : IChatStreamParser
                 foreach (var c in msg.Arr("content"))
                 {
                     var kind = c.Str("type");
-                    if (kind == "tool_use") list.Add(new ChatToolEvent(Tool(c.Str("name") ?? "?", c.Obj("input"))));
+                    if (kind == "tool_use") list.Add(new ChatToolEvent(Tool(c.Str("name") ?? "?", c.Obj("input"), _folder)));
                     else if (kind == "text" && !_sawDelta && c.Str("text") is { Length: > 0 } text) list.Add(new ChatTextBlock(text));
                 }
                 break;
@@ -145,10 +145,10 @@ public sealed class ClaudeStreamParser : IChatStreamParser
         list.Add(new ChatSessionEvent(id));
     }
 
-    private string Tool(string name, JsonElement? input)
+    internal static string Tool(string name, JsonElement? input, string folder)
     {
         var i = input ?? default;
-        string P(string key) => ChatStreamParsers.Rel(i.Str(key), _folder);
+        string P(string key) => ChatStreamParsers.Rel(i.Str(key), folder);
         return name switch
         {
             "Read" => "파일 읽음: " + P("file_path"),
@@ -159,6 +159,7 @@ public sealed class ClaudeStreamParser : IChatStreamParser
             "Grep" => "내용 검색: " + ChatStreamParsers.OneLine(i.Str("pattern")),
             "WebSearch" => "웹 검색: " + ChatStreamParsers.OneLine(i.Str("query")),
             "WebFetch" => "웹 페이지: " + ChatStreamParsers.OneLine(i.Str("url")),
+            "PowerShell" => "명령 실행: " + ChatStreamParsers.OneLine(i.Str("command")),
             _ => "도구: " + name,
         };
     }

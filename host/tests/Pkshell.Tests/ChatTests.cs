@@ -220,8 +220,11 @@ public class ChatStreamTests
         static List<string> Args(ChatRecord c) => ChatRunner.ClaudeArgs(new ChatTurn(c, "f", "p", [], "sys.md", "set.json"));
         var a = Args(new ChatRecord { SessionId = "abc-1", Model = "opus", Effort = "high" });
         Assert.Contains("--restricted", a);
-        Assert.Equal("dontAsk", a[a.IndexOf("--permission-mode") + 1]);
-        Assert.Equal("none", a[a.IndexOf("--permission-prompts") + 1]);
+        Assert.Contains("--strict-mcp-config", a);
+        Assert.Equal("manual", a[a.IndexOf("--permission-mode") + 1]);
+        Assert.Equal("host", a[a.IndexOf("--permission-prompts") + 1]);
+        Assert.Equal("stdio", a[a.IndexOf("--permission-prompt-tool") + 1]);
+        Assert.DoesNotContain("--allowedTools", a); // every call is decided by the host, none is pre-approved
         Assert.Equal(ChatRunner.ClaudeTools, a[a.IndexOf("--tools") + 1]);
         Assert.DoesNotContain("Bash", ChatRunner.ClaudeTools);
         Assert.Equal("abc-1", a[a.IndexOf("--resume") + 1]);
@@ -231,7 +234,7 @@ public class ChatStreamTests
         Assert.Equal("off", a[a.IndexOf("--system-prompt-snapshot") + 1]); // else a resumed chat keeps its first instructions
         Assert.Equal("set.json", a[a.IndexOf("--settings") + 1]);
         Assert.DoesNotContain("--fork-session", a);
-        Assert.DoesNotContain("--add-dir", a);
+        Assert.Equal(Path.GetPathRoot(Environment.SystemDirectory), a[a.IndexOf("--add-dir") + 1]);
         var plain = Args(new ChatRecord { Effort = "high; calc" });
         Assert.DoesNotContain("--resume", plain);
         Assert.DoesNotContain("--effort", plain); // not on the list: never passed
@@ -336,7 +339,13 @@ public class ChatRunnerTests : IDisposable
         var proc = new FakeRunner(async (spec, output, ct) =>
         {
             // The recorded paths point at C:\chat; here the chat folder is a temp one.
-            foreach (var line in File.ReadLines(sample)) output.WriteLine(line.Replace(@"C:\\chat", spec.WorkingDirectory.Replace(@"\", @"\\")));
+            foreach (var line in File.ReadLines(sample))
+            {
+                output.WriteLine(line.Replace(@"C:\\chat", spec.WorkingDirectory.Replace(@"\", @"\\")));
+                // The recording is from before the hook that reports each call (DESIGN §16.2).
+                if (line.Contains("\"tool_use\"", StringComparison.Ordinal) && line.StartsWith("{\"type\":\"assistant\"", StringComparison.Ordinal))
+                    output.WriteLine("""{"type":"control_request","request_id":"h","request":{"subtype":"hook_callback","callback_id":"pocketshell","input":{"tool_name":"Write","tool_use_id":"t","tool_input":{"file_path":"files/note.md","content":"x"}}}}""");
+            }
             await Task.Yield();
             return 0;
         });
@@ -471,6 +480,7 @@ public class ChatRunnerTests : IDisposable
     [InlineData("GET", "/api/chats/20261229-120000-ab12/live")]
     [InlineData("POST", "/api/chats/20261229-120000-ab12/send")]
     [InlineData("POST", "/api/chats/20261229-120000-ab12/stop")]
+    [InlineData("POST", "/api/chats/20261229-120000-ab12/approval")]
     [InlineData("PUT", "/api/chats/20261229-120000-ab12")]
     [InlineData("DELETE", "/api/chats/20261229-120000-ab12")]
     [InlineData("POST", "/api/chats/20261229-120000-ab12/terminal")]

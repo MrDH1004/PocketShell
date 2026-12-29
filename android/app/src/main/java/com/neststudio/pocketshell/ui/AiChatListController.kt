@@ -51,6 +51,7 @@ class AiChatListController(
     private val adapter = Adapter()
     private var chats: List<AiChatSummary> = emptyList()
     private var engines: List<String> = emptyList()
+    private var notices: Map<String, String> = emptyMap()
     private val projectScroll: View = root.findViewById(R.id.chatProjectScroll)
     private val projectRow: LinearLayout = root.findViewById(R.id.chatProjects)
     /** null: the PC is older than projects. */
@@ -99,6 +100,7 @@ class AiChatListController(
                 if (query != search.text.toString().trim()) return@launch // typed on meanwhile
                 chats = r.chats
                 engines = r.engines
+                notices = r.notices
                 if (projects != r.projects) {
                     projects = r.projects
                     if (r.projects.orEmpty().none { it.id == project }) project = null
@@ -186,7 +188,7 @@ class AiChatListController(
         val a = api() ?: return
         activity.lifecycleScope.launch {
             val list = try {
-                engines.ifEmpty { a.aiChats().engines }
+                engines.ifEmpty { a.aiChats().also { notices = it.notices }.engines }
             } catch (e: IOException) {
                 toast(activity.getString(R.string.aichat_load_failed, e.message ?: ""))
                 return@launch
@@ -203,7 +205,7 @@ class AiChatListController(
             val names = list.map {
                 val codex = it == AiChatView.ENGINE_CODEX
                 val name = activity.getString(if (codex) R.string.aichat_engine_codex else R.string.aichat_engine_claude)
-                val notice = activity.getString(if (codex) R.string.aichat_notice_codex else R.string.aichat_notice_claude)
+                val notice = notices[it] ?: activity.getString(if (codex) R.string.aichat_notice_codex else R.string.aichat_notice_claude)
                 android.text.SpannableStringBuilder(name).append("\n").also { sb ->
                     val start = sb.length
                     sb.append(notice)
@@ -284,6 +286,7 @@ class AiChatListController(
             v.findViewById<TextView>(R.id.time).text = timeOf(c.updated)
             v.findViewById<TextView>(R.id.badge).apply {
                 val badge = when {
+                    c.waiting -> R.string.aichat_waiting_badge
                     c.running -> R.string.aichat_running_badge
                     c.pinned -> R.string.aichat_pinned_badge
                     else -> 0

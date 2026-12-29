@@ -82,7 +82,11 @@ class AgentReplyReceiver : BroadcastReceiver() {
         val pending = goAsync()
         CoroutineScope(Dispatchers.Main.immediate).launch {
             try {
-                withContext(Dispatchers.IO) { app.apiFor(pairing).answerPrompt(sessionId, promptId, option) }
+                withContext(Dispatchers.IO) {
+                    val api = app.apiFor(pairing)
+                    if (sessionId.startsWith(AgentWatchService.CHAT_PREFIX)) api.answerAiChat(sessionId.removePrefix(AgentWatchService.CHAT_PREFIX), promptId, approve = option == 0)
+                    else api.answerPrompt(sessionId, promptId, option)
+                }
             } catch (e: ApiException) {
                 Log.w(TAG, "answer to $sessionId refused: ${e.code} ${e.message}")
                 AgentWatchService.notifyAnswerProblem(context, notificationId, title, PromptAnswerText.failure(e.code, e.message))

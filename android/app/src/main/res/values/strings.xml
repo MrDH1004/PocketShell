@@ -770,6 +770,19 @@
     <string name="aichat_thinking">답을 만드는 중…</string>
     <string name="aichat_stopped">멈춤</string>
     <string name="aichat_error">오류</string>
+    <string name="aichat_waiting_badge">승인 대기</string>
+    <string name="aichat_approval_command">이 명령을 실행할까요?</string>
+    <string name="aichat_approval_write">이 파일을 쓸까요?</string>
+    <string name="aichat_approval_read">이 파일을 읽을까요?</string>
+    <string name="aichat_approval_search">여기서 내용을 검색할까요?</string>
+    <string name="aichat_approval_more">%1$s (다음 %2$d건)</string>
+    <string name="aichat_approval_folder">폴더: %1$s</string>
+    <string name="aichat_approval_reason">이유: %1$s</string>
+    <string name="aichat_approval_scroll">끝까지 확인</string>
+    <string name="aichat_approve">승인</string>
+    <string name="aichat_refuse">거절</string>
+    <string name="notify_chat_approval_expand">펼쳐서 전체 내용을 확인하세요</string>
+    <string name="notify_chat_approval_title">%1$s · 승인 요청</string>
     <string name="aichat_running_badge">답하는 중</string>
     <string name="aichat_pinned_badge">고정</string>
     <string name="aichat_busy">답을 만드는 중입니다. 끝나거나 멈춘 뒤에 보내세요</string>
@@ -838,5 +851,5 @@
     <string name="chatwith_pick_pc">어느 PC의 챗에 넣을까요?</string>
     <string name="pc_pick_files">PC 파일 고르기</string>
     <string name="pc_pick_attach">첨부</string>
-    <string name="aichat_start_hint">무엇이든 물어보세요. 답은 PC의 %1$s가 만듭니다.\n파일은 챗 폴더 안에만 만들고, 웹 검색이 됩니다.</string>
+    <string name="aichat_start_hint">무엇이든 물어보세요. 답은 PC의 %1$s가 만듭니다.\n만든 파일은 챗 폴더에 모이고, 웹 검색이 됩니다.</string>
 </resources>

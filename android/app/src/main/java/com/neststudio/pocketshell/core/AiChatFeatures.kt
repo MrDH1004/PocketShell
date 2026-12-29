@@ -10,9 +10,14 @@ data class AiChatOption(val id: String, val name: String)
 /** A named group of chats. */
 data class AiChatProjectRef(val id: String, val name: String)
 
-/** A file in a chat folder ([path] relative, '/'): an attachment, or a result of an answer ([size] in bytes, -1 = unknown). */
+/**
+ * A file in a chat folder ([path] relative, '/'), or anywhere on the PC ([path] absolute, '\\'; host 0.2.217+): an
+ * attachment, or a result of an answer ([size] in bytes, -1 = unknown).
+ */
 data class AiChatFile(val path: String, val size: Long = -1) {
-    val name: String get() = path.substringAfterLast('/')
+    /** Outside the chat folder. */
+    val isAbsolute: Boolean get() = path.length > 2 && path[1] == ':' && path[2] == '\\'
+    val name: String get() = path.substringAfterLast(if (isAbsolute) '\\' else '/')
     val isImage: Boolean get() = FilePreview.kind(name, 0) == PreviewKind.IMAGE
 
     /** Under the name on a result card: "HTML · 12.3 KB". */
@@ -20,7 +25,24 @@ data class AiChatFile(val path: String, val size: Long = -1) {
         get() = listOfNotNull(
             FilePreview.extension(name).uppercase(Locale.ROOT).takeIf { it.isNotEmpty() },
             if (size >= 0) FilePreview.humanSize(size) else null,
+            if (isAbsolute) path.substringBeforeLast('\\') else null,
         ).joinToString(" · ")
+}
+
+/**
+ * A tool call of a Claude chat that waits for the user (host 0.2.217+). [text] is the whole command or path, [detail] what
+ * would be written; the PC runs it only after an approval of exactly this [id].
+ */
+data class AiChatApproval(val id: String, val kind: String, val text: String, val folder: String, val detail: String?, val reason: String?) {
+    val isCommand: Boolean get() = kind == "command"
+
+    companion object {
+        fun parse(o: JSONObject): AiChatApproval? {
+            val id = o.optString("id")
+            if (id.isEmpty()) return null
+            return AiChatApproval(id, o.optString("kind"), o.optString("text"), o.optString("folder"), o.str("detail"), o.str("reason"))
+        }
+    }
 }
 
 /** A conversation kept by an edit or a new answer: [count] questions, [preview] the last of them. */

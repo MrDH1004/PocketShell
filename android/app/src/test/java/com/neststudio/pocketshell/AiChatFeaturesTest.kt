@@ -1,6 +1,7 @@
 package com.neststudio.pocketshell
 
 import com.neststudio.pocketshell.core.AiChat
+import com.neststudio.pocketshell.core.AiChatApproval
 import com.neststudio.pocketshell.core.AiChatFile
 import com.neststudio.pocketshell.core.AiChatItem
 import com.neststudio.pocketshell.core.AiChatList
@@ -112,5 +113,24 @@ class AiChatFeaturesTest {
         assertEquals("b\nc", ChatSource.recentLines("a\nb\nc\n\n", 2))
         assertEquals("a_b.txt", ChatSource.safeName("x/a:b.txt"))
         assertEquals("file", ChatSource.safeName("..."))
+    }
+
+    @Test
+    fun approvalsAndFilesOutsideTheChatFolder() {
+        val live = AiChatLive.parse(
+            """{"rev":3,"running":true,"parts":[],"approvals":[
+               {"id":"a1","kind":"command","text":"Move-Item a b","folder":"C:\\\\chat","detail":null,"reason":null,"expires":"x"},{"kind":"command"}]}""".replace("\\\\\\\\", "\\\\"),
+        )
+        assertEquals(listOf(AiChatApproval("a1", "command", "Move-Item a b", "C:\\chat", null, null)), live.approvals)
+        assertEquals(emptyList<AiChatApproval>(), AiChatLive.parse("""{"rev":3,"running":true,"parts":[]}""").approvals) // older host
+        val f = AiChatFile("D:\\문서\\a.txt", 2048)
+        assertTrue(f.isAbsolute)
+        assertEquals("a.txt", f.name)
+        assertTrue(f.detail.endsWith("D:\\문서"))
+        assertFalse(AiChatFile("files/a.txt").isAbsolute)
+        assertEquals("명령 실행 거절됨: del a", AiChatView.liveToolLabel("명령 실행 거절됨: del a"))
+        val list = AiChatList.parse("""{"chats":[{"id":"1","waiting":true}],"engines":["claude"],"notices":{"claude":"N"}}""")
+        assertTrue(list.chats[0].waiting)
+        assertEquals("N", list.notices["claude"])
     }
 }

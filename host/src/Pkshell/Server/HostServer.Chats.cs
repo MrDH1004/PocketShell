@@ -33,6 +33,13 @@ public sealed partial class HostServer
         public List<string>? Files { get; set; }
     }
 
+    private sealed class ChatApprovalRequest
+    {
+        /// <summary>The request shown to the user (<c>live.approvals[].id</c>).</summary>
+        public string? Id { get; set; }
+        public bool? Approve { get; set; }
+    }
+
     private sealed class ChatSettingsRequest
     {
         public string? Instructions { get; set; }
@@ -78,6 +85,18 @@ public sealed partial class HostServer
         });
     }
 
+    /// <summary>A tool call that waits for the user, shown like an AI CLI's own permission prompt (chat-aware phones only).</summary>
+    private void RecordChatApproval(ChatRecord c, ChatApproval a) => _events.Add(new AgentEventDto
+    {
+        SessionId = ChatEventPrefix + c.Id, Title = c.Title, Agent = c.Engine, State = AgentStates.Waiting, Prompt = a.Prompt(), Time = Ids.IsoNow(),
+    });
+
+    private static readonly IReadOnlyDictionary<string, string> ChatNotices = new Dictionary<string, string>
+    {
+        [ChatEngines.Claude] = "Claude: PC 파일은 바로 읽고 씀 · 명령(이동·삭제·실행)은 폰에서 승인",
+        [ChatEngines.Codex] = "Codex: PC 파일 읽기 가능 · 쓰기는 챗 폴더만 · 명령은 인터넷 없음\nPC 파일 정리·수정은 Claude 챗에서",
+    };
+
     private object ProjectView(ChatProject p)
     {
         var folder = _chatProjects.FilesFolder(p.Id)!;
@@ -106,6 +125,7 @@ public sealed partial class HostServer
             preview = ChatStreamParsers.OneLine(v.Messages.LastOrDefault(m => m.Role == ChatRoles.User)?.Text, 80),
         }),
         folder = _chats.Folder(c.Id),
+        notice = ChatNotices.GetValueOrDefault(c.Engine),
         live = _chatRunner.Live(c.Id)?.Snapshot(),
     };
 
@@ -113,6 +133,7 @@ public sealed partial class HostServer
     {
         s.Id, s.Title, s.Engine, s.Created, s.Updated, s.Pinned, s.Count, s.Preview, project = s.ProjectId,
         running = _chatRunner.IsRunning(s.Id),
+        waiting = _chatRunner.Live(s.Id)?.Snapshot() is { Running: true, Approvals.Count: > 0 },
     };
 
     private static List<string> ChatEnginesInstalled() =>
@@ -126,6 +147,7 @@ public sealed partial class HostServer
             engines = ChatEnginesInstalled(),
             projects = _chatProjects.List().Select(p => new { p.Id, p.Name }).ToList(),
             root = _chats.Root,
+            notices = ChatNotices,
         }));
 
         app.MapPost("/api/chats", async (HttpContext ctx) =>
@@ -235,6 +257,17 @@ public sealed partial class HostServer
             }
             Log.Info($"chat project {pid} deleted by {AuthOf(ctx).DeviceId ?? "local"}");
             return Json(new { deleted = true });
+        });
+
+        // 승인 / 거절 of one waiting tool call; 409 when that very request no longer waits (answered, timed out, stopped).
+        app.MapPost("/api/chats/{id}/approval", async (HttpContext ctx, string id) =>
+        {
+            var req = await ReadBody<ChatApprovalRequest>(ctx);
+            if (string.IsNullOrEmpty(req?.Id) || req.Approve is not { } approve) return Error(400, "id와 approve가 필요합니다");
+            if (_chatRunner.Live(id)?.Answer(req.Id, approve ? ChatAnswer.Approved : ChatAnswer.Refused) != true)
+                return Error(409, "이미 답했거나 끝난 요청입니다");
+            Log.Info($"chat {id}: request {req.Id} {(approve ? "approved" : "refused")} by {AuthOf(ctx).DeviceId ?? "local"}");
+            return Json(new { answered = true });
         });
 
         app.MapPost("/api/chats/{id}/stop", (HttpContext ctx, string id) =>

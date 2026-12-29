@@ -360,6 +360,11 @@ class ApiClient(
         return com.neststudio.pocketshell.core.AiChatLive.parse(request("POST", "/api/chats/${q(id)}/send", body, once = true))
     }
 
+    /** 승인 / 거절 of the waiting tool call [approvalId]; 409 when it no longer waits (answered, timed out, stopped). */
+    suspend fun answerAiChat(id: String, approvalId: String, approve: Boolean) {
+        request("POST", "/api/chats/${q(id)}/approval", JSONObject().put("id", approvalId).put("approve", approve), once = true)
+    }
+
     suspend fun stopAiChat(id: String) {
         request("POST", "/api/chats/${q(id)}/stop")
     }

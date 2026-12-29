@@ -106,6 +106,7 @@ class AiChatActivity : AppCompatActivity() {
             Toast.makeText(this, R.string.aichat_speak_unavailable, Toast.LENGTH_LONG).show()
         }
     }
+    private val approval by lazy { ChatApprovalCard(findViewById(R.id.approval), ::answerApproval) }
     private var stickToEnd = true
     private var items: List<AiChatItem> = emptyList()
     private var footers: Map<String, AnswerFooter> = emptyMap()
@@ -340,14 +341,17 @@ class AiChatActivity : AppCompatActivity() {
         val atEnd = stickToEnd || !list.canScrollVertically(1)
         rows = shown
         items = AiChatView.items(shown, running, live?.thinking == true)
+        // Waiting for the user, not thinking.
+        if (running && !live?.approvals.isNullOrEmpty()) items = items.filterNot { it is AiChatItem.Status }
         footers = AiChatView.footers(shown, running, ZoneId.systemDefault(), c.models)
         if (atEnd) adapter.notifyDataSetChanged() else keepPosition { adapter.notifyDataSetChanged() }
         if (rows.isEmpty()) {
             val hint = getString(R.string.aichat_start_hint, AiChatView.engineName(c.engine))
-            showStatus(if (c.engine == AiChatView.ENGINE_CODEX) getString(R.string.aichat_notice_codex) + "\n\n" + hint else hint)
+            showStatus((c.notice ?: getString(if (c.engine == AiChatView.ENGINE_CODEX) R.string.aichat_notice_codex else R.string.aichat_notice_claude)) + "\n\n" + hint)
         }
         else status.visibility = View.GONE
         starters.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
+        approval.show(live?.takeIf { running }?.approvals.orEmpty())
         if (atEnd && items.isNotEmpty()) {
             scrollToEnd()
             stickToEnd = false
@@ -536,6 +540,21 @@ class AiChatActivity : AppCompatActivity() {
                 if (which == 0) copy(m.text) else startEdit(m)
             }
             .show()
+    }
+
+    private fun answerApproval(id: String, approve: Boolean) {
+        val a = api ?: return
+        lifecycleScope.launch {
+            try {
+                a.answerAiChat(chatId, id, approve) // the live answer takes the card away
+            } catch (e: ApiException) {
+                Toast.makeText(this@AiChatActivity, e.message, Toast.LENGTH_LONG).show()
+                load()
+            } catch (e: IOException) {
+                Toast.makeText(this@AiChatActivity, getString(R.string.aichat_failed, e.message ?: ""), Toast.LENGTH_LONG).show()
+                approval.retry()
+            }
+        }
     }
 
     private fun stopAnswer() {
@@ -741,7 +760,7 @@ class AiChatActivity : AppCompatActivity() {
     /** A path or address in an answer: relative paths are inside the chat folder. */
     private fun openLink(link: String) = PcLinks.open(this, api, link, chat?.folder)
 
-    private fun pcPath(f: AiChatFile): String? = chat?.folder?.takeIf { it.isNotBlank() }?.let { PcPath.child(it, f.path.replace('/', '\\')) }
+    private fun pcPath(f: AiChatFile): String? = if (f.isAbsolute) f.path else chat?.folder?.takeIf { it.isNotBlank() }?.let { PcPath.child(it, f.path.replace('/', '\\')) }
 
     /** A card or thumbnail: the file in its viewer. */
     private fun openFile(f: AiChatFile) {
