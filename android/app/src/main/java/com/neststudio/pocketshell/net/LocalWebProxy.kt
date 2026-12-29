@@ -11,6 +11,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.security.SecureRandom
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 
 /**
  * HTTP proxy on 127.0.0.1 for the web view: every WebView connection (plain HTTP, or HTTPS / WebSocket through
@@ -40,7 +41,12 @@ class LocalWebProxy(private val tunnel: (String, Int) -> WebTunnel) {
                 } catch (e: IOException) {
                     break
                 }
-                pool.execute { serve(c) }
+                try {
+                    pool.execute { serve(c) }
+                } catch (e: RejectedExecutionException) {
+                    c.close() // stopping
+                    break
+                }
             }
         }
     }
@@ -96,19 +102,27 @@ class LocalWebProxy(private val tunnel: (String, Int) -> WebTunnel) {
         }
     }
 
+    // Threads here end by interrupt when the web view closes ([stop] → shutdownNow): every blocking call that can be
+    // interrupted (tunnel open / read / write) turns it into "connection ended", and work handed to the stopped pool
+    // (RejectedExecutionException) ends the connection, instead of an uncaught exception killing the app.
+
     /** WebView → PC on a pool thread, PC → WebView here, until either side ends. */
     private fun relay(input: InputStream, out: OutputStream, t: WebTunnel) {
-        val up = pool.submit {
-            val buf = ByteArray(32 * 1024)
-            try {
-                while (true) {
-                    val n = input.read(buf)
-                    if (n < 0 || !t.write(buf, 0, n)) break
+        val up = try {
+            pool.submit {
+                val buf = ByteArray(32 * 1024)
+                try {
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0 || !t.write(buf, 0, n)) break
+                    }
+                } catch (e: IOException) {
+                    // WebView closed the connection
                 }
-            } catch (e: IOException) {
-                // WebView closed the connection
+                t.close()
             }
-            t.close()
+        } catch (e: RejectedExecutionException) {
+            return // stopping: the caller closes the tunnel and the WebView's socket
         }
         try {
             while (true) {

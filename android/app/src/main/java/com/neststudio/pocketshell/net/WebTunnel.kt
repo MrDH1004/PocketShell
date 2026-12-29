@@ -9,6 +9,7 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -17,15 +18,23 @@ import java.util.concurrent.TimeUnit
  * A TCP connection the PC makes on the phone's behalf (`/ws/tunnel`, host ≥ 0.2.81), as blocking reads and writes
  * for the in-app web proxy. Bytes arrive in [read] in order; an empty array means the connection ended.
  */
-class WebTunnel private constructor() {
+class WebTunnel internal constructor() {
     private val incoming = LinkedBlockingQueue<ByteArray>()
     @Volatile private var socket: WebSocket? = null
     @Volatile private var ended = false
 
-    /** Next chunk from the site, or null when the connection ended. Blocks. */
+    /**
+     * Next chunk from the site, or null when the connection ended. Blocks. An interrupt (the web view closed, the
+     * proxy's threads stop) also ends it: the flag stays set for the caller, nothing is thrown.
+     */
     fun read(): ByteArray? {
         if (ended && incoming.isEmpty()) return null
-        val b = incoming.take()
+        val b = try {
+            incoming.take()
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            return null
+        }
         if (b.isEmpty()) {
             ended = true
             return null
@@ -36,7 +45,14 @@ class WebTunnel private constructor() {
     /** Sends to the site; false when the tunnel is gone. OkHttp queues up to 16 MB, so this throttles above 4 MB. */
     fun write(data: ByteArray, off: Int, len: Int): Boolean {
         val ws = socket ?: return false
-        while (ws.queueSize() > 4L * 1024 * 1024 && !ended) Thread.sleep(5)
+        while (ws.queueSize() > 4L * 1024 * 1024 && !ended) {
+            try {
+                Thread.sleep(5)
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt() // stopping: the tunnel is as good as gone
+                return false
+            }
+        }
         return ws.send(data.toByteString(off, len))
     }
 
@@ -93,7 +109,15 @@ class WebTunnel private constructor() {
                     }
                 })
                 t.socket = ws
-                if (!opened.await(20, TimeUnit.SECONDS)) {
+                val answered = try {
+                    opened.await(20, TimeUnit.SECONDS)
+                } catch (e: InterruptedException) {
+                    // The proxy is stopping (web view closed) while the PC is still connecting.
+                    ws.cancel()
+                    Thread.currentThread().interrupt()
+                    throw InterruptedIOException("web view closed")
+                }
+                if (!answered) {
                     ws.cancel()
                     lastError = "PC 응답 시간 초과"
                     continue
