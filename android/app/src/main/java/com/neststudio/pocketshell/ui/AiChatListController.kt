@@ -15,6 +15,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+import com.neststudio.pocketshell.PkshellApp
 import com.neststudio.pocketshell.R
 import com.neststudio.pocketshell.core.AiChat
 import com.neststudio.pocketshell.core.AiChatList
@@ -309,10 +310,11 @@ class AiChatListController(
 
 /** Chat actions shared by the list (long press) and the chat screen (⋮). */
 object AiChatActions {
-    /** An unused chat of the same kind is opened again: leaving one without asking does not pile up 새 챗 entries. */
+    /** An unused chat of the same kind (nothing being written in it) is opened again: leaving one without asking does not pile up 새 챗 entries. */
     suspend fun unusedOrNew(context: Context, a: ApiClient, engine: String, project: String?): String {
         val untitled = context.getString(R.string.aichat_new)
-        val unused = a.aiChats().chats.firstOrNull { it.count == 0 && it.engine == engine && it.project == project && !it.pinned && it.title == untitled }
+        val pcId = (context.applicationContext as PkshellApp).pairing()?.id.orEmpty()
+        val unused = a.aiChats().chats.firstOrNull { !ChatDrafts.has(context, pcId, it.id) && it.count == 0 && it.engine == engine && it.project == project && !it.pinned && it.title == untitled }
         return unused?.id ?: a.createAiChat(engine, project).id
     }
 
@@ -413,6 +415,7 @@ object AiChatActions {
                 activity.lifecycleScope.launch {
                     try {
                         a.deleteAiChat(id)
+                        ChatDrafts.chatDeleted(activity, (activity.application as PkshellApp).pairing()?.id.orEmpty(), id)
                         done()
                     } catch (e: IOException) {
                         Toast.makeText(activity, activity.getString(R.string.aichat_failed, e.message ?: ""), Toast.LENGTH_LONG).show()

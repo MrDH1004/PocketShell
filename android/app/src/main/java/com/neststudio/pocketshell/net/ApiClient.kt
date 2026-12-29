@@ -355,8 +355,9 @@ class ApiClient(
         com.neststudio.pocketshell.core.AiChatLive.parse(request("GET", "/api/chats/${q(id)}/live?since=$since"))
 
     /** Sends a question ([files] = attachments already uploaded, relative to the chat folder); sent once. */
-    suspend fun sendAiChat(id: String, text: String, files: List<String>): com.neststudio.pocketshell.core.AiChatLive {
-        val body = JSONObject().put("text", text).put("files", org.json.JSONArray(files))
+    /** [key]: the PC takes the same key only once. */
+    suspend fun sendAiChat(id: String, text: String, files: List<String>, key: String? = null): com.neststudio.pocketshell.core.AiChatLive {
+        val body = JSONObject().put("text", text).put("files", org.json.JSONArray(files)).putOpt("key", key)
         return com.neststudio.pocketshell.core.AiChatLive.parse(request("POST", "/api/chats/${q(id)}/send", body, once = true))
     }
 

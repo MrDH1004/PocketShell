@@ -115,7 +115,13 @@ object ChatWith {
     }
 
     /** Copies [item] into the chat's files folder [dir] on the PC; returns the names as attachments ("files/a.txt"). */
-    suspend fun copyIn(resolver: ContentResolver, api: ApiClient, dir: String, item: Item): List<String> = when (item) {
+    suspend fun copyIn(
+        resolver: ContentResolver, api: ApiClient, dir: String, item: Item,
+        /** For a file of the phone whose uri does not say it. */
+        name: String? = null,
+        /** Percent of a phone file sent. */
+        progress: ((Int) -> Unit)? = null,
+    ): List<String> = when (item) {
         is Item.PcFiles -> {
             // A file of this chat (from its folder or a card) is there already.
             val (here, others) = item.paths.partition { PcPath.parentOrTop(it).equals(dir, ignoreCase = true) }
@@ -128,22 +134,35 @@ object ChatWith {
         }
         is Item.Text -> listOf(api.uploadUnique(dir, ChatSource.fileName(item.prefix, "txt", LocalDateTime.now()), item.text.toByteArray(Charsets.UTF_8).toRequestBody(BINARY)))
         is Item.Bytes -> listOf(api.uploadUnique(dir, item.name, item.bytes.toRequestBody(BINARY)))
-        is Item.Phone -> item.uris.map { uri -> api.uploadUnique(dir, withContext(Dispatchers.IO) { displayName(resolver, uri) }, uriBody(resolver, uri)) }
+        is Item.Phone -> item.uris.map { uri -> api.uploadUnique(dir, name ?: withContext(Dispatchers.IO) { displayName(resolver, uri) }, uriBody(resolver, uri, progress)) }
         is Item.Link -> emptyList()
     }.map { "files/$it" }
 
     private val BINARY = "application/octet-stream".toMediaType()
 
     /** Streamed, so a large video is never held in memory; reopened when the upload is tried again. */
-    private fun uriBody(resolver: ContentResolver, uri: Uri): RequestBody = object : RequestBody() {
+    private fun uriBody(resolver: ContentResolver, uri: Uri, progress: ((Int) -> Unit)?): RequestBody = object : RequestBody() {
         override fun contentType() = BINARY
         override fun writeTo(sink: BufferedSink) {
             val input = resolver.openInputStream(uri) ?: throw IOException("파일을 열 수 없습니다")
-            input.source().use { sink.writeAll(it) }
+            val size = if (progress == null) 0 else resolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: 0
+            if (progress == null || size <= 0) return input.source().use { sink.writeAll(it) }
+            var sent = 0L
+            var told = -1
+            input.source().use { from ->
+                while (true) {
+                    val n = from.read(sink.buffer, 16 * 1024L)
+                    if (n < 0) break
+                    sink.emitCompleteSegments()
+                    sent += n
+                    val percent = (sent * 100 / size).toInt().coerceAtMost(100)
+                    if (percent != told) { told = percent; progress(percent) }
+                }
+            }
         }
     }
 
-    private fun displayName(resolver: ContentResolver, uri: Uri): String {
+    fun displayName(resolver: ContentResolver, uri: Uri): String {
         resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
             if (c.moveToFirst()) c.getString(0)?.let { return ChatSource.safeName(it) }
         }

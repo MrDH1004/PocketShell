@@ -55,6 +55,7 @@ public sealed partial class HostServer
     {
         public string? Text { get; set; }
         public List<string>? Files { get; set; }
+        public string? Key { get; set; }
     }
 
     private sealed class ChatUpdateRequest
@@ -188,7 +189,7 @@ public sealed partial class HostServer
             var req = await ReadBody<ChatSendRequest>(ctx);
             if (req == null) return Error(400, "요청 본문이 없습니다");
             if (_chats.Get(id) == null) return Error(404, "챗이 없습니다");
-            var (run, status, error) = _chatRunner.Start(id, req.Text ?? "", req.Files);
+            var (run, status, error) = _chatRunner.Start(id, req.Text ?? "", req.Files, key: req.Key);
             if (run == null) return Error(status, error ?? "보내지 못했습니다");
             return Json(run.Snapshot());
         });

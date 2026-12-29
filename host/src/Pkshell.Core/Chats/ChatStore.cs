@@ -38,6 +38,8 @@ public sealed class ChatMessage
     public string? Status { get; set; }
     /// <summary>Attachments of a user message, relative to the chat folder ("files/photo.jpg").</summary>
     public List<string>? Files { get; set; }
+    /// <summary>The phone's id of a user message: sent again after a lost connection, it is not asked twice.</summary>
+    public string? Key { get; set; }
     /// <summary>The model id an assistant message was answered with ("sonnet", a Codex slug); null = Codex default or older answers.</summary>
     public string? Model { get; set; }
     /// <summary>Files the AI created or changed for this answer (result cards); on the last assistant message of a run.</summary>

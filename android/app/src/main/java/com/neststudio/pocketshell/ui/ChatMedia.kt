@@ -92,7 +92,8 @@ class ChatMedia(
 
     private fun key(f: AiChatFile) = f.path + "|" + f.size
 
-    private fun show(v: ImageView, f: AiChatFile) {
+    /** The picture into [v], [size] dp high; an icon until it is there. */
+    fun show(v: ImageView, f: AiChatFile, size: Int = THUMB_DP) {
         val bitmap = thumbs.get(key(f))
         if (bitmap != null) {
             v.setPadding(0, 0, 0, 0)
@@ -100,7 +101,7 @@ class ChatMedia(
             v.setImageBitmap(bitmap)
             return
         }
-        val pad = dp(THUMB_DP / 2 - 14)
+        val pad = dp(size / 2 - 14)
         v.setPadding(pad, pad, pad, pad)
         v.imageTintList = android.content.res.ColorStateList.valueOf(color(R.color.text_muted))
         v.setImageResource(R.drawable.ic_image)
@@ -118,7 +119,7 @@ class ChatMedia(
             } finally {
                 loading -= k
             }
-            if (thumbs.get(k) != null) show(v, f)
+            if (thumbs.get(k) != null) show(v, f, size)
         }
     }
 

@@ -60,6 +60,35 @@ public class ChatFeatureTests : IDisposable
     }
 
     [Fact]
+    public async Task AQuestionSentAgainAfterALostConnectionIsAskedOnce()
+    {
+        var cli = new FakeCli();
+        var runner = new ChatRunner(_store, cli, Spec);
+        var chat = _store.Create(ChatEngines.Claude);
+        Directory.CreateDirectory(Path.Combine(_store.Folder(chat.Id)!, "files"));
+        File.WriteAllText(Path.Combine(_store.Folder(chat.Id)!, "files", "a.jpg"), "x");
+
+        var first = runner.Start(chat.Id, "", ["files/a.jpg"], key: "k1");
+        var twin = runner.Start(chat.Id, "", ["files/a.jpg"], key: "k1");
+        Assert.Equal(200, twin.Status);
+        await Done(first);
+        var late = runner.Start(chat.Id, "", ["files/a.jpg"], key: "k1");
+        Assert.Equal(200, late.Status);
+        Assert.False(late.Run!.Snapshot().Running);
+        Assert.Single(cli.Calls);
+        Assert.Single(_store.Get(chat.Id)!.Messages, m => m.Role == ChatRoles.User);
+
+        // A picture without words: the AI is told to answer, the user's bubble stays empty.
+        Assert.Contains("글 없이 파일만", cli.Calls[0].Stdin);
+        Assert.Equal("", _store.Get(chat.Id)!.Messages[0].Text);
+
+        await Done(runner.Start(chat.Id, "또", ["files/a.jpg"], key: "k2"));
+        Assert.Equal(2, cli.Calls.Count);
+        Assert.DoesNotContain("글 없이 파일만", cli.Calls[1].Stdin);
+        Assert.Equal(400, runner.Start(chat.Id, "x", null, key: new string('k', 65)).Status);
+    }
+
+    [Fact]
     public async Task EditResumesClaudeAtTheAnswerBeforeAndKeepsTheOldVersion()
     {
         var (runner, cli, chat) = await TwoTurns();

@@ -30,6 +30,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.widget.doAfterTextChanged
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -46,6 +47,7 @@ import com.neststudio.pocketshell.core.AiChatOption
 import com.neststudio.pocketshell.core.AiChatView
 import com.neststudio.pocketshell.core.AnswerFooter
 import com.neststudio.pocketshell.core.ChatMessage
+import com.neststudio.pocketshell.core.DraftRules
 import com.neststudio.pocketshell.core.OutboxRules
 import com.neststudio.pocketshell.core.PcPath
 import com.neststudio.pocketshell.core.SpeechText
@@ -84,18 +86,19 @@ class AiChatActivity : AppCompatActivity() {
     private lateinit var status: TextView
     private lateinit var input: EditText
     private lateinit var send: ImageButton
-    private lateinit var attachInfo: TextView
     private val adapter = Adapter()
     private var chat: AiChat? = null
     private var live: AiChatLive? = null
     private var rows: List<AiChatMessage> = emptyList()
     private var liveJob: Job? = null
     private var sending = false
-    /** Uploaded attachments waiting for the next send (relative to the chat folder: "files/a.jpg"). */
-    private val attached = ArrayList<String>()
-    /** The question being edited: sending replaces it and what came after ([draft] comes back on cancel). */
+    /** The question being written: text and attachments, kept until it is sent ([ChatDrafts]). */
+    private val written by lazy { ChatDrafts.of(this, pcId, chatId) }
+    /** The question being edited: sending replaces it and what came after ([written] comes back on cancel). */
     private var editing: AiChatMessage? = null
-    private var draft: Pair<String, List<String>>? = null
+    private var edited: ChatDraft? = null
+    private val draft: ChatDraft get() = edited ?: written
+    private val strip by lazy { AttachStrip(this, findViewById(R.id.attachStrip), media, ::openFile) }
     private lateinit var editInfo: TextView
     private lateinit var starters: LinearLayout
     private var photo: File? = null
@@ -142,25 +145,28 @@ class AiChatActivity : AppCompatActivity() {
     private val api: ApiClient? get() = (application as PkshellApp).api()
 
     private val pickImages = registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_ATTACH)) { uris ->
-        if (uris.isNotEmpty()) upload(uris)
+        attach(uris)
     }
     private val pickFiles = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isNotEmpty()) upload(uris.take(MAX_ATTACH))
+        attach(uris)
     }
     private val takePhoto = registerForActivityResult(ActivityResultContracts.TakePicture()) { taken ->
         val file = photo
         photo = null
         if (file == null) return@registerForActivityResult
-        if (taken) upload(listOf(Uri.fromFile(file))) { file.delete() } else file.delete()
+        if (taken) attach(listOf(Uri.fromFile(file)), camera = true) else file.delete()
     }
     private val cameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) openCamera() else Toast.makeText(this, R.string.aichat_no_camera, Toast.LENGTH_LONG).show()
     }
     private val pickPc = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         val paths = r.data?.getStringArrayListExtra(FileBrowserActivity.RESULT_FILES).orEmpty()
-        if (paths.isNotEmpty()) attach(ChatWith.Item.PcFiles(paths)) else suggested = null
+        val fit = fitting(paths)
+        if (fit.isEmpty()) return@registerForActivityResult
+        suggest() // before the upload: it goes along
+        draft.addPc(fit)
     }
-    /** A starter's question, put in once its file is attached. */
+    /** A starter's question (string id), put in once its file is picked. */
     private var suggested: Int? = null
     private var save: AiChatFile? = null
     private val saveFile = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
@@ -194,7 +200,6 @@ class AiChatActivity : AppCompatActivity() {
         status = findViewById(R.id.chatStatus)
         input = findViewById(R.id.chatInput)
         send = findViewById(R.id.chatSend)
-        attachInfo = findViewById(R.id.attachInfo)
         editInfo = findViewById(R.id.editInfo)
         starters = findViewById(R.id.chatStarters)
         editInfo.setOnClickListener { endEdit(restore = true) }
@@ -227,28 +232,45 @@ class AiChatActivity : AppCompatActivity() {
         })
         send.setOnClickListener { if (live?.running == true) stopAnswer() else sendTyped() }
         findViewById<View>(R.id.attachButton).setOnClickListener { chooseAttach() }
-        attachInfo.setOnClickListener { clearAttachments() }
         dictation = VoiceDictation(this, findViewById(R.id.voiceButton), toolbar) { insertText(it) }
         findViewById<View>(R.id.voiceButton).setOnClickListener { onVoiceButton() }
         buildStarters()
-        // "이것으로 챗": already in the chat's files, waiting for the question. A recreated screen keeps its own list.
-        attached += savedInstanceState?.getStringArrayList(STATE_ATTACHED) ?: intent.getStringArrayListExtra(EXTRA_FILES).orEmpty()
         photo = savedInstanceState?.getString(STATE_PHOTO)?.let(::File)
-        if (savedInstanceState == null) intent.getStringExtra(EXTRA_TEXT)?.let { input.setText(it); input.append("\n") }
-        showAttached()
+        suggested = savedInstanceState?.getInt(STATE_SUGGESTED)?.takeIf { it != 0 }
+        // The draft keeps the text, also when Android ends the app.
+        input.isSaveEnabled = false
+        if (savedInstanceState == null) {
+            // "이것으로 챗": already in the chat's files, waiting for the question.
+            intent.getStringArrayListExtra(EXTRA_FILES)?.let { written.addReady(it) }
+            intent.getStringExtra(EXTRA_TEXT)?.let { written.text = listOf(written.text.trimEnd(), it).filter(String::isNotEmpty).joinToString("\n") + "\n" }
+        }
+        input.setText(written.text)
+        input.setSelection(input.length())
+        val saveText = Runnable { written.save() }
+        input.doAfterTextChanged {
+            if (edited != null) return@doAfterTextChanged
+            written.text = it?.toString().orEmpty()
+            input.removeCallbacks(saveText)
+            input.postDelayed(saveText, SAVE_TEXT_MS)
+        }
         // Opened to ask about something: straight to the question.
         if (savedInstanceState == null && intent.hasExtra(EXTRA_FILES)) input.postDelayed({ if (!isFinishing) showKeyboard() }, 300)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        // A question being edited is not kept: its files must not turn into attachments of a new one.
-        if (editing == null) outState.putStringArrayList(STATE_ATTACHED, ArrayList(attached))
+        suggested?.let { outState.putInt(STATE_SUGGESTED, it) }
         photo?.let { outState.putString(STATE_PHOTO, it.path) }
     }
 
     override fun onResume() {
         super.onResume()
+        written.onSent = {
+            stickToEnd = true
+            load()
+        }
+        listen(draft)
+        written.retryNow()
         load()
         // Looking at the chat: its "answer finished" notification is not needed.
         Foreground.enter(pcId, AgentWatchService.CHAT_PREFIX + chatId)
@@ -259,6 +281,13 @@ class AiChatActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
+        written.save()
+        // An upload goes on without the screen.
+        for (d in listOfNotNull(written, edited)) {
+            d.onChange = null
+            d.onError = null
+            d.onSent = null
+        }
         // The PC keeps answering and saves the result; coming back shows it.
         liveJob?.cancel()
         liveJob = null
@@ -268,6 +297,7 @@ class AiChatActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        edited?.discard()
         dictation?.release()
         reader.release()
         super.onDestroy()
@@ -285,6 +315,7 @@ class AiChatActivity : AppCompatActivity() {
                 if (c.live?.running == true) follow(c.live.rev)
             } catch (e: ApiException) {
                 if (e.code == 404) {
+                    ChatDrafts.chatDeleted(this@AiChatActivity, pcId, chatId)
                     Toast.makeText(this@AiChatActivity, e.message, Toast.LENGTH_LONG).show()
                     finish()
                 } else showStatus(getString(R.string.aichat_load_failed, e.message))
@@ -429,23 +460,46 @@ class AiChatActivity : AppCompatActivity() {
     private fun sendTyped() {
         if (sending) return
         val text = input.text.toString().trim()
-        val files = attached.toList()
-        if (text.isEmpty() && files.isEmpty()) return
+        val going = draft
+        when (DraftRules.check(text, going.open, listOf(getString(R.string.aichat_draft_web), getString(R.string.aichat_draft_doc)),
+            listOf(getString(R.string.aichat_draft_photo), getString(R.string.aichat_draft_pc)))) {
+            DraftRules.Send.NOTHING -> return
+            DraftRules.Send.FAILED -> return Toast.makeText(this, R.string.aichat_attach_failed, Toast.LENGTH_LONG).show()
+            DraftRules.Send.NEEDS_TEXT -> {
+                Toast.makeText(this, R.string.aichat_starter_text, Toast.LENGTH_LONG).show()
+                input.setSelection(input.length())
+                return showKeyboard()
+            }
+            DraftRules.Send.NEEDS_FILE -> {
+                Toast.makeText(this, R.string.aichat_starter_file, Toast.LENGTH_LONG).show()
+                return chooseAttach()
+            }
+            DraftRules.Send.UPLOADING -> {
+                going.sendWhenReady = true // the draft sends it, for an edit draftChanged
+                return strip.show(going)
+            }
+            DraftRules.Send.OK -> Unit
+        }
+        if (editing == null && going.open.isNotEmpty()) {
+            going.sendWhenReady = true
+            return going.advance()
+        }
+        val files = going.files.mapNotNull { it.path }
         val a = api
         val pcId = (application as PkshellApp).pairing()?.id
         if (a == null || pcId == null) return
         sending = true
         send.isEnabled = false
         editing?.let { return redo(a, it.id, text, files) }
+        going.paused = true
         lifecycleScope.launch {
             try {
-                val l = a.sendAiChat(chatId, text, files)
-                input.setText("")
-                clearAttachments()
+                val l = a.sendAiChat(chatId, text, emptyList())
+                if (input.text.toString().trim() == text) input.setText("")
                 chat = chat?.let { c ->
                     c.copy(
                         title = c.title.ifBlank { AiChatView.titleFrom(text) },
-                        messages = c.messages + AiChatMessage("${AiChatView.LOCAL}${System.currentTimeMillis()}", ChatMessage.ROLE_USER, text, null, files),
+                        messages = c.messages + AiChatMessage("${AiChatView.LOCAL}${System.currentTimeMillis()}", ChatMessage.ROLE_USER, text, null, emptyList()),
                     )
                 }
                 live = l
@@ -456,7 +510,7 @@ class AiChatActivity : AppCompatActivity() {
                 Toast.makeText(this@AiChatActivity, if (e.code == 409) getString(R.string.aichat_busy) else getString(R.string.aichat_send_failed, e.message), Toast.LENGTH_LONG).show()
             } catch (e: IOException) {
                 // Never reached the PC: the outbox sends it once the PC is back. Cut off after connecting: say so only.
-                if (OutboxRules.undelivered(e) && files.isEmpty()) {
+                if (OutboxRules.undelivered(e)) {
                     OutboxStore.enqueueChat(this@AiChatActivity, pcId, chatId, chat?.title.orEmpty(), text)
                     input.setText("")
                     Toast.makeText(this@AiChatActivity, R.string.outbox_queued, Toast.LENGTH_LONG).show()
@@ -468,6 +522,8 @@ class AiChatActivity : AppCompatActivity() {
             } finally {
                 sending = false
                 send.isEnabled = true
+                going.paused = false
+                going.advance()
             }
         }
     }
@@ -499,29 +555,51 @@ class AiChatActivity : AppCompatActivity() {
 
     /** The question goes back into the message field with its attachments. */
     private fun startEdit(m: AiChatMessage) {
-        if (editing == null) draft = input.text.toString() to attached.toList()
+        edited?.discard()
         editing = m
         editInfo.visibility = View.VISIBLE
-        setInput(m.text, m.files)
+        use(ChatDrafts.temporary(this, pcId, chatId).apply { addReady(m.files) }, m.text)
         showKeyboard()
     }
 
     private fun endEdit(restore: Boolean) {
         editing = null
         editInfo.visibility = View.GONE
-        val (text, files) = draft ?: ("" to emptyList())
-        draft = null
+        edited?.discard()
         // Sent: what was being written before the edit comes back too, so nothing is lost.
-        setInput(text, files)
+        use(null, written.text)
         if (restore) hideKeyboard()
     }
 
-    private fun setInput(text: String, files: List<String>) {
+    /** Shows [edit], or [written] for null, in the message field and the strip above it. */
+    private fun use(edit: ChatDraft?, text: String) {
+        written.onChange = null
+        edited = edit
+        strip.reset()
         input.setText(text)
         input.setSelection(input.length())
-        attached.clear()
-        attached += files
-        showAttached()
+        listen(draft)
+    }
+
+    private fun listen(d: ChatDraft) {
+        d.onChange = ::draftChanged
+        d.onError = { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
+        draftChanged()
+    }
+
+    private fun draftChanged() {
+        val d = draft
+        // Text taken along by a question on its way, or given back.
+        if (d === written && input.text.toString() != d.text) {
+            input.setText(d.text)
+            input.setSelection(input.length())
+        }
+        // 보내기 was pressed during the upload of an edited question, and everything is there now.
+        if (d === edited && d.sendWhenReady && d.files.all { it.ready } && !sending) {
+            d.sendWhenReady = false
+            if (d.files.isNotEmpty()) sendTyped()
+        }
+        strip.show(d)
     }
 
     private fun showKeyboard() {
@@ -769,9 +847,11 @@ class AiChatActivity : AppCompatActivity() {
     }
 
     private fun fileActions(f: AiChatFile) {
+        // A picture sent without words has no text to press for 질문 편집.
+        val question = chat?.takeIf { it.extended && live?.running != true }?.messages?.lastOrNull { it.isUser && it.text.isBlank() && f.path in it.files }
         AlertDialog.Builder(this)
             .setTitle(f.name)
-            .setItems(arrayOf(getString(R.string.aichat_file_open), getString(R.string.files_download), getString(R.string.aichat_file_share))) { _, which ->
+            .setItems(arrayOf(getString(R.string.aichat_file_open), getString(R.string.files_download), getString(R.string.aichat_file_share)) + listOfNotNull(question?.let { getString(R.string.aichat_edit) })) { _, which ->
                 when (which) {
                     0 -> openFile(f)
                     1 -> {
@@ -779,7 +859,8 @@ class AiChatActivity : AppCompatActivity() {
                         TailscaleControl.holdForPicker()
                         saveFile.launch(f.name)
                     }
-                    else -> shareFile(f)
+                    2 -> shareFile(f)
+                    else -> startEdit(question!!)
                 }
             }
             .show()
@@ -889,69 +970,37 @@ class AiChatActivity : AppCompatActivity() {
         }
     }
 
-    /** Uploads the picked files into the chat's files folder; they go with the next message. */
-    private fun upload(uris: List<Uri>, done: () -> Unit = {}) {
+    /** Picked files show up at once and go up to the PC by themselves; the draft sends them once they are there. */
+    private fun attach(uris: List<Uri>, camera: Boolean = false) {
+        val fit = fitting(uris)
+        if (fit.isEmpty()) return
+        val d = draft
+        suggest() // before the upload: it goes along
         lifecycleScope.launch {
-            for ((i, uri) in uris.withIndex()) {
-                attachInfo.text = getString(R.string.aichat_uploading, i + 1, uris.size)
-                attachInfo.visibility = View.VISIBLE
-                if (!copyIn(ChatWith.Item.Phone(listOf(uri)))) break
+            try {
+                d.addPhone(fit, camera)
+            } catch (e: SecurityException) {
+                Toast.makeText(this@AiChatActivity, getString(R.string.aichat_upload_failed, e.message.orEmpty()), Toast.LENGTH_LONG).show()
             }
-            attachedNow()
-            done()
         }
     }
 
-    /** Files on the PC: copied there, nothing goes through the phone. */
-    private fun attach(item: ChatWith.Item) {
-        lifecycleScope.launch {
-            attachInfo.setText(R.string.chatwith_copying)
-            attachInfo.visibility = View.VISIBLE
-            copyIn(item)
-            attachedNow()
-        }
+    /** As many of [picked] as still fit into one question. */
+    private fun <T> fitting(picked: List<T>): List<T> {
+        if (picked.isEmpty()) suggested = null
+        val fit = picked.take((MAX_ATTACH - draft.open.size).coerceAtLeast(0))
+        if (fit.size < picked.size) Toast.makeText(this, getString(R.string.aichat_attach_max, MAX_ATTACH), Toast.LENGTH_LONG).show()
+        return fit
     }
 
-    private suspend fun copyIn(item: ChatWith.Item): Boolean {
-        val a = api ?: return false
-        try {
-            // Back from the camera in a recreated screen, the chat may not be loaded yet.
-            val folder = (chat ?: a.aiChat(chatId)).folder
-            attached += ChatWith.copyIn(contentResolver, a, PcPath.child(folder, "files"), item)
-            return true
-        } catch (e: IOException) {
-            Toast.makeText(this, getString(R.string.aichat_upload_failed, e.message ?: e.javaClass.simpleName), Toast.LENGTH_LONG).show()
-        } catch (e: SecurityException) {
-            Toast.makeText(this, getString(R.string.aichat_upload_failed, e.message.orEmpty()), Toast.LENGTH_LONG).show()
-        } catch (e: JSONException) {
-            Toast.makeText(this, R.string.aichat_old_host, Toast.LENGTH_LONG).show()
-        }
-        return false
-    }
-
-    /** Shows what is attached; a starter's question goes into the empty message field. */
-    private fun attachedNow() {
-        showAttached()
+    /** A starter's question goes into the empty message field. */
+    private fun suggest() {
         val text = suggested ?: return
         suggested = null
-        if (attached.isNotEmpty() && input.text.isBlank()) {
+        if (input.text.isBlank()) {
             input.setText(text)
             input.setSelection(input.length())
         }
-    }
-
-    private fun showAttached() {
-        if (attached.isEmpty()) {
-            attachInfo.visibility = View.GONE
-            return
-        }
-        attachInfo.text = getString(R.string.aichat_attached, attached.size) + "\n" + AiChatView.attachLine(attached)
-        attachInfo.visibility = View.VISIBLE
-    }
-
-    private fun clearAttachments() {
-        attached.clear()
-        showAttached()
     }
 
     private fun insertText(text: String) {
@@ -1200,12 +1249,13 @@ class AiChatActivity : AppCompatActivity() {
         private const val EXTRA_FILES = "files"
         private const val EXTRA_TEXT = "text"
         const val EXTRA_PC_ID = "pcId"
-        private const val STATE_ATTACHED = "attached"
+        private const val STATE_SUGGESTED = "suggested"
         private const val STATE_PHOTO = "photo"
         /** Must match file_paths.xml. */
         private const val PHOTO_DIR = "photos"
         private const val PHOTO_KEEP_MS = 24 * 3_600_000L
         private const val RETRY_MS = 2000L
+        private const val SAVE_TEXT_MS = 1000L
         private const val SCROLL_TO_END_PX = 1_000_000
         private const val MAX_ATTACH = 10
 

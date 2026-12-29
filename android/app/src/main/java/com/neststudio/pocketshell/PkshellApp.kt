@@ -26,6 +26,7 @@ class PkshellApp : Application() {
         }
         ApiClient.networkSettling = { com.neststudio.pocketshell.net.TailscaleControl.settling() }
         logNetworkAndScreen()
+        com.neststudio.pocketshell.ui.ChatDrafts.resume(this)
         val prefs = com.neststudio.pocketshell.data.UiPrefs(this)
         registerActivityLifecycleCallbacks(com.neststudio.pocketshell.net.TailscaleControl(this) { prefs.tailscaleAuto })
     }
