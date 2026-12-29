@@ -68,6 +68,77 @@ class HtmlPageTest {
         for (n in listOf(".env", "a.json", "a.txt", "id_rsa", "a.pdf", "a.js.map", "a.sqlite", "a.key", "a.xml")) assertNull(n, HtmlPage.mime(n))
     }
 
+    private val opened = "E:\\proj\\report\\x.html"
+    private fun reads(p: String, page: String = opened) = HtmlPage.mayRead(p, page)
+
+    @Test
+    fun scriptsReadDataFilesBesideTheOpenedPage() {
+        for (n in listOf("data.json", "DATA.JSON", "a.geojson", "a.jsonl", "a.ndjson", "표 1.csv", "a.tsv", "data\\deep\\매출.json",
+            "keywords.json", "keyboard.json", "authors.json", "monkeys.csv", "app-config.json", "report.v2.json"))
+            assertTrue(n, reads("E:\\proj\\report\\$n"))
+        assertTrue(reads("e:\\PROJ\\Report\\data.json"))
+        assertTrue(reads("\\\\nas\\share\\a\\d\\x.json", "\\\\nas\\share\\a\\x.html"))
+    }
+
+    @Test
+    fun scriptsReadNothingElse() {
+        for (n in listOf("a.txt", "a.env", "a.xml", "a.js", "a.html", "a.png", "a.yaml", "a.json5", "json", "a.json.txt", "a.sqlite", "a.pem"))
+            assertFalse(n, reads("E:\\proj\\report\\$n"))
+        for (p in listOf("E:\\proj\\up.json", "E:\\up.json", "E:\\proj\\report2\\a.json", "E:\\proj\\report\\..\\up.json", "D:\\proj\\report\\a.json",
+            "\\\\nas\\share\\a.json", "\\\\?\\E:\\proj\\report\\a.json", "\\\\nas\\report\\a.json"))
+            assertFalse(p, reads(p))
+        for (n in listOf("x.json::\$DATA", "x.json:s.json", "x.json.", "x.json ", "d.\\x.json", "d \\x.json", "...\\x.json", "CREDEN~1.CSV", "NODE_M~1\\x.json", "GIT~1\\x.json"))
+            assertFalse(n, reads("E:\\proj\\report\\$n"))
+    }
+
+    @Test
+    fun hiddenAndSecretNamesAreNotRead() {
+        for (n in listOf(".hidden.json", ".git\\x.json", ".vscode\\settings.json", "sub\\.d\\x.json", "node_modules\\a\\package.json", "Node_Modules\\x.json",
+            "credentials.json", "CREDENTIALS.JSON", "aws-Credential.csv", "client_secret_1.json", "my.secrets.json", "tokens.json", "auth.json", "oauth2.json",
+            "authorization.json", "passwords.csv", "pass-word.csv", "passwd.json", "key.json", "apiKey.json", "keys\\a.json", "secret\\a.json", "keywordkey.json",
+            "service-account.json", "serviceAccount.json", "service_account_x.json", "config.json", "Config.JSON", "appsettings.Development.json", "local.settings.json",
+            "settings.local.json", "google-services.json", "firebase-adminsdk-x.json", "claude_desktop_config.json", "mcp.json", "비밀번호.csv", "\uFF4B\uFF45\uFF59.json"))
+            assertFalse(n, reads("E:\\proj\\report\\$n"))
+        assertFalse(reads("E:\\proj\\.cache\\a.json", "E:\\proj\\.cache\\x.html")) // the page itself in a hidden folder
+    }
+
+    @Test
+    fun broadFoldersGiveOnlyTheFilesBesideThePage() {
+        for (d in listOf("E:\\", "C:\\Users\\", "C:\\Users\\me\\", "C:\\Users\\me\\Desktop\\", "C:\\Users\\me\\DOCUMENTS\\", "C:\\Users\\me\\Downloads\\",
+            "C:\\Users\\me\\OneDrive - Corp\\", "C:\\Users\\me\\OneDrive\\바탕 화면\\", "D:\\Downloads\\", "\\\\nas\\share\\")) {
+            assertTrue(d, reads(d + "a.json", d + "x.html"))
+            assertFalse(d, reads(d + "sub\\a.json", d + "x.html"))
+            assertFalse(d, reads(d + "credentials.json", d + "x.html"))
+        }
+        assertTrue(reads("C:\\Users\\me\\Downloads\\site\\d\\a.json", "C:\\Users\\me\\Downloads\\site\\x.html"))
+    }
+
+    @Test
+    fun dataAddressesAreDecodedBeforeTheRule() {
+        val r = HtmlPage.root(opened)
+        fun ok(ref: String) = HtmlPage.resolve(HtmlPage.ORIGIN + ref, r)?.let { reads(it) } ?: false
+        assertTrue(ok("report/data.json?t=1"))
+        assertTrue(ok("report/%EB%A7%A4%EC%B6%9C.json"))
+        for (u in listOf("up.json", "report/%2e%2e/up.json", "report/..%2Fup.json", "report/..%5Cup.json", "report/%63redentials.json", "report/%2Egit/x.json",
+            "report/x.json::\$DATA", "report/x.json%3A%3A\$DATA", "report/x.json%20", "report/x.json%2E", "report/x.json%00.json", "report/%252e%252e/up.json.txt",
+            "report/", "report", "/nas/share/a.json", "report/x.txt%23.js")) assertFalse(u, ok(u))
+    }
+
+    /** The rule takes the tapped file: a page deeper in the tree, or one folder up, reads the same files as before. */
+    @Test
+    fun followingALinkDoesNotMoveTheRule() {
+        val r = HtmlPage.root(opened)
+        assertEquals(PageLink.Page("E:\\proj\\other.html"), HtmlPage.classify(o + "other.html", r))
+        assertFalse(reads("E:\\proj\\other.json"))
+        assertTrue(reads("E:\\proj\\report\\data.json"))
+    }
+
+    @Test
+    fun onlyPublicFileHostsAreStaticCdns() {
+        for (h in listOf("cdn.jsdelivr.net", "UNPKG.com", "fonts.gstatic.com")) assertTrue(h, HtmlPage.isStaticCdn(h))
+        for (h in listOf(null, "", "example.com", "evil.cdn.jsdelivr.net", "cdn.jsdelivr.net.evil.com", "storage.googleapis.com")) assertFalse("$h", HtmlPage.isStaticCdn(h))
+    }
+
     @Test
     fun charsetFromMarkDeclarationOrBytes() {
         val cp949 = Charset.forName("x-windows-949")

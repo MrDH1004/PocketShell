@@ -24,7 +24,8 @@ sealed interface PageLink {
 /**
  * Rules of the HTML viewer (HtmlViewerActivity). A PC page is shown on a made-up origin whose "/" is [root]; only these
  * functions turn an address of that origin into a PC path. The pages are untrusted: they get an opaque origin ([CSP]
- * `sandbox` without `allow-same-origin`), so scripts can show files of the folder but never read their bytes.
+ * `sandbox` without `allow-same-origin`), so scripts can show files of the folder but not read their bytes. The one
+ * exception is data files next to the opened page ([mayRead], 0.2.215+).
  */
 object HtmlPage {
     /** `.invalid` never resolves (RFC 2606): a request that slipped past the viewer would go nowhere. */
@@ -53,6 +54,37 @@ object HtmlPage {
         "wav" to "audio/wav", "ogg" to "audio/ogg",
     )
 
+    /** Files a script may read (fetch / XHR) where [mayRead] allows it. */
+    private val DATA = mapOf(
+        "json" to "application/json", "geojson" to "application/geo+json", "jsonl" to "application/x-ndjson",
+        "ndjson" to "application/x-ndjson", "csv" to "text/csv", "tsv" to "text/tab-separated-values",
+    )
+
+    /** Folders where unrelated things pile up: a page there reads data files beside it, not in subfolders. */
+    private val PILES = setOf(
+        "desktop", "documents", "my documents", "downloads", "pictures", "music", "videos", "appdata", "temp", "tmp",
+        "바탕 화면", "문서", "내 문서", "다운로드", "사진", "음악", "동영상",
+    )
+
+    /** Harmless words around "key" and "auth", taken out before [SECRET] looks. */
+    private val HARMLESS = Regex("keyword|keyboard|keyframe|keynote|monkey|turkey|hockey|author(?!i)")
+    private val SECRET = Regex(
+        "credential|secret|token|auth|pass[^a-z0-9]*(w|phrase|code)|pwd|key|jwt|cookie|service[^a-z0-9]*account|비밀|암호|토큰|인증|" +
+            // Settings files that usually hold keys or connection strings.
+            "^config\\.json$|appsettings|launchsettings|local[^a-z0-9]*settings|settings[^a-z0-9]*local|google[^a-z0-9]*services|" +
+            "firebase|adminsdk|tfvars|mcp|claude_desktop_config",
+    )
+    private val SHORT_NAME = Regex("~\\d")
+
+    /** Hosts that only hand out public files: still reachable once a page has read PC data ([isStaticCdn]). */
+    private val CDN = setOf(
+        "cdn.jsdelivr.net", "fastly.jsdelivr.net", "unpkg.com", "cdnjs.cloudflare.com", "ajax.googleapis.com",
+        "fonts.googleapis.com", "fonts.gstatic.com", "www.gstatic.com", "code.jquery.com", "ajax.aspnetcdn.com",
+        "maxcdn.bootstrapcdn.com", "stackpath.bootstrapcdn.com", "netdna.bootstrapcdn.com", "use.fontawesome.com",
+        "cdn.tailwindcss.com", "cdn.plot.ly", "d3js.org", "cdn.datatables.net", "code.highcharts.com", "cdn.amcharts.com",
+        "tile.openstreetmap.org", "a.tile.openstreetmap.org", "b.tile.openstreetmap.org", "c.tile.openstreetmap.org",
+    )
+
     /** Names of the Korean Windows encoding that browsers do not know themselves. */
     private val CP949 = setOf("cp949", "ms949", "uhc", "x-windows-949", "euckr", "euc_kr")
     private val META_CHARSET = Regex("""<meta[^>]*?charset\s*=\s*["']?\s*([A-Za-z0-9_\-]+)""", RegexOption.IGNORE_CASE)
@@ -61,6 +93,31 @@ object HtmlPage {
     fun isPage(name: String): Boolean = mime(name) == "text/html"
 
     fun mime(name: String): String? = MIME[FilePreview.extension(name)]
+
+    fun dataMime(name: String): String? = DATA[FilePreview.extension(name)]
+
+    /**
+     * May scripts read the PC file [path]? Only data files in the folder of [opened] (the file the user tapped, not a page
+     * reached by a link) or below it; only beside it in a broad folder. Hidden files, `node_modules` and names that
+     * suggest secrets are refused, and so are 8.3 short names (`CREDEN~1`), which would hide such a name.
+     */
+    fun mayRead(path: String, opened: String): Boolean {
+        val folder = PcPath.parentOrTop(opened)
+        if (dataMime(path) == null || folder.isEmpty() || !PcPath.inside(path, folder)) return false
+        val parts = PcPath.relative(path, folder).split('\\')
+        if (parts.any { !plainName(it) || SHORT_NAME.containsMatchIn(it) || suggestsSecret(it) }) return false
+        if ((folder.split('\\') + parts).any { it.startsWith('.') || it.equals("node_modules", ignoreCase = true) }) return false
+        return parts.size == 1 || !(isBroad(folder) || isPile(PcPath.name(folder)))
+    }
+
+    private fun isPile(name: String) = name.lowercase(Locale.ROOT).let { it in PILES || it.startsWith("onedrive") }
+
+    private fun suggestsSecret(name: String): Boolean {
+        val plain = java.text.Normalizer.normalize(name, java.text.Normalizer.Form.NFKC).lowercase(Locale.ROOT)
+        return SECRET.containsMatchIn(plain.replace(HARMLESS, " "))
+    }
+
+    fun isStaticCdn(host: String?): Boolean = host?.lowercase(Locale.ROOT) in CDN
 
     fun isFont(mime: String): Boolean = mime.startsWith("font/")
 

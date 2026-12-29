@@ -56,7 +56,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * An HTML file of the PC as a page (0.2.214+). The page is untrusted and may use the internet, so it gets an opaque origin:
- * its scripts can show, but never read, the PC's files ([HtmlPage]). The app itself fetches those files (the device token
+ * its scripts can show the PC's files but read only data files beside it ([HtmlPage.mayRead]). The app itself fetches those files (the device token
  * stays in [ApiClient]); there is no JavaScript bridge. Cookies and storage are apart from the 로컬창 (own WebView profile).
  */
 class HtmlViewerActivity : AppCompatActivity() {
@@ -77,6 +77,12 @@ class HtmlViewerActivity : AppCompatActivity() {
 
     /** Behind another screen (e.g. the 로컬창, whose proxy covers every WebView): the page gets nothing. */
     @Volatile private var stopped = false
+
+    /**
+     * Set once PC data was handed to a script, for as long as this screen is open (`window.name` outlives a page). From then
+     * on only public CDNs are reachable, so the page can not simply send the data to a server of its own.
+     */
+    @Volatile private var dataRead = false
 
     private val save = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if (uri != null) FileTransfers.download(this, api, shownPath(), uri, PcPath.name(shownPath()))
@@ -245,9 +251,14 @@ class HtmlViewerActivity : AppCompatActivity() {
             val url = request.url.toString()
             if (!url.startsWith(HtmlPage.ORIGIN)) {
                 // Other sites (CDN scripts, fonts, images) load directly, over https, and never as the page itself.
-                return if (request.isForMainFrame || request.url.scheme == "http") refused() else null
+                return when {
+                    request.isForMainFrame || request.url.scheme == "http" -> refused()
+                    dataRead && request.url.scheme == "https" && !HtmlPage.isStaticCdn(request.url.host) -> refused()
+                    else -> null
+                }
             }
             val path = HtmlPage.resolve(url, root)
+            if (path != null && !request.isForMainFrame && HtmlPage.dataMime(path) != null) return data(path, request.method)
             val mime = path?.let { HtmlPage.mime(it) }
             if (path == null || mime == null || request.method != "GET" || (request.isForMainFrame && !HtmlPage.isPage(path))) {
                 Log.w(TAG, "refused ${request.method}")
@@ -281,8 +292,40 @@ class HtmlViewerActivity : AppCompatActivity() {
         }
     }
 
+    /** A data file for a script; refused or missing, the page's fetch / XHR simply fails. */
+    private fun data(path: String, method: String): WebResourceResponse {
+        if (!HtmlPage.mayRead(path, first) || (method != "GET" && method != "HEAD")) {
+            Log.w(TAG, "refused data")
+            return refused()
+        }
+        return try {
+            val bytes = fetch(path) { it.readBytes() }
+            val mime = HtmlPage.dataMime(path)!!
+            dataRead = true
+            // "null" is the origin of the sandboxed page itself.
+            WebResourceResponse(mime, HtmlPage.charset(bytes, mime), 200, "OK", mapOf("Access-Control-Allow-Origin" to "null",
+                "X-Content-Type-Options" to "nosniff", "Cache-Control" to "no-store"),
+                (if (method == "HEAD") ByteArray(0) else bytes).inputStream())
+        } catch (e: IOException) {
+            Log.w(TAG, "data failed: ${e.javaClass.simpleName}")
+            refused()
+        } catch (e: CancellationException) {
+            refused()
+        } catch (e: OutOfMemoryError) {
+            refused()
+        }
+    }
+
+    private fun load(path: String, mime: String): WebResourceResponse = fetch(path) { tmp ->
+        if (HtmlPage.isPage(path)) sizes[path] = tmp.length()
+        if (HtmlPage.isText(mime)) {
+            val bytes = tmp.readBytes()
+            ok(mime, HtmlPage.charset(bytes, mime), bytes.inputStream())
+        } else ok(mime, null, tmp.inputStream()) // still readable once deleted
+    }
+
     /** [path] from the PC through a temporary file (nothing stays on the phone, a large image does not fill memory). */
-    private fun load(path: String, mime: String): WebResourceResponse {
+    private fun <T> fetch(path: String, use: (File) -> T): T {
         val tmp = File.createTempFile("page", null, cacheDir)
         try {
             runBlocking(loads) {
@@ -290,10 +333,7 @@ class HtmlViewerActivity : AppCompatActivity() {
                     api.download(path, out) { done, total -> if (maxOf(done, total) > HtmlPage.MAX_BYTES) throw TooLargeException() }
                 }
             }
-            if (HtmlPage.isPage(path)) sizes[path] = tmp.length()
-            if (!HtmlPage.isText(mime)) return ok(mime, null, tmp.inputStream()) // still readable once deleted
-            val bytes = tmp.readBytes()
-            return ok(mime, HtmlPage.charset(bytes, mime), bytes.inputStream())
+            return use(tmp)
         } finally {
             tmp.delete()
         }
