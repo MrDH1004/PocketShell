@@ -47,6 +47,8 @@ class ExternalDocsTest {
         assertEquals(OpenRoute.VIEWER, ExternalDocs.route("a.PDF"))
         assertEquals(OpenRoute.VIEWER, ExternalDocs.route("a.csv"))
         assertEquals(OpenRoute.VIDEO, ExternalDocs.route("a.mp4"))
+        for (n in listOf("a.html", "보고서.HTM")) assertEquals(n, OpenRoute.HTML, ExternalDocs.route(n))
+        for (n in listOf("html", "a.html.txt", "a.xhtml", "a.css")) assertEquals(n, OpenRoute.VIEWER, ExternalDocs.route(n))
         assertEquals(OpenRoute.VIEWER, ExternalDocs.route("a.png"))
         assertEquals(OpenRoute.VIEWER, ExternalDocs.route("a.md"))
     }

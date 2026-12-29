@@ -225,7 +225,7 @@ object FilePreview {
 }
 
 /** Where a tap on a PC file goes. */
-enum class OpenRoute { VIEWER, VIDEO, DOCUMENT, EXTERNAL }
+enum class OpenRoute { VIEWER, VIDEO, HTML, DOCUMENT, EXTERNAL }
 
 /**
  * Office documents: downloaded into the app cache, then shown by the app itself ([viewer]) or, for the kinds it can not draw
@@ -261,6 +261,7 @@ object ExternalDocs {
 
     fun route(name: String): OpenRoute = when {
         FilePreview.isVideo(name) -> OpenRoute.VIDEO
+        HtmlPage.isPage(name) -> OpenRoute.HTML
         viewer(name) != null -> OpenRoute.DOCUMENT
         mime(name) != null -> OpenRoute.EXTERNAL
         else -> OpenRoute.VIEWER

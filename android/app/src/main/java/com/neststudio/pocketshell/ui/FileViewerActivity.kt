@@ -490,6 +490,7 @@ class FileViewerActivity : AppCompatActivity() {
 
     private fun savedAs(s: EditSession, sha: String, sent: String, bytes: ByteArray) {
         s.saved(sha, sent)
+        setResult(RESULT_OK) // the page this is the source of reloads
         shownText = sent
         loadedBytes = bytes
         Toast.makeText(this, R.string.edit_saved, Toast.LENGTH_SHORT).show()
@@ -714,12 +715,14 @@ class FileViewerActivity : AppCompatActivity() {
             Intent(context, FileViewerActivity::class.java).putExtra(EXTRA_URL, url).putExtra(EXTRA_NAME, name).putExtra(EXTRA_SIZE, -1L)
 
         /**
-         * A tap on a PC file: the video player for videos, the document viewer for HWP / Word / Excel /
+         * A tap on a PC file: the video player for videos, the page itself for HTML (its source when a line is asked for), the document viewer for HWP / Word / Excel /
          * PowerPoint, an app on the phone for other office documents ([modified] keeps the cached copies current), this viewer for the rest. [line] > 0: a text file opens scrolled to that line.
          */
         fun open(context: Context, path: String, name: String, size: Long, line: Int = 0, modified: String = "") {
             when (ExternalDocs.route(name)) {
                 OpenRoute.VIDEO -> context.startActivity(VideoPlayerActivity.intent(context, path, name, size))
+                OpenRoute.HTML -> context.startActivity(if (line > 0) intent(context, path, name, size).putExtra(EXTRA_LINE, line)
+                    else HtmlViewerActivity.intent(context, path, size))
                 OpenRoute.EXTERNAL -> {
                     val activity = context as? AppCompatActivity ?: return
                     val api = (context.applicationContext as PkshellApp).api() ?: return
