@@ -77,6 +77,18 @@ object OutboxStore {
             )
         }
 
+    /** Queues a question for the general chat [chatId] (챗); sent like the rest, in order, once the PC answers. */
+    fun enqueueChat(context: Context, pcId: String, chatId: String, title: String, text: String): OutboxItem =
+        change(context) {
+            it.prune(System.currentTimeMillis())
+            it.add(
+                OutboxItem(
+                    UUID.randomUUID().toString(), pcId, chatId, "", title, text, false,
+                    com.neststudio.pocketshell.core.AiChatView.SOURCE, System.currentTimeMillis(),
+                ),
+            )
+        }
+
     fun remove(context: Context, id: String): Boolean = change(context) { it.remove(id) }
 
     fun clearSent(context: Context, pcId: String): Int = change(context) { it.clearSent(pcId) }
@@ -99,6 +111,10 @@ object OutboxStore {
         val api = app.apiFor(pairing)
         while (true) {
             val item = synchronized(lock) { loaded(app).next(pcId) } ?: break
+            if (item.source == com.neststudio.pocketshell.core.AiChatView.SOURCE) {
+                if (!sendChat(app, api, item)) break
+                continue
+            }
             val snapshot: SessionInfo? = try {
                 api.session(item.sessionId)
             } catch (e: ApiException) {
@@ -135,6 +151,32 @@ object OutboxStore {
                 }
                 // Cut off after connecting: it may have arrived. Not sent again on its own.
                 change(app) { it.failed(item.id, "PC에 도착했는지 알 수 없음: ${e.message ?: e.javaClass.simpleName}", System.currentTimeMillis()) }
+            }
+        }
+    }
+
+    /** A queued 챗 question; false = stop flushing for now (offline, or the chat is still answering). */
+    private suspend fun sendChat(app: Context, api: com.neststudio.pocketshell.net.ApiClient, item: OutboxItem): Boolean {
+        if (!change(app) { it.begin(item.id) }) return true // cancelled meanwhile
+        return try {
+            api.sendAiChat(item.sessionId, item.text, emptyList())
+            change(app) { it.sent(item.id, System.currentTimeMillis()) }
+            true
+        } catch (e: ApiException) {
+            if (e.code == 409) {
+                change(app) { it.notDelivered(item.id) } // an answer is being written: try again later
+                false
+            } else {
+                change(app) { it.failed(item.id, if (e.code == 404) "챗이 없어 보내지 않음" else e.message ?: "HTTP ${e.code}", System.currentTimeMillis()) }
+                true
+            }
+        } catch (e: IOException) {
+            if (OutboxRules.undelivered(e)) {
+                change(app) { it.notDelivered(item.id) }
+                false
+            } else {
+                change(app) { it.failed(item.id, "PC에 도착했는지 알 수 없음: ${e.message ?: e.javaClass.simpleName}", System.currentTimeMillis()) }
+                true
             }
         }
     }

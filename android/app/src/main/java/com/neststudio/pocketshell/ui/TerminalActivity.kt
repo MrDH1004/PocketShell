@@ -1620,37 +1620,16 @@ class TerminalActivity : AppCompatActivity() {
     private fun openLink(url: String) {
         val t = com.neststudio.pocketshell.core.LinkTargets.classify(url, null)
         if (t !is com.neststudio.pocketshell.core.LinkTarget.WebFile) return openLocal(url)
-        uiPrefs.linkHistory = com.neststudio.pocketshell.core.LinkHistory.add(uiPrefs.linkHistory, url)
-        startActivity(FileViewerActivity.webIntent(this, url, t.name))
+        PcLinks.openWebFile(this, url, t.name)
     }
 
     /** A PC file in its viewer (a folder: the file browser); a short message when the PC has no such file. */
     private fun openPcFile(path: String, line: Int? = null) {
-        val a = api ?: return
-        val folder = com.neststudio.pocketshell.core.PcPath.parentOrTop(path)
-        val name = com.neststudio.pocketshell.core.PcPath.name(path)
-        lifecycleScope.launch {
-            val entry = try {
-                if (folder.isEmpty()) null else a.listFiles(folder).entries.firstOrNull { it.name.equals(name, ignoreCase = true) }
-            } catch (e: IOException) {
-                Log.w(TAG, "link file", e)
-                null
-            } catch (e: org.json.JSONException) {
-                null
-            }
-            when {
-                entry == null -> Toast.makeText(this@TerminalActivity, getString(R.string.term_link_no_file, path), Toast.LENGTH_LONG).show()
-                entry.dir -> startActivity(FileBrowserActivity.intent(this@TerminalActivity, path, entry.name))
-                else -> FileViewerActivity.open(this@TerminalActivity, com.neststudio.pocketshell.core.PcPath.child(folder, entry.name), entry.name, entry.size, line ?: 0)
-            }
-        }
+        PcLinks.openPcFile(this, api ?: return, path, line)
     }
 
     /** Opens [url] in the web view through the PC and puts it at the top of the address history. */
-    private fun openLocal(url: String) {
-        uiPrefs.linkHistory = com.neststudio.pocketshell.core.LinkHistory.add(uiPrefs.linkHistory, url)
-        startActivity(WebActivity.intent(this, url))
-    }
+    private fun openLocal(url: String) = PcLinks.openLocal(this, url)
 
     /** Top bar web button: addresses opened before (tap = open again, long press = delete one). */
     private fun showLinkHistory() {

@@ -17,6 +17,10 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
   <ItemGroup>
+    <!-- ChatTests: output lines recorded from real claude -p / codex exec runs (paths anonymized). -->
+    <None Include="ChatSamples\*.jsonl" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\..\src\Pkshell.Core\Pkshell.Core.csproj" />
   </ItemGroup>
 </Project>

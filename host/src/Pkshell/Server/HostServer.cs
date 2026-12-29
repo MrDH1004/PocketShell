@@ -80,7 +80,7 @@ internal sealed class WsConn
     }
 }
 
-public sealed class HostServer : IDisposable
+public sealed partial class HostServer : IDisposable
 {
     /// <summary>Set by the updating (old) process on the new `pkshell serve` it launches (DESIGN §11.3 handoff).</summary>
     public const string UpdateParentPidEnv = "PKSHELL_UPDATE_PARENT_PID";
@@ -105,6 +105,8 @@ public sealed class HostServer : IDisposable
     private readonly CancellationTokenSource _bgCts = new();
     private ScheduleStore _schedules = null!;
     private ScheduleRunner _scheduleRunner = null!;
+    private Pkshell.Core.Chats.ChatStore _chats = null!;
+    private Pkshell.Core.Chats.ChatRunner _chatRunner = null!;
     private TokenAuthenticator _auth = null!;
     private WebForward? _web;
     private PairingManager _pairing = null!;
@@ -185,6 +187,8 @@ public sealed class HostServer : IDisposable
         _schedules = new ScheduleStore(_home);
         _scheduleRunner = new ScheduleRunner(_schedules, new SystemProcessRunner(), ScheduleRunner.AgentSpec, RecordScheduleEvent, _bgCts.Token);
         _ = Task.Run(() => WatchSchedulesAsync(_bgCts.Token));
+        _chats = new Pkshell.Core.Chats.ChatStore(Pkshell.Core.Chats.ChatStore.DefaultRoot());
+        _chatRunner = new Pkshell.Core.Chats.ChatRunner(_chats, new SystemProcessRunner(), Pkshell.Core.Chats.ChatRunner.EngineSpec, _bgCts.Token);
         var attachArgs = new List<string> { "--port", _port.ToString(System.Globalization.CultureInfo.InvariantCulture) };
         if (!string.IsNullOrWhiteSpace(Pkshell.Core.Util.EnvVars.Get("HOME"))) { attachArgs.Add("--home"); attachArgs.Add(_home); }
         _wt = new WtTabLauncher(_exe, attachArgs);
@@ -1820,6 +1824,8 @@ public sealed class HostServer : IDisposable
             var fs = new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             return Results.File(fs, "text/plain; charset=utf-8");
         });
+
+        MapChats(app);
 
         app.MapPost("/api/external/{pid:int}/adopt", (int pid) =>
         {

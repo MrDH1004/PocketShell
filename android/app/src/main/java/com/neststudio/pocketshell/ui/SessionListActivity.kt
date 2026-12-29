@@ -69,6 +69,9 @@ class SessionListActivity : AppCompatActivity() {
     /** Sessions of the last list (folders for "worktree로 새 작업"). */
     private var lastSessions: List<SessionInfo> = emptyList()
     private var loading = false
+    /** The 챗 tab (null for a guest); [tab] 0 = 세션, 1 = 챗. */
+    private var chatList: AiChatListController? = null
+    private var tab = 0
 
     /** This PC shared one session with this phone: only that session, nothing of the owner's (no new sessions, files). */
     private var guest: com.neststudio.pocketshell.core.ShareGrant? = null
@@ -174,9 +177,10 @@ class SessionListActivity : AppCompatActivity() {
             }
         })
         findViewById<FloatingActionButton>(R.id.fab).apply {
-            setOnClickListener { showNewChooser() }
+            setOnClickListener { if (tab == TAB_CHATS) chatList?.showNewChat() else showNewChooser() }
             visibility = if (guest != null) View.GONE else View.VISIBLE
         }
+        setUpTabs()
 
         hostUpdateBar = findViewById(R.id.hostUpdateBar)
         hostUpdateText = findViewById(R.id.hostUpdateText)
@@ -199,6 +203,7 @@ class SessionListActivity : AppCompatActivity() {
         com.neststudio.pocketshell.notify.AgentWatchService.apply(this)
         startPcLoad()
         startUsage()
+        if (tab == TAB_CHATS) chatList?.start()
         // Agent states (작업 중 / 입력 대기) change on their own: keep the cards current while the list is shown.
         autoRefresh = lifecycleScope.launch {
             while (true) {
@@ -218,6 +223,45 @@ class SessionListActivity : AppCompatActivity() {
         loadRefresh = null
         usageRefresh?.cancel()
         usageRefresh = null
+        chatList?.stop()
+    }
+
+    /** 세션 | 챗 tabs (not for a guest); the tab picked last comes back. */
+    private fun setUpTabs() {
+        val tabs = findViewById<com.google.android.material.tabs.TabLayout>(R.id.mainTabs)
+        if (guest != null) {
+            tabs.visibility = View.GONE
+            return
+        }
+        chatList = AiChatListController(this, findViewById(R.id.chatTab), { (application as PkshellApp).api() }, ::openSession)
+        tabs.addTab(tabs.newTab().setText(R.string.tab_sessions))
+        tabs.addTab(tabs.newTab().setText(R.string.tab_chats))
+        tab = UiPrefs(this).mainTab.coerceIn(TAB_SESSIONS, TAB_CHATS)
+        tabs.getTabAt(tab)?.select()
+        showTab(tab)
+        tabs.addOnTabSelectedListener(object : com.google.android.material.tabs.TabLayout.OnTabSelectedListener {
+            override fun onTabSelected(t: com.google.android.material.tabs.TabLayout.Tab) {
+                tab = t.position
+                UiPrefs(this@SessionListActivity).mainTab = tab
+                showTab(tab)
+                if (tab == TAB_CHATS) {
+                    showMessage(null) // "세션이 없습니다" is not for this tab; a connection error comes back with the next refresh
+                    chatList?.start()
+                } else {
+                    chatList?.stop()
+                    refresh(silent = true)
+                }
+            }
+            override fun onTabUnselected(t: com.google.android.material.tabs.TabLayout.Tab) {}
+            override fun onTabReselected(t: com.google.android.material.tabs.TabLayout.Tab) {}
+        })
+    }
+
+    private fun showTab(which: Int) {
+        val chats = which == TAB_CHATS
+        swipe.visibility = if (chats) View.GONE else View.VISIBLE
+        findViewById<View>(R.id.chatTab).visibility = if (chats) View.VISIBLE else View.GONE
+        findViewById<FloatingActionButton>(R.id.fab).contentDescription = getString(if (chats) R.string.aichat_new else R.string.new_session)
     }
 
     /**
@@ -343,7 +387,7 @@ class SessionListActivity : AppCompatActivity() {
                 (application as PkshellApp).pairing()?.id?.let { com.neststudio.pocketshell.data.OutboxStore.flushLater(this@SessionListActivity, it) }
                 submit(sectionsOf(all, favs))
                 val empty = if (guest != null) R.string.guest_session_closed else R.string.sessions_empty
-                showMessage(if (adapter.itemCount == 0) getString(empty) else null)
+                showMessage(if (adapter.itemCount == 0 && tab == TAB_SESSIONS) getString(empty) else null) // the 챗 tab has its own
                 // Shared session: open it right away the first time (the list only has it).
                 val shared = guest?.let { g -> all.firstOrNull { it.id == g.sessionId } }
                 if (shared != null && !guestOpened) {
@@ -949,6 +993,8 @@ class SessionListActivity : AppCompatActivity() {
     }
 
     private companion object {
+        const val TAB_SESSIONS = 0
+        const val TAB_CHATS = 1
         const val STATE_GUEST_OPENED = "guestOpened"
         const val EXTRA_RESTORE_SESSION = "restoreSession"
         const val MENU_REFRESH = 1

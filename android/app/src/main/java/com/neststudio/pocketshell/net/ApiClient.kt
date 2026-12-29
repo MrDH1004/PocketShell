@@ -278,6 +278,46 @@ class ApiClient(
         return com.neststudio.pocketshell.core.ChatPage.parse(request("GET", "/api/sessions/$id/chat$q"))
     }
 
+    /** `GET /api/chats[?q=]` (general chat, host ≥ 0.2.206): [query] searches titles and message text. */
+    suspend fun aiChats(query: String? = null): com.neststudio.pocketshell.core.AiChatList {
+        val q = if (!query.isNullOrBlank()) "?q=${q(query.trim())}" else ""
+        return com.neststudio.pocketshell.core.AiChatList.parse(request("GET", "/api/chats$q"))
+    }
+
+    suspend fun createAiChat(engine: String): com.neststudio.pocketshell.core.AiChat =
+        com.neststudio.pocketshell.core.AiChat.parse(request("POST", "/api/chats", JSONObject().put("engine", engine)))
+
+    suspend fun aiChat(id: String): com.neststudio.pocketshell.core.AiChat =
+        com.neststudio.pocketshell.core.AiChat.parse(request("GET", "/api/chats/${q(id)}"))
+
+    /** The answer being written; the PC holds the call up to 10 s until it changes from [since]. */
+    suspend fun aiChatLive(id: String, since: Long): com.neststudio.pocketshell.core.AiChatLive =
+        com.neststudio.pocketshell.core.AiChatLive.parse(request("GET", "/api/chats/${q(id)}/live?since=$since"))
+
+    /** Sends a question ([files] = attachments already uploaded, relative to the chat folder); sent once. */
+    suspend fun sendAiChat(id: String, text: String, files: List<String>): com.neststudio.pocketshell.core.AiChatLive {
+        val body = JSONObject().put("text", text).put("files", org.json.JSONArray(files))
+        return com.neststudio.pocketshell.core.AiChatLive.parse(request("POST", "/api/chats/${q(id)}/send", body, once = true))
+    }
+
+    suspend fun stopAiChat(id: String) {
+        request("POST", "/api/chats/${q(id)}/stop")
+    }
+
+    suspend fun updateAiChat(id: String, title: String? = null, pinned: Boolean? = null): com.neststudio.pocketshell.core.AiChat {
+        val body = JSONObject()
+        if (title != null) body.put("title", title)
+        if (pinned != null) body.put("pinned", pinned)
+        return com.neststudio.pocketshell.core.AiChat.parse(request("PUT", "/api/chats/${q(id)}", body))
+    }
+
+    suspend fun deleteAiChat(id: String) {
+        request("DELETE", "/api/chats/${q(id)}")
+    }
+
+    /** 터미널로 이어가기: a terminal session in the chat folder continuing the same CLI conversation. */
+    suspend fun aiChatTerminal(id: String): SessionInfo = SessionInfo.fromJson(JSONObject(request("POST", "/api/chats/${q(id)}/terminal")))
+
     /** Types [text] into a session without opening it (quick reply); [enter] adds the Enter key. */
     suspend fun sendInput(id: String, text: String, enter: Boolean) {
         request("POST", "/api/sessions/$id/input", JSONObject().put("text", text).put("enter", enter), once = true)

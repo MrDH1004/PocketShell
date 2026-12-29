@@ -104,6 +104,12 @@
             android:name=".ui.FileBrowserActivity"
             android:exported="false" />
 
+        <!-- 챗 (general chat): typing stays above the keyboard -->
+        <activity
+            android:name=".ui.AiChatActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize|stateHidden" />
+
         <!-- Rotating must not drop unsaved edits (text edit mode). -->
         <activity
             android:name=".ui.FileViewerActivity"

@@ -60,6 +60,11 @@ class UiPrefs(context: Context) {
         get() = com.neststudio.pocketshell.core.LinkHistory.parse(prefs.getString(K_LINK_HISTORY, null).orEmpty())
         set(value) = prefs.edit().putString(K_LINK_HISTORY, com.neststudio.pocketshell.core.LinkHistory.toText(value)).apply()
 
+    /** The first screen's tab picked last: 0 = 세션, 1 = 챗. */
+    var mainTab: Int
+        get() = prefs.getInt(K_MAIN_TAB, 0)
+        set(value) = prefs.edit().putInt(K_MAIN_TAB, value).apply()
+
     /** The PC and session shown last ([LastScreen]); cleared when the user backs out to the PC list. */
     var lastScreen: com.neststudio.pocketshell.core.LastScreen?
         get() = prefs.getString(K_LAST_PC, null)?.takeIf { it.isNotBlank() }
@@ -202,6 +207,7 @@ class UiPrefs(context: Context) {
         private const val K_WEB_BOOKMARKS = "web_bookmarks"
         private const val K_WEB_LAST = "web_last_url"
         private const val K_LINK_HISTORY = "link_history"
+        private const val K_MAIN_TAB = "main_tab"
         private const val K_LAST_PC = "last_pc"
         private const val K_LAST_SESSION = "last_session"
         private const val K_LAST_COLS = "last_cols"
