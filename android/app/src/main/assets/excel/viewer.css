@@ -1,0 +1,26 @@
+html, body { height: 100%; margin: 0; }
+body { display: flex; flex-direction: column; background: #fff; color: #000; font-family: sans-serif; overflow: hidden; }
+#notice { padding: 8px 12px; background: #1b1f25; color: #a3a9b2; font-size: 13px; line-height: 1.4; }
+#grid { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+#scroll { position: absolute; right: 0; bottom: 0; overflow: auto; touch-action: pan-x pan-y; overscroll-behavior: none; }
+.pane { position: absolute; overflow: hidden; pointer-events: none; background: #fff; }
+/* Redrawn while fingers are down: a touch must start on #scroll, which stays. */
+.cells { position: absolute; left: 0; top: 0; pointer-events: none; }
+.cells > div { position: absolute; box-sizing: border-box; overflow: hidden; }
+.line { background: #dcdfe3; }
+.cell { display: flex; line-height: 1.25; }
+.cell > span { flex: none; max-width: 100%; white-space: pre; }
+.cell.wrap > span { white-space: pre-wrap; overflow-wrap: anywhere; }
+.cell.spill { overflow: visible; }
+.cell.spill > span { max-width: none; }
+.cell.formula { color: #6b7280; font-style: italic; }
+.heads, #origin { background: #f0f2f4; }
+.heads .cells > div { display: flex; align-items: center; justify-content: center; color: #444b54; border: solid #c9ced4; border-width: 0 1px 1px 0; }
+#origin { position: absolute; left: 0; top: 0; border: solid #c9ced4; border-width: 0 1px 1px 0; box-sizing: border-box; }
+#top { border-bottom: 1px solid #8a929c; }
+#left { border-right: 1px solid #8a929c; }
+#message { position: absolute; inset: 0; background: #fff; padding: 24px; color: #444b54; font-size: 14px; }
+#tabs { display: flex; overflow-x: auto; flex: none; background: #15181d; scrollbar-width: none; }
+#tabs button { flex: none; min-height: 48px; padding: 0 16px; border: 0; border-top: 2px solid transparent; background: none; color: #a3a9b2; font: 14px sans-serif; white-space: pre; }
+#tabs button[aria-selected=true] { border-color: #7fa9d8; background: #232830; color: #e7e9ec; }
+[hidden] { display: none !important; }

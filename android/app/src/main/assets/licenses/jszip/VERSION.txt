@@ -1,0 +1,6 @@
+JSZip 3.10.2 (MIT or GPL-3.0-or-later; used under MIT, https://github.com/Stuk/jszip), unmodified, in assets/word.
+It contains pako (MIT, pako/LICENSE.txt).
+
+npm tarball   https://registry.npmjs.org/jszip/-/jszip-3.10.2.tgz
+              sha256 4ee15dcb3f5433b736a41d091bcad37facee4a4aa96f9e21194789da886ac226
+jszip.min.js  sha256 7f839b2d4688b845c105ebf5d2f9803075f91ea0fe72bdaac176c3a04dd3d2c1

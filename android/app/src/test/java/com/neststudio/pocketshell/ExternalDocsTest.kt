@@ -15,6 +15,7 @@ class ExternalDocsTest {
         assertEquals("application/vnd.openxmlformats-officedocument.wordprocessingml.document", ExternalDocs.mime("보고서.DOCX"))
         assertEquals("application/vnd.ms-excel", ExternalDocs.mime("a.xls"))
         assertEquals("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ExternalDocs.mime("a.xlsx"))
+        assertEquals("application/vnd.ms-excel.sheet.macroEnabled.12", ExternalDocs.mime("a.xlsm"))
         assertEquals("application/vnd.ms-powerpoint", ExternalDocs.mime("a.ppt"))
         assertEquals("application/vnd.openxmlformats-officedocument.presentationml.presentation", ExternalDocs.mime("a.pptx"))
         assertEquals("application/x-hwp", ExternalDocs.mime("a.hwp"))
@@ -31,10 +32,16 @@ class ExternalDocsTest {
 
     @Test
     fun routesTaps() {
-        for (n in listOf("a.doc", "a.docx", "a.xls", "a.xlsx", "a.ppt", "a.pptx", "a.odt", "a.ods", "a.odp", "a.rtf")) {
+        for (n in listOf("a.doc", "a.ppt", "a.odt", "a.ods", "a.odp", "a.rtf")) {
             assertEquals(n, OpenRoute.EXTERNAL, ExternalDocs.route(n))
         }
-        for (n in listOf("a.hwp", "a.hwpx", "제안서.HWP")) assertEquals(n, OpenRoute.HWP, ExternalDocs.route(n))
+        val viewers = mapOf("a.hwp" to "hwp", "a.hwpx" to "hwp", "제안서.HWP" to "hwp", "보고서.docx" to "word", "a.DOCX" to "word",
+            "a.xls" to "excel", "매출.xlsx" to "excel", "a.xlsm" to "excel", "발표.pptx" to "slides")
+        for ((n, folder) in viewers) {
+            assertEquals(n, OpenRoute.DOCUMENT, ExternalDocs.route(n))
+            assertEquals(n, folder, ExternalDocs.viewer(n))
+        }
+        for (n in listOf("a.doc", "a.ppt", "a.odt", "a.pdf", "a.csv", "docx")) assertNull(n, ExternalDocs.viewer(n))
         // PDF (any size) and CSV keep the app's own viewer, as before.
         assertEquals(OpenRoute.VIEWER, ExternalDocs.route("a.pdf"))
         assertEquals(OpenRoute.VIEWER, ExternalDocs.route("a.PDF"))

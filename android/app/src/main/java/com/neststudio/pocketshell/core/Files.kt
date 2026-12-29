@@ -225,11 +225,11 @@ object FilePreview {
 }
 
 /** Where a tap on a PC file goes. */
-enum class OpenRoute { VIEWER, VIDEO, HWP, EXTERNAL }
+enum class OpenRoute { VIEWER, VIDEO, DOCUMENT, EXTERNAL }
 
 /**
- * Office documents (Word / Excel / PowerPoint, ODF, RTF) open in an app installed on the phone (HWP in the app itself): downloaded into
- * the app cache and handed over by content URI. The cached copy is one version of the PC file (path, size, mtime).
+ * Office documents: downloaded into the app cache, then shown by the app itself ([viewer]) or, for the kinds it can not draw
+ * (old .doc / .ppt, ODF, RTF), handed to an app installed on the phone by content URI. The cached copy is one version of the PC file (path, size, mtime).
  * PDF and CSV are not here: they keep the app's own viewer.
  */
 object ExternalDocs {
@@ -238,6 +238,7 @@ object ExternalDocs {
         "docx" to "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         "xls" to "application/vnd.ms-excel",
         "xlsx" to "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "xlsm" to "application/vnd.ms-excel.sheet.macroEnabled.12",
         "ppt" to "application/vnd.ms-powerpoint",
         "pptx" to "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         "hwp" to "application/x-hwp",
@@ -248,16 +249,19 @@ object ExternalDocs {
         "rtf" to "application/rtf",
     )
 
-    private val HWP = setOf("hwp", "hwpx")
+    private val VIEWERS = mapOf("hwp" to "hwp", "hwpx" to "hwp", "docx" to "word", "xls" to "excel", "xlsx" to "excel", "xlsm" to "excel", "pptx" to "slides")
 
     const val MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000
     const val CAP_BYTES = 500L * 1024 * 1024
 
     fun mime(name: String): String? = MIME[FilePreview.extension(name)]
 
+    /** The asset folder of the in-app viewer for [name] (DocViewerActivity), or null when there is none. */
+    fun viewer(name: String): String? = VIEWERS[FilePreview.extension(name)]
+
     fun route(name: String): OpenRoute = when {
         FilePreview.isVideo(name) -> OpenRoute.VIDEO
-        FilePreview.extension(name) in HWP -> OpenRoute.HWP
+        viewer(name) != null -> OpenRoute.DOCUMENT
         mime(name) != null -> OpenRoute.EXTERNAL
         else -> OpenRoute.VIEWER
     }

@@ -1,0 +1,9 @@
+@aiden0z/pptx-renderer 1.4.0 (Apache-2.0, https://github.com/aiden0z/pptx-renderer), unmodified, in assets/slides:
+
+npm tarball       https://registry.npmjs.org/@aiden0z/pptx-renderer/-/pptx-renderer-1.4.0.tgz
+                  sha256 3c10129958f16d8b2a97b9d3afc28600189ace99a01930dd53e8067d6b2662a3
+pptx-renderer.js  dist/aiden0z-pptx-renderer.browser.es.js of the package
+                  sha256 eed96db79a8300ef66a57e8a5f4f2c06a5cb78ac30b7eecd5df921c05ac5069b
+
+THIRD_PARTY_NOTICES.md and licenses/ come from the package (mtx-decompressor is MPL-2.0, its source is linked there).
+bundled/ has the licenses of the other libraries inside that file: Apache ECharts (with d3 parts), zrender, tslib, JSZip.

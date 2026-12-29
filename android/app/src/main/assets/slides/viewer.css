@@ -1,0 +1,4 @@
+html { background: #444; }
+body { margin: 0; }
+.slide { position: relative; width: 100%; margin: 0 0 8px; background: #fff; overflow: hidden; }
+.slide.failed::after { content: "이 슬라이드를 표시하지 못했습니다"; display: block; padding: 24px; color: #555; font: 14px sans-serif; }

@@ -19,7 +19,7 @@ object TerminalLinks {
     /** File types a bare name (no folder) is a link for: documents, images, videos. */
     private val NAME_TYPES = setOf(
         "md", "markdown", "txt", "log", "csv", "pdf", "png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "heif",
-        "mp4", "mov", "mkv", "webm", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "hwp", "hwpx", "odt", "ods", "odp", "rtf",
+        "mp4", "mov", "mkv", "webm", "doc", "docx", "xls", "xlsx", "xlsm", "ppt", "pptx", "hwp", "hwpx", "odt", "ods", "odp", "rtf",
     )
 
     /** More types a relative path with a folder (`src/app.kt`) is a link for. */

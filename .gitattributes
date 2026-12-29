@@ -1,4 +1,7 @@
-# Third-party files kept byte for byte (checksums in assets/licenses/rhwp/VERSION.txt).
+# Third-party files kept byte for byte (checksums in assets/licenses/*/VERSION.txt).
 android/app/src/main/assets/hwp/rhwp.js -text
 android/app/src/main/assets/hwp/rhwp_bg.wasm binary
-android/app/src/main/assets/licenses/rhwp/** -text
+android/app/src/main/assets/word/*.min.js -text
+android/app/src/main/assets/excel/*.min.js -text
+android/app/src/main/assets/slides/pptx-renderer.js -text
+android/app/src/main/assets/licenses/*/** -text

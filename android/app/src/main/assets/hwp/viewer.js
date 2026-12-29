@@ -1,9 +1,9 @@
-// HWP / HWPX pages, top to bottom (HwpViewerActivity). Each page is an SVG shown through <img>: a document's markup
+// HWP / HWPX pages, top to bottom (DocViewerActivity). Each page is an SVG shown through <img>: a document's markup
 // can run no script and load nothing from there. Only pages near the screen are kept.
-// State goes to the app as the page title: hwp:page:<n>:<count>, hwp:error:locked, hwp:error:broken.
+// State goes to the app as the page title: doc:page:<n>:<count>, doc:error:locked, doc:error:broken.
 import init, { HwpDocument } from './rhwp.js';
 
-const tell = (state) => { document.title = 'hwp:' + state; };
+const tell = (state) => { document.title = 'doc:' + state; };
 
 // rhwp lays text out with the widths of the fonts this WebView really has.
 const ctx = document.createElement('canvas').getContext('2d');

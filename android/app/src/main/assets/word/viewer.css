@@ -1,0 +1,5 @@
+html { background: #444; }
+body { margin: 0; }
+#pages { width: max-content; min-width: 100%; }
+#pages > section { margin: 0 auto 8px; background: #fff; }
+img.lost { background: #eceef0; color: #555; font: 14px sans-serif; }

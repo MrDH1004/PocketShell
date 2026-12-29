@@ -714,8 +714,8 @@ class FileViewerActivity : AppCompatActivity() {
             Intent(context, FileViewerActivity::class.java).putExtra(EXTRA_URL, url).putExtra(EXTRA_NAME, name).putExtra(EXTRA_SIZE, -1L)
 
         /**
-         * A tap on a PC file: the video player for videos, an app on the phone for office documents, the HWP viewer
-         * for hwp / hwpx ([modified] keeps their cached copy current), this viewer for the rest. [line] > 0: a text file opens scrolled to that line.
+         * A tap on a PC file: the video player for videos, the document viewer for HWP / Word / Excel /
+         * PowerPoint, an app on the phone for other office documents ([modified] keeps the cached copies current), this viewer for the rest. [line] > 0: a text file opens scrolled to that line.
          */
         fun open(context: Context, path: String, name: String, size: Long, line: Int = 0, modified: String = "") {
             when (ExternalDocs.route(name)) {
@@ -725,11 +725,11 @@ class FileViewerActivity : AppCompatActivity() {
                     val api = (context.applicationContext as PkshellApp).api() ?: return
                     ExternalOpen.open(activity, api, path, name, size, modified)
                 }
-                OpenRoute.HWP -> {
+                OpenRoute.DOCUMENT -> {
                     val activity = context as? AppCompatActivity ?: return
                     val api = (context.applicationContext as PkshellApp).api() ?: return
                     ExternalOpen.download(activity, api, path, name, size, modified, R.string.files_loading) {
-                        activity.startActivity(HwpViewerActivity.intent(activity, path, name, it))
+                        activity.startActivity(DocViewerActivity.intent(activity, path, name, it))
                     }
                 }
                 OpenRoute.VIEWER -> context.startActivity(intent(context, path, name, size).putExtra(EXTRA_LINE, line))

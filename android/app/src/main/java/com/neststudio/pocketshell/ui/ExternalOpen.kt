@@ -23,7 +23,7 @@ import java.io.IOException
 /**
  * A PC document opened in an app on the phone (Collabora, ONLYOFFICE, MS Office, Polaris…): downloaded into
  * cache/open/<version>/<name>, then ACTION_VIEW with a read grant. View only: edits made there stay on the phone.
- * [download] also feeds the app's own HWP viewer.
+ * [download] also feeds the app's own document viewer.
  */
 object ExternalOpen {
     /** Must match file_paths.xml. */

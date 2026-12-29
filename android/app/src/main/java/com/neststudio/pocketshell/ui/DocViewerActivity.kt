@@ -25,8 +25,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.google.android.material.appbar.MaterialToolbar
+import com.google.android.material.button.MaterialButton
 import com.neststudio.pocketshell.PkshellApp
 import com.neststudio.pocketshell.R
+import com.neststudio.pocketshell.core.ExternalDocs
 import com.neststudio.pocketshell.core.FilePreview
 import com.neststudio.pocketshell.net.TailscaleControl
 import java.io.File
@@ -34,12 +36,15 @@ import java.io.IOException
 import java.io.InputStream
 
 /**
- * View-only HWP / HWPX: assets/hwp (rhwp, WebAssembly) draws the pages in a WebView. The document is untrusted, so the
- * WebView gets only the files in [FILES] and the document itself; every other request is refused and never reaches the
- * network. The page reports back through its title only (no JavaScript bridge).
+ * View-only documents in a WebView, one asset folder per kind ([ExternalDocs.viewer]): hwp (rhwp, WebAssembly), word
+ * (docx-preview), excel (SheetJS), slides (pptx-renderer). The document is untrusted, so the WebView gets only the files
+ * of that folder, the shared ones in common and the document itself; every other request is refused and never reaches the network. The page reports
+ * back through its title only (no JavaScript bridge).
  */
-class HwpViewerActivity : AppCompatActivity() {
+class DocViewerActivity : AppCompatActivity() {
     private lateinit var file: File
+    private lateinit var folder: String
+    private lateinit var bundled: List<String>
     private lateinit var body: FrameLayout
     private lateinit var position: TextView
     private lateinit var loading: View
@@ -60,6 +65,8 @@ class HwpViewerActivity : AppCompatActivity() {
             finish()
             return
         }
+        folder = ExternalDocs.viewer(name()) ?: return finish()
+        bundled = listOf(folder, "common").flatMap { dir -> assets.list(dir).orEmpty().map { "$dir/$it" } }
         val toolbar = MaterialToolbar(this).apply {
             title = name()
             subtitle = FilePreview.humanSize(file.length())
@@ -71,7 +78,7 @@ class HwpViewerActivity : AppCompatActivity() {
             setOnMenuItemClickListener {
                 when (it.itemId) {
                     MENU_DOWNLOAD -> { TailscaleControl.holdForPicker(); save.launch(name()) }
-                    MENU_EXTERNAL -> ExternalOpen.openFile(this@HwpViewerActivity, file)
+                    MENU_EXTERNAL -> ExternalOpen.openFile(this@DocViewerActivity, file)
                 }
                 true
             }
@@ -102,6 +109,12 @@ class HwpViewerActivity : AppCompatActivity() {
                 builtInZoomControls = true
                 displayZoomControls = false
                 textZoom = 100
+                minimumFontSize = 1 // small print is laid out at its own size, then zoomed
+                minimumLogicalFontSize = 1
+                if (folder == "word") { // laid out at the paper's width, zoomed out to fit
+                    useWideViewPort = true
+                    loadWithOverviewMode = true
+                }
             }
             webViewClient = client
             webChromeClient = object : WebChromeClient() {
@@ -123,27 +136,39 @@ class HwpViewerActivity : AppCompatActivity() {
         body.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         body.addView(position, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
             Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = (d * 16).toInt() })
-        view.loadUrl(BASE + "index.html")
+        view.loadUrl("$BASE$folder/index.html")
     }
 
-    /** The page's title: hwp:page:<n>:<count> or hwp:error:<reason> (see viewer.js). */
+    /** The page's title: doc:page:<n>:<count>, doc:ready (no page numbers) or doc:error:<reason> (see each viewer.js). */
     private fun onState(title: String) {
         val parts = title.split(':')
-        if (web == null || parts[0] != "hwp") return
+        if (web == null || parts[0] != "doc") return
         when (parts.getOrNull(1)) {
             "page" -> {
                 position.text = getString(R.string.files_image_position, parts[2].toInt(), parts[3].toInt())
                 position.visibility = View.VISIBLE
-                web?.visibility = View.VISIBLE
-                loading.visibility = View.GONE
+                reveal()
             }
-            "error" -> body.post { fail(if (parts[2] == "locked") R.string.hwp_locked else R.string.hwp_broken) } // not from its own callback
+            "ready" -> reveal()
+            "error" -> body.post { fail(if (parts[2] == "locked") R.string.doc_locked else R.string.doc_broken) } // not from its own callback
         }
+    }
+
+    private fun reveal() {
+        web?.visibility = View.VISIBLE
+        loading.visibility = View.GONE
     }
 
     private fun fail(text: Int) {
         closeWeb()
         message(getString(text))
+        val pad = (resources.displayMetrics.density * 16).toInt()
+        val open = MaterialButton(this, null, com.google.android.material.R.attr.borderlessButtonStyle).apply {
+            setText(R.string.files_open_external)
+            setOnClickListener { ExternalOpen.openFile(this@DocViewerActivity, file) }
+        }
+        body.addView(open, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.END).apply { setMargins(pad, pad, pad, pad) })
     }
 
     private fun message(text: String): View {
@@ -152,7 +177,7 @@ class HwpViewerActivity : AppCompatActivity() {
             this.text = text
             textSize = 14f
             setLineSpacing(0f, 1.15f)
-            setTextColor(ContextCompat.getColor(this@HwpViewerActivity, R.color.text_secondary))
+            setTextColor(ContextCompat.getColor(this@DocViewerActivity, R.color.text_secondary))
             setPadding(pad, pad, pad, pad)
         }
         body.removeAllViews()
@@ -175,12 +200,14 @@ class HwpViewerActivity : AppCompatActivity() {
     private val client = object : WebViewClient() {
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
             val name = request.url.toString().removePrefix(BASE)
-            val mime = FILES[name]
-            if (mime == null) Log.w(TAG, "refused ${request.url.scheme}://${request.url.host}")
             return try {
-                when (mime) {
-                    null -> refused()
-                    else -> ok(mime, if (name == DOCUMENT) file.inputStream() else assets.open("hwp/$name"))
+                when (name) {
+                    "$folder/$DOCUMENT" -> ok("application/octet-stream", file.inputStream())
+                    in bundled -> ok(MIME[name.substringAfterLast('.')] ?: "application/octet-stream", assets.open(name))
+                    else -> {
+                        Log.w(TAG, "refused ${request.url.scheme}://${request.url.host}")
+                        refused()
+                    }
                 }
             } catch (e: IOException) {
                 Log.w(TAG, name, e)
@@ -193,17 +220,19 @@ class HwpViewerActivity : AppCompatActivity() {
         /** Out of memory in the page's own process: this screen says so, the app goes on. */
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
             Log.w(TAG, "renderer gone, crashed=${detail.didCrash()}")
-            if (view === web) fail(R.string.hwp_crashed)
+            if (view === web) fail(R.string.doc_crashed)
             return true
         }
     }
 
-    private fun ok(mime: String, data: InputStream) = WebResourceResponse(mime, "utf-8", data)
+    /** Pages carry their own policy (a meta tag); this one is for the Excel worker, which inherits none. */
+    private fun ok(mime: String, data: InputStream) = WebResourceResponse(mime, "utf-8", 200, "OK",
+        if (mime == MIME["js"]) mapOf("Content-Security-Policy" to "default-src 'none'; script-src 'self'") else emptyMap(), data)
 
     private fun refused() = WebResourceResponse("text/plain", "utf-8", 403, "Refused", emptyMap(), "".byteInputStream())
 
     companion object {
-        private const val TAG = "HwpViewer"
+        private const val TAG = "DocViewer"
         private const val EXTRA_PATH = "path"
         private const val EXTRA_NAME = "name"
         private const val EXTRA_FILE = "file"
@@ -211,20 +240,13 @@ class HwpViewerActivity : AppCompatActivity() {
         private const val MENU_EXTERNAL = 2
 
         /** A host reserved for app assets (androidx.webkit WebViewAssetLoader): nothing is served there. */
-        private const val BASE = "https://appassets.androidplatform.net/hwp/"
+        private const val BASE = "https://appassets.androidplatform.net/"
         private const val DOCUMENT = "document"
-        private val FILES = mapOf(
-            "index.html" to "text/html",
-            "viewer.css" to "text/css",
-            "viewer.js" to "text/javascript",
-            "rhwp.js" to "text/javascript",
-            "rhwp_bg.wasm" to "application/wasm",
-            DOCUMENT to "application/octet-stream",
-        )
+        private val MIME = mapOf("html" to "text/html", "css" to "text/css", "js" to "text/javascript", "wasm" to "application/wasm")
 
         /** [path] on the PC, already copied to [file]. */
         fun intent(context: Context, path: String, name: String, file: File): Intent =
-            Intent(context, HwpViewerActivity::class.java)
+            Intent(context, DocViewerActivity::class.java)
                 .putExtra(EXTRA_PATH, path).putExtra(EXTRA_NAME, name).putExtra(EXTRA_FILE, file.path)
     }
 }
