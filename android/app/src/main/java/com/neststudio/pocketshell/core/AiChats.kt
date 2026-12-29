@@ -2,6 +2,7 @@ package com.neststudio.pocketshell.core
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 
 /**
  * General chat (챗 tab, host `/api/chats`, 0.2.206+): a ChatGPT-like conversation answered by the PC's Claude Code
@@ -51,6 +52,8 @@ data class AiChatMessage(
     /** null, "stopped" or "error". */
     val status: String?,
     val files: List<String>,
+    /** When the PC saved it (ISO UTC): a question when it was sent, answer parts when the answer ended. */
+    val time: String? = null,
 ) {
     val isUser: Boolean get() = role == ChatMessage.ROLE_USER
     val isTool: Boolean get() = role == ChatMessage.ROLE_TOOL
@@ -92,7 +95,7 @@ data class AiChat(
             o.optJSONArray("messages")?.let { a ->
                 for (i in 0 until a.length()) {
                     val m = a.optJSONObject(i) ?: continue
-                    msgs += AiChatMessage(m.optString("id"), m.optString("role"), m.optString("text"), m.str("status"), m.optJSONArray("files").strings())
+                    msgs += AiChatMessage(m.optString("id"), m.optString("role"), m.optString("text"), m.str("status"), m.optJSONArray("files").strings(), m.str("time"))
                 }
             }
             val live = o.optJSONObject("live")?.let(AiChatLive::parse)
@@ -130,7 +133,157 @@ object AiChatView {
     fun attachLine(files: List<String>): String = "첨부: " + files.joinToString(", ") { it.substringAfterLast('/') }
 
     const val TITLE_CHARS = 30
+
+    /**
+     * The screen's rows with each run of tool lines folded into one [AiChatItem.Tools]. The run at the very end of
+     * an answer being written is [AiChatItem.Tools.live] (shows the latest tool as "웹 검색 중: …").
+     */
+    fun items(rows: List<AiChatMessage>, running: Boolean): List<AiChatItem> {
+        val out = ArrayList<AiChatItem>()
+        var tools = ArrayList<AiChatMessage>()
+        fun flush(last: Boolean) {
+            if (tools.isEmpty()) return
+            out += AiChatItem.Tools(tools.first().id, tools, running && last)
+            tools = ArrayList()
+        }
+        for (m in rows) {
+            if (m.isTool) tools += m
+            else {
+                flush(false)
+                out += AiChatItem.Message(m)
+            }
+        }
+        flush(true)
+        return out
+    }
+
+    /** A folded run of tools: "도구 6개 사용"; one tool shows its own line. */
+    fun toolsLabel(tools: List<AiChatMessage>): String = if (tools.size == 1) tools[0].text else "도구 ${tools.size}개 사용"
+
+    /** A tool line as it happens: "웹 검색: x" → "웹 검색 중: x" (the PC's lines name the finished action). */
+    fun liveToolLabel(tool: String): String {
+        val head = tool.substringBefore(": ")
+        val rest = if (tool.contains(": ")) tool.substringAfter(": ") else ""
+        val verb = when (head) {
+            "파일 읽음" -> "파일 읽는 중"
+            "파일 씀" -> "파일 쓰는 중"
+            "파일 수정" -> "파일 수정 중"
+            "파일 삭제" -> "파일 삭제 중"
+            "파일 찾기" -> "파일 찾는 중"
+            "내용 검색" -> "내용 검색 중"
+            "웹 검색" -> "웹 검색 중"
+            "웹 페이지" -> "웹 페이지 여는 중"
+            "명령 실행" -> "명령 실행 중"
+            "도구" -> "도구 사용 중"
+            else -> "$head 중"
+        }
+        return if (rest.isEmpty()) verb else "$verb: $rest"
+    }
+
+    /**
+     * The footer under each finished answer, keyed by the id of the turn's last answer bubble: local time it ended,
+     * how long it took (question sent → answer saved; both are in chat.json) and the turn's whole answer as markdown
+     * for the copy button. The turn still being written has none.
+     */
+    fun footers(rows: List<AiChatMessage>, running: Boolean, zone: java.time.ZoneId): Map<String, AnswerFooter> {
+        val out = HashMap<String, AnswerFooter>()
+        var question: AiChatMessage? = null
+        var turn = ArrayList<AiChatMessage>()
+        fun close(live: Boolean) {
+            val answers = turn.filter { !it.isUser && !it.isTool }
+            val last = answers.lastOrNull()
+            if (last != null && !live) {
+                val end = instant(last.time)
+                val start = instant(question?.time)
+                val seconds = if (end != null && start != null && !end.isBefore(start)) java.time.Duration.between(start, end).seconds else null
+                val clock = end?.atZone(zone)?.toLocalTime()?.let { String.format(Locale.ROOT, "%02d:%02d", it.hour, it.minute) }
+                out[last.id] = AnswerFooter(clock, seconds, answers.joinToString("\n\n") { it.text.trim() }.trim(), last.status)
+            }
+            turn = ArrayList()
+        }
+        for (m in rows) {
+            if (m.isUser) {
+                close(false)
+                question = m
+            } else turn += m
+        }
+        close(running)
+        return out
+    }
+
+    /** "24초", "3분 5초", "1시간 2분". */
+    fun duration(seconds: Long): String {
+        val s = seconds.coerceAtLeast(0)
+        return when {
+            s < 60 -> "${s}초"
+            s < 3600 -> if (s % 60 == 0L) "${s / 60}분" else "${s / 60}분 ${s % 60}초"
+            else -> if (s / 60 % 60 == 0L) "${s / 3600}시간" else "${s / 3600}시간 ${s / 60 % 60}분"
+        }
+    }
+
+    /** The footer line: "13:52 · 24초", plus the stopped / error mark when there is one. */
+    fun footerLine(f: AnswerFooter, mark: String?): String =
+        listOfNotNull(f.time, f.seconds?.let(::duration), mark).joinToString(" · ")
+
+    /** ⋮ 대화 내보내기: the whole chat as one markdown document. */
+    fun exportMarkdown(chat: AiChat, zone: java.time.ZoneId): String {
+        val sb = StringBuilder("# ").append(chat.title.ifBlank { "챗" }).append("\n\n")
+        val engine = engineName(chat.engine)
+        sb.append("_").append(engine).append(" · PocketShell 챗_\n")
+        var inAnswer = false
+        var inTools = false
+        for (m in chat.messages) {
+            when {
+                m.isUser -> {
+                    val at = instant(m.time)?.atZone(zone)?.let {
+                        String.format(Locale.ROOT, " · %04d-%02d-%02d %02d:%02d", it.year, it.monthValue, it.dayOfMonth, it.hour, it.minute)
+                    }.orEmpty()
+                    sb.append("\n---\n\n**나**").append(at).append("\n\n")
+                    if (m.text.isNotBlank()) sb.append(m.text.trim()).append("\n")
+                    if (m.files.isNotEmpty()) sb.append("\n").append(attachLine(m.files)).append("\n")
+                    inAnswer = false
+                    inTools = false
+                }
+                else -> {
+                    if (!inAnswer) {
+                        sb.append("\n**").append(engine).append("**\n")
+                        inAnswer = true
+                    }
+                    if (m.isTool) {
+                        if (!inTools) sb.append("\n")
+                        sb.append("> ").append(m.text.replace("\n", " ")).append("\n")
+                        inTools = true
+                    } else {
+                        if (m.text.isNotBlank()) sb.append("\n").append(m.text.trim()).append("\n")
+                        when (m.status) {
+                            STATUS_STOPPED -> sb.append("\n_(멈춤)_\n")
+                            STATUS_ERROR -> sb.append("\n_(오류)_\n")
+                        }
+                        inTools = false
+                    }
+                }
+            }
+        }
+        return sb.toString()
+    }
+
+    /** 챗 폴더에 저장: `chat-export-20261229-1352.md` (in the chat's files folder). */
+    fun exportFileName(now: java.time.LocalDateTime): String =
+        String.format(Locale.ROOT, "chat-export-%04d%02d%02d-%02d%02d.md", now.year, now.monthValue, now.dayOfMonth, now.hour, now.minute)
+
+    private fun instant(iso: String?): java.time.Instant? =
+        if (iso.isNullOrBlank()) null else try { java.time.Instant.parse(iso) } catch (e: java.time.format.DateTimeParseException) { null }
 }
+
+/** A row of the 챗 screen: a message bubble, or a folded run of tool lines. */
+sealed class AiChatItem {
+    data class Message(val m: AiChatMessage) : AiChatItem()
+    /** [key] stays the same while the run grows (its first tool's id): the expanded state follows it. */
+    data class Tools(val key: String, val tools: List<AiChatMessage>, val live: Boolean) : AiChatItem()
+}
+
+/** Under a finished answer: [time] "13:52" (local), [seconds] it took, [copy] the turn's answer markdown. */
+data class AnswerFooter(val time: String?, val seconds: Long?, val copy: String, val status: String?)
 
 private fun JSONObject.str(name: String): String? = if (has(name) && !isNull(name)) optString(name) else null
 

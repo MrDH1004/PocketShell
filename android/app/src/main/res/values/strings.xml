@@ -744,6 +744,13 @@
     <string name="aichat_unpin">고정 풀기</string>
     <string name="aichat_delete">삭제</string>
     <string name="aichat_delete_confirm">\'%1$s\' 챗을 지울까요?\nPC의 챗 폴더(첨부·만든 파일 포함)도 함께 지워집니다.</string>
+    <string name="aichat_copy">답 복사</string>
+    <string name="aichat_copy_code">코드 복사</string>
+    <string name="aichat_to_bottom">맨 아래로</string>
+    <string name="aichat_export">대화 내보내기</string>
+    <string name="aichat_export_share">공유…</string>
+    <string name="aichat_export_save">챗 폴더에 저장</string>
+    <string name="aichat_export_saved">챗 폴더에 저장했습니다: %1$s</string>
     <string name="aichat_thinking">답을 만드는 중…</string>
     <string name="aichat_stopped">멈춤</string>
     <string name="aichat_error">오류</string>

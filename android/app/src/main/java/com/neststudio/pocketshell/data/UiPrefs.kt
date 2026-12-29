@@ -65,6 +65,11 @@ class UiPrefs(context: Context) {
         get() = prefs.getInt(K_MAIN_TAB, 0)
         set(value) = prefs.edit().putInt(K_MAIN_TAB, value).apply()
 
+    /** 챗 screen text size factor (pinch zoom), [MIN_CHAT_SCALE]..[MAX_CHAT_SCALE]. */
+    var chatTextScale: Float
+        get() = prefs.getFloat(K_CHAT_SCALE, 1f).coerceIn(MIN_CHAT_SCALE, MAX_CHAT_SCALE)
+        set(value) = prefs.edit().putFloat(K_CHAT_SCALE, value.coerceIn(MIN_CHAT_SCALE, MAX_CHAT_SCALE)).apply()
+
     /** The PC and session shown last ([LastScreen]); cleared when the user backs out to the PC list. */
     var lastScreen: com.neststudio.pocketshell.core.LastScreen?
         get() = prefs.getString(K_LAST_PC, null)?.takeIf { it.isNotBlank() }
@@ -208,6 +213,7 @@ class UiPrefs(context: Context) {
         private const val K_WEB_LAST = "web_last_url"
         private const val K_LINK_HISTORY = "link_history"
         private const val K_MAIN_TAB = "main_tab"
+        private const val K_CHAT_SCALE = "chat_text_scale"
         private const val K_LAST_PC = "last_pc"
         private const val K_LAST_SESSION = "last_session"
         private const val K_LAST_COLS = "last_cols"
@@ -221,6 +227,8 @@ class UiPrefs(context: Context) {
         const val MAX_SCROLL_PERCENT = 300
         const val SCROLL_STEP = 10
 
+        const val MIN_CHAT_SCALE = 0.8f
+        const val MAX_CHAT_SCALE = 1.6f
         const val DEFAULT_FONT_SP = 12f
         const val DEFAULT_FONT_ID = "d2coding"
         const val MIN_FONT_SP = 6f

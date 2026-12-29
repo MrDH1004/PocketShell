@@ -2,13 +2,13 @@ package com.neststudio.pocketshell.ui
 
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.graphics.Typeface
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
@@ -56,13 +56,8 @@ class ChatPane(
     private var stickToEnd = true
     private var loaded = false
 
-    private val markwon by lazy {
-        io.noties.markwon.Markwon.builder(activity)
-            .usePlugin(io.noties.markwon.ext.tables.TablePlugin.create(activity))
-            .usePlugin(io.noties.markwon.ext.strikethrough.StrikethroughPlugin.create())
-            .build()
-    }
-    private val rendered = HashMap<String, android.text.Spanned>()
+    /** Same answer rendering as the 챗 screen (tables, type scale, highlighted code, selection). */
+    private val renderer by lazy { ChatRenderer(activity) }
     private val expanded = HashSet<String>()
 
     init {
@@ -129,10 +124,7 @@ class ChatPane(
         if (!changed) return
         val appended = !page.reset && firstId == log.messages.firstOrNull()?.id && log.messages.size > before
         if (appended) adapter.notifyItemRangeInserted(before, log.messages.size - before)
-        else {
-            rendered.keys.retainAll(log.messages.mapTo(HashSet()) { it.id })
-            adapter.notifyDataSetChanged()
-        }
+        else adapter.notifyDataSetChanged()
         // Follow new lines only for someone already at the end; reading further up is left alone.
         if (atEnd && log.messages.isNotEmpty()) {
             list.scrollToPosition(log.messages.size - 1)
@@ -145,7 +137,6 @@ class ChatPane(
         status.visibility = View.VISIBLE
         if (text != R.string.chat_empty && log.messages.isNotEmpty()) {
             log.clear()
-            rendered.clear()
             adapter.notifyDataSetChanged()
         }
     }
@@ -201,7 +192,8 @@ class ChatPane(
         Toast.makeText(activity, R.string.chat_tool_copied, Toast.LENGTH_SHORT).show()
     }
 
-    private inner class Holder(val frame: FrameLayout, val text: TextView) : RecyclerView.ViewHolder(frame)
+    /** [text] for user and tool rows, [body] (filled by [ChatRenderer]) for answers. */
+    private inner class Holder(val frame: FrameLayout, val text: TextView?, val body: LinearLayout?) : RecyclerView.ViewHolder(frame)
 
     private inner class Adapter : RecyclerView.Adapter<Holder>() {
         override fun getItemCount(): Int = log.messages.size
@@ -220,53 +212,67 @@ class ChatPane(
             val frame = FrameLayout(parent.context).apply {
                 layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             }
+            val side = (d * 10).toInt()
+            if (viewType == TYPE_AI) {
+                // Full width: markdown's list margins and tables need it.
+                val body = LinearLayout(parent.context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setBackgroundResource(R.drawable.bg_bubble_ai)
+                    setPadding((d * 14).toInt(), (d * 10).toInt(), (d * 14).toInt(), (d * 12).toInt())
+                }
+                frame.addView(body, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    setMargins(side, (d * 4).toInt(), side, (d * 4).toInt())
+                })
+                return Holder(frame, null, body)
+            }
             val tv = TextView(parent.context).apply {
                 setTextColor(ContextCompat.getColor(context, if (viewType == TYPE_TOOL) R.color.text_muted else R.color.text_primary))
-                when (viewType) {
-                    TYPE_TOOL -> {
-                        textSize = 12f
-                        typeface = Typeface.MONOSPACE
-                        setPadding((d * 16).toInt(), (d * 2).toInt(), (d * 16).toInt(), (d * 2).toInt())
-                    }
-                    else -> {
-                        textSize = 15f
-                        setBackgroundResource(if (viewType == TYPE_USER) R.drawable.bg_bubble_user else R.drawable.bg_bubble_ai)
-                        setPadding((d * 12).toInt(), (d * 8).toInt(), (d * 12).toInt(), (d * 8).toInt())
-                        maxWidth = (parent.resources.displayMetrics.widthPixels * 0.86f).toInt()
-                    }
+                if (viewType == TYPE_TOOL) {
+                    textSize = ChatRenderer.TOOL_SP
+                    setPadding((d * 16).toInt(), (d * 2).toInt(), (d * 16).toInt(), (d * 2).toInt())
+                } else {
+                    textSize = ChatRenderer.BODY_SP
+                    setLineSpacing(0f, ChatRenderer.LINE_SPACING)
+                    setBackgroundResource(R.drawable.bg_bubble_user)
+                    setPadding((d * 14).toInt(), (d * 10).toInt(), (d * 14).toInt(), (d * 10).toInt())
+                    maxWidth = (parent.resources.displayMetrics.widthPixels * 0.86f).toInt()
                 }
             }
             val lp = FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 gravity = if (viewType == TYPE_USER) Gravity.END else Gravity.START
-                val side = (d * 10).toInt()
                 setMargins(side, (d * if (viewType == TYPE_TOOL) 1 else 4).toInt(), side, (d * if (viewType == TYPE_TOOL) 1 else 4).toInt())
             }
             frame.addView(tv, lp)
-            return Holder(frame, tv)
+            return Holder(frame, tv, null)
+        }
+
+        override fun onViewAttachedToWindow(holder: Holder) {
+            holder.body?.let(renderer::reattach)
         }
 
         override fun onBindViewHolder(h: Holder, position: Int) {
             val m = log.messages[position]
-            h.text.setOnLongClickListener { copy(m.text); true }
+            val body = h.body
+            if (body != null) {
+                renderer.bind(body, m.text)
+                return
+            }
+            val text = h.text ?: return
+            text.setOnLongClickListener { copy(m.text); true }
             when {
                 m.isTool -> {
                     val open = m.id in expanded
-                    h.text.text = (if (open) "▾ " else "▸ ") + m.text
-                    h.text.maxLines = if (open) Int.MAX_VALUE else 1
-                    h.text.ellipsize = if (open) null else TextUtils.TruncateAt.END
-                    h.text.setOnClickListener {
+                    text.text = (if (open) "▾ " else "▸ ") + m.text
+                    text.maxLines = if (open) Int.MAX_VALUE else 1
+                    text.ellipsize = if (open) null else TextUtils.TruncateAt.END
+                    text.setOnClickListener {
                         if (!expanded.add(m.id)) expanded.remove(m.id)
                         notifyItemChanged(h.bindingAdapterPosition)
                     }
                 }
-                m.isUser -> {
-                    h.text.setOnClickListener(null)
-                    h.text.text = m.text
-                }
                 else -> {
-                    h.text.setOnClickListener(null)
-                    val spanned = rendered.getOrPut(m.id) { markwon.toMarkdown(m.text) }
-                    markwon.setParsedMarkdown(h.text, spanned)
+                    text.setOnClickListener(null)
+                    text.text = m.text
                 }
             }
         }

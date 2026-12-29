@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 챗 conversation (AiChatActivity): answers as markdown bubbles, tool lines, input with attach / voice / send-stop. -->
+<!-- 챗 conversation (AiChatActivity): answers as markdown bubbles, folded tool lines, ↓ to the end, input with attach / voice / send-stop. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:id="@+id/root"
@@ -22,15 +22,34 @@
         android:textSize="14sp"
         android:visibility="gone" />
 
-    <androidx.recyclerview.widget.RecyclerView
-        android:id="@+id/chatList"
+    <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_weight="1"
-        android:clipToPadding="false"
-        android:paddingTop="8dp"
-        android:paddingBottom="8dp"
-        android:scrollbars="vertical" />
+        android:layout_weight="1">
+
+        <androidx.recyclerview.widget.RecyclerView
+            android:id="@+id/chatList"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:clipToPadding="false"
+            android:paddingTop="8dp"
+            android:paddingBottom="8dp"
+            android:scrollbars="vertical" />
+
+        <!-- Shown while the list is scrolled up from the end: jumps to the newest text. -->
+        <com.google.android.material.floatingactionbutton.FloatingActionButton
+            android:id="@+id/toBottom"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|end"
+            android:layout_margin="12dp"
+            android:contentDescription="@string/aichat_to_bottom"
+            android:visibility="gone"
+            app:backgroundTint="@color/ink_3"
+            app:fabCustomSize="44dp"
+            app:tint="@color/text_primary"
+            app:srcCompat="@drawable/ic_arrow_downward" />
+    </FrameLayout>
 
     <TextView
         android:id="@+id/attachInfo"

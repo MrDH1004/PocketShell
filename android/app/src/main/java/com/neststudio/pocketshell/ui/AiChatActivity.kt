@@ -6,26 +6,23 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
-import android.text.SpannableStringBuilder
-import android.text.Spanned
 import android.text.TextUtils
-import android.text.method.LinkMovementMethod
-import android.text.style.ClickableSpan
-import android.text.style.ForegroundColorSpan
-import android.text.style.URLSpan
 import android.view.Gravity
+import android.util.TypedValue
 import android.view.MenuItem
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageButton
+import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
@@ -41,14 +38,16 @@ import com.google.android.material.appbar.MaterialToolbar
 import com.neststudio.pocketshell.PkshellApp
 import com.neststudio.pocketshell.R
 import com.neststudio.pocketshell.core.AiChat
+import com.neststudio.pocketshell.core.AiChatItem
 import com.neststudio.pocketshell.core.AiChatLive
 import com.neststudio.pocketshell.core.AiChatMessage
 import com.neststudio.pocketshell.core.AiChatView
+import com.neststudio.pocketshell.core.AnswerFooter
 import com.neststudio.pocketshell.core.ChatMessage
 import com.neststudio.pocketshell.core.OutboxRules
 import com.neststudio.pocketshell.core.PcPath
-import com.neststudio.pocketshell.core.TerminalLinks
 import com.neststudio.pocketshell.data.OutboxStore
+import com.neststudio.pocketshell.data.UiPrefs
 import com.neststudio.pocketshell.net.ApiClient
 import com.neststudio.pocketshell.net.ApiException
 import kotlinx.coroutines.Dispatchers
@@ -60,12 +59,16 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONException
 import java.io.IOException
+import java.time.LocalDateTime
+import java.time.ZoneId
 import java.util.Locale
+import kotlin.math.abs
 
 /**
  * One 챗 (general chat, DESIGN §16): the PC's Claude Code / Codex answers; the answer streams in through long polls
  * (`/api/chats/{id}/live`) and is saved on the PC even when this screen is closed. Top bar: 챗 폴더 (file browser) and
- * ⋮ (터미널로 이어가기, 이름 바꾸기, 고정, 삭제). Paths in answers open with one tap.
+ * ⋮ (터미널로 이어가기, 대화 내보내기, 이름 바꾸기, 고정, 삭제). Paths in answers open with one tap; answers render through
+ * [ChatRenderer] (tables, highlighted code, long-press selection), tool runs fold into one line, pinch zooms the text.
  */
 class AiChatActivity : AppCompatActivity() {
     private lateinit var chatId: String
@@ -84,23 +87,38 @@ class AiChatActivity : AppCompatActivity() {
     /** Uploaded attachments waiting for the next send (relative to the chat folder: "files/a.jpg"). */
     private val attached = ArrayList<String>()
     private var stickToEnd = true
-    private val rendered = HashMap<String, Spanned>()
+    private var items: List<AiChatItem> = emptyList()
+    private var footers: Map<String, AnswerFooter> = emptyMap()
+    /** Tool runs opened by a tap ([AiChatItem.Tools.key]). */
+    private val expanded = HashSet<String>()
+    private lateinit var toBottom: View
+    private val prefs by lazy { UiPrefs(this) }
+    private val renderer by lazy { ChatRenderer(this) { openLink(it) }.also { it.scale = prefs.chatTextScale } }
+    /** Pinch zoom of the chat text: armed when the gesture starts on the list, [pinching] once a second finger is down. */
+    private var pinchArmed = false
+    private var pinching = false
+    private var pinchScale = 1f
+    private val scaleDetector by lazy {
+        ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+                pinchScale = renderer.scale
+                return true
+            }
+
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                pinchScale = (pinchScale * detector.scaleFactor).coerceIn(UiPrefs.MIN_CHAT_SCALE, UiPrefs.MAX_CHAT_SCALE)
+                if (abs(pinchScale - renderer.scale) >= 0.05f) applyScale(pinchScale)
+                return true
+            }
+
+            override fun onScaleEnd(detector: ScaleGestureDetector) {
+                applyScale(pinchScale)
+                prefs.chatTextScale = renderer.scale
+            }
+        }).apply { isQuickScaleEnabled = false } // double-tap-drag stays a scroll
+    }
 
     private val api: ApiClient? get() = (application as PkshellApp).api()
-
-    private val markwon by lazy {
-        io.noties.markwon.Markwon.builder(this)
-            .usePlugin(io.noties.markwon.ext.tables.TablePlugin.create(this))
-            .usePlugin(io.noties.markwon.ext.strikethrough.StrikethroughPlugin.create())
-            // A single line break in an answer stays a line break (chat answers are not wrapped markdown prose).
-            .usePlugin(io.noties.markwon.SoftBreakAddsNewLinePlugin.create())
-            .usePlugin(object : io.noties.markwon.AbstractMarkwonPlugin() {
-                override fun configureConfiguration(builder: io.noties.markwon.MarkwonConfiguration.Builder) {
-                    builder.linkResolver { _, link -> openLink(link) }
-                }
-            })
-            .build()
-    }
 
     private val pickImages = registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_ATTACH)) { uris ->
         if (uris.isNotEmpty()) upload(uris)
@@ -135,6 +153,7 @@ class AiChatActivity : AppCompatActivity() {
         toolbar.menu.add(0, MENU_FILES, 0, R.string.aichat_files).setIcon(R.drawable.ic_folder_open)
             .setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
         toolbar.menu.add(0, MENU_TERMINAL, 1, R.string.aichat_terminal)
+        toolbar.menu.add(0, MENU_EXPORT, 1, R.string.aichat_export)
         toolbar.menu.add(0, MENU_RENAME, 2, R.string.aichat_rename)
         toolbar.menu.add(0, MENU_PIN, 3, R.string.aichat_pin)
         toolbar.menu.add(0, MENU_DELETE, 4, R.string.aichat_delete)
@@ -143,6 +162,11 @@ class AiChatActivity : AppCompatActivity() {
         list.layoutManager = LinearLayoutManager(this).apply { stackFromEnd = true }
         list.adapter = adapter
         list.itemAnimator = null
+        toBottom = findViewById(R.id.toBottom)
+        toBottom.setOnClickListener { scrollToEnd() }
+        list.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) = updateToBottom()
+        })
         send.setOnClickListener { if (live?.running == true) stopAnswer() else sendTyped() }
         findViewById<View>(R.id.attachButton).setOnClickListener { chooseAttach() }
         attachInfo.setOnClickListener { clearAttachments() }
@@ -226,23 +250,88 @@ class AiChatActivity : AppCompatActivity() {
         toolbar.menu.findItem(MENU_PIN)?.setTitle(if (c.pinned) R.string.aichat_unpin else R.string.aichat_pin)
         val running = live?.running == true
         val shown = AiChatView.rows(c.messages, live).toMutableList()
-        if (running && shown.lastOrNull()?.let { it.role == ChatMessage.ROLE_ASSISTANT && !it.isTool } != true) {
+        // A run of tools at the end already says what is happening ("웹 검색 중: …").
+        if (running && shown.lastOrNull()?.let { it.role == ChatMessage.ROLE_ASSISTANT || it.isTool } != true) {
             shown += AiChatMessage(THINKING_ID, ChatMessage.ROLE_TOOL, getString(R.string.aichat_thinking), null, emptyList())
         }
+        // Follow the answer only for someone already at the end; reading further up is left alone (↓ jumps back).
         val atEnd = stickToEnd || !list.canScrollVertically(1)
         rows = shown
-        adapter.notifyDataSetChanged()
+        items = AiChatView.items(shown, running)
+        footers = AiChatView.footers(shown, running, ZoneId.systemDefault())
+        if (atEnd) adapter.notifyDataSetChanged() else keepPosition { adapter.notifyDataSetChanged() }
         if (rows.isEmpty()) {
             val hint = getString(R.string.aichat_start_hint, AiChatView.engineName(c.engine))
             showStatus(if (c.engine == AiChatView.ENGINE_CODEX) getString(R.string.aichat_notice_codex) + "\n\n" + hint else hint)
         }
         else status.visibility = View.GONE
-        if (atEnd && rows.isNotEmpty()) {
-            list.scrollToPosition(rows.size - 1)
+        if (atEnd && items.isNotEmpty()) {
+            scrollToEnd()
             stickToEnd = false
         }
+        list.post { updateToBottom() }
         send.setImageResource(if (running) R.drawable.ic_stop else R.drawable.ic_arrow_upward)
         send.contentDescription = getString(if (running) R.string.aichat_stop else R.string.aichat_send)
+    }
+
+    /** The end of the last row (a tall answer shows its newest lines, not its top). */
+    private fun scrollToEnd() {
+        if (items.isEmpty()) return
+        list.scrollToPosition(items.size - 1)
+        // scrollToPosition only brings the row into view; the rest of a tall answer is a scroll away.
+        list.post {
+            if (list.canScrollVertically(1)) list.scrollBy(0, SCROLL_TO_END_PX)
+            updateToBottom()
+        }
+    }
+
+    private fun updateToBottom() {
+        toBottom.visibility = if (items.isNotEmpty() && list.canScrollVertically(1)) View.VISIBLE else View.GONE
+    }
+
+    private fun applyScale(s: Float) {
+        if (s == renderer.scale) return
+        renderer.scale = s
+        keepPosition { adapter.notifyDataSetChanged() }
+    }
+
+    /**
+     * Runs [change] keeping the top row where it is. The list stacks from the end, so a growing answer would push the
+     * text being read upwards; someone reading further up stays on the same lines.
+     */
+    private fun keepPosition(change: () -> Unit) {
+        val lm = list.layoutManager as LinearLayoutManager
+        val pos = lm.findFirstVisibleItemPosition()
+        val top = if (pos == RecyclerView.NO_POSITION) null else lm.findViewByPosition(pos)?.top
+        change()
+        if (top != null && pos < items.size) lm.scrollToPositionWithOffset(pos, top - list.paddingTop)
+    }
+
+    /**
+     * Two fingers on the list zoom the chat text (remembered in [UiPrefs.chatTextScale]). Seen before the list and
+     * the selectable text: once the second finger lands, they get a cancel and the rest of the gesture is the pinch.
+     */
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+            pinching = false
+            val r = android.graphics.Rect()
+            pinchArmed = list.getGlobalVisibleRect(r) && r.contains(ev.rawX.toInt(), ev.rawY.toInt())
+        }
+        if (pinchArmed) scaleDetector.onTouchEvent(ev)
+        if (pinchArmed && !pinching && ev.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+            pinching = true
+            val cancel = MotionEvent.obtain(ev).apply { action = MotionEvent.ACTION_CANCEL }
+            super.dispatchTouchEvent(cancel)
+            cancel.recycle()
+        }
+        if (pinching) {
+            if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+                pinching = false
+                pinchArmed = false
+            }
+            return true
+        }
+        return super.dispatchTouchEvent(ev)
     }
 
     private fun showStatus(text: String) {
@@ -330,6 +419,37 @@ class AiChatActivity : AppCompatActivity() {
                 }
             }
             MENU_DELETE -> AiChatActions.delete(this, api, chatId, c.title) { finish() }
+            MENU_EXPORT -> AlertDialog.Builder(this)
+                .setTitle(R.string.aichat_export)
+                .setItems(arrayOf(getString(R.string.aichat_export_share), getString(R.string.aichat_export_save))) { _, which ->
+                    if (which == 0) shareExport(c) else saveExport(c)
+                }
+                .setNegativeButton(R.string.cancel, null)
+                .show()
+        }
+    }
+
+    /** The whole chat as markdown text to the share sheet. */
+    private fun shareExport(c: AiChat) {
+        val send = Intent(Intent.ACTION_SEND)
+            .setType("text/plain")
+            .putExtra(Intent.EXTRA_SUBJECT, c.title.ifBlank { getString(R.string.aichat_new) })
+            .putExtra(Intent.EXTRA_TEXT, AiChatView.exportMarkdown(c, ZoneId.systemDefault()))
+        startActivity(Intent.createChooser(send, getString(R.string.aichat_export)))
+    }
+
+    /** The whole chat as `files/chat-export-<yyyyMMdd-HHmm>.md` in the chat's PC folder (never overwrites). */
+    private fun saveExport(c: AiChat) {
+        val a = api ?: return
+        val folder = c.folder.takeIf { it.isNotBlank() } ?: return
+        val bytes = AiChatView.exportMarkdown(c, ZoneId.systemDefault()).toByteArray(Charsets.UTF_8)
+        lifecycleScope.launch {
+            try {
+                val name = uploadUnique(a, PcPath.child(folder, "files"), AiChatView.exportFileName(LocalDateTime.now()), bytes)
+                Toast.makeText(this@AiChatActivity, getString(R.string.aichat_export_saved, "files/$name"), Toast.LENGTH_LONG).show()
+            } catch (e: IOException) {
+                Toast.makeText(this@AiChatActivity, getString(R.string.aichat_failed, e.message ?: e.javaClass.simpleName), Toast.LENGTH_LONG).show()
+            }
         }
     }
 
@@ -337,19 +457,6 @@ class AiChatActivity : AppCompatActivity() {
 
     /** A path or address in an answer: relative paths are inside the chat folder. */
     private fun openLink(link: String) = PcLinks.open(this, api, link, chat?.folder)
-
-    /** Markdown, plus one-tap spans on the paths and addresses Markwon did not make links ([TerminalLinks]). */
-    private fun markdown(text: String): Spanned {
-        val md = SpannableStringBuilder(markwon.toMarkdown(text))
-        val plain = md.toString()
-        for (l in TerminalLinks.all(plain)) {
-            if (md.getSpans(l.start, l.end, URLSpan::class.java).isNotEmpty()) continue
-            md.setSpan(object : ClickableSpan() {
-                override fun onClick(widget: View) = openLink(l.url)
-            }, l.start, l.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-        }
-        return md
-    }
 
     // --- attachments and voice ---------------------------------------------------------------------------------
 
@@ -471,82 +578,160 @@ class AiChatActivity : AppCompatActivity() {
 
     // --- list ----------------------------------------------------------------------------------------------------
 
-    private inner class Holder(frame: FrameLayout, val text: TextView) : RecyclerView.ViewHolder(frame)
+    private inner class Holder(
+        frame: FrameLayout,
+        val text: TextView?,
+        val body: LinearLayout? = null,
+        val footer: TextView? = null,
+        val footerRow: View? = null,
+        val copyButton: View? = null,
+    ) :
+        RecyclerView.ViewHolder(frame)
 
     private inner class Adapter : RecyclerView.Adapter<Holder>() {
-        override fun getItemCount(): Int = rows.size
+        override fun getItemCount(): Int = items.size
 
-        override fun getItemViewType(position: Int): Int {
-            val m = rows[position]
-            return when {
-                m.isUser -> TYPE_USER
-                m.isTool -> TYPE_TOOL
+        override fun getItemViewType(position: Int): Int = when (val it = items[position]) {
+            is AiChatItem.Tools -> TYPE_TOOL
+            is AiChatItem.Message -> when {
+                it.m.isUser -> TYPE_USER
+                it.m.isTool -> TYPE_TOOL // the "thinking" line
                 else -> TYPE_AI
             }
         }
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
             val d = parent.resources.displayMetrics.density
+            fun px(v: Int) = (v * d).toInt()
             val frame = FrameLayout(parent.context).apply {
                 layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             }
-            val tv = TextView(parent.context).apply {
-                setTextColor(ContextCompat.getColor(context, if (viewType == TYPE_TOOL) R.color.text_muted else R.color.text_primary))
-                when (viewType) {
-                    TYPE_TOOL -> {
-                        textSize = 12f
-                        typeface = Typeface.MONOSPACE
-                        maxLines = 2
-                        ellipsize = TextUtils.TruncateAt.END
-                        setPadding((d * 16).toInt(), (d * 2).toInt(), (d * 16).toInt(), (d * 2).toInt())
+            val side = px(10)
+            when (viewType) {
+                TYPE_AI -> {
+                    // Answers take the full width: markdown's list / quote margins (LeadingMarginSpan) and tables need it.
+                    val column = LinearLayout(parent.context).apply { orientation = LinearLayout.VERTICAL }
+                    val body = LinearLayout(parent.context).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setBackgroundResource(R.drawable.bg_bubble_ai)
+                        setPadding(px(14), px(10), px(14), px(12))
                     }
-                    else -> {
-                        textSize = 15f
-                        setTextIsSelectable(false)
-                        setBackgroundResource(if (viewType == TYPE_USER) R.drawable.bg_bubble_user else R.drawable.bg_bubble_ai)
-                        setPadding((d * 12).toInt(), (d * 8).toInt(), (d * 12).toInt(), (d * 8).toInt())
+                    column.addView(body, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                    val footerRow = LinearLayout(parent.context).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(px(6), 0, 0, 0)
+                    }
+                    val footer = TextView(parent.context).apply {
+                        setTextColor(ContextCompat.getColor(context, R.color.text_muted))
+                    }
+                    val copyButton = ImageButton(parent.context).apply {
+                        setImageResource(R.drawable.ic_copy)
+                        setColorFilter(ContextCompat.getColor(context, R.color.text_muted))
+                        contentDescription = getString(R.string.aichat_copy)
+                        setBackgroundResource(R.drawable.bg_row)
+                        scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
+                        setPadding(px(9), px(9), px(9), px(9))
+                    }
+                    footerRow.addView(copyButton, LinearLayout.LayoutParams(px(36), px(36)))
+                    footerRow.addView(footer, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                    column.addView(footerRow)
+                    frame.addView(column, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        setMargins(side, px(4), side, px(2))
+                    })
+                    return Holder(frame, null, body, footer, footerRow, copyButton)
+                }
+                TYPE_TOOL -> {
+                    val tv = TextView(parent.context).apply {
+                        setTextColor(ContextCompat.getColor(context, R.color.text_muted))
+                        setLineSpacing(0f, 1.1f)
+                        setPadding(px(16), px(4), px(16), px(4))
+                        setBackgroundResource(R.drawable.bg_row)
+                    }
+                    frame.addView(tv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        setMargins(px(4), 0, px(4), 0)
+                    })
+                    return Holder(frame, tv)
+                }
+                else -> {
+                    val tv = TextView(parent.context).apply {
+                        setTextColor(ContextCompat.getColor(context, R.color.text_primary))
+                        setLineSpacing(0f, ChatRenderer.LINE_SPACING)
+                        setBackgroundResource(R.drawable.bg_bubble_user)
+                        setPadding(px(14), px(10), px(14), px(10))
                         maxWidth = (parent.resources.displayMetrics.widthPixels * 0.86f).toInt()
-                        if (viewType == TYPE_AI) movementMethod = LinkMovementMethod.getInstance()
                     }
+                    frame.addView(tv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        gravity = Gravity.END
+                        setMargins(side, px(8), side, px(4))
+                    })
+                    return Holder(frame, tv)
                 }
             }
-            // Answers take the full width: a wrap_content TextView is measured without markdown's list / quote margins
-            // (LeadingMarginSpan), which cut off the ends of indented lines.
-            val width = if (viewType == TYPE_AI) ViewGroup.LayoutParams.MATCH_PARENT else ViewGroup.LayoutParams.WRAP_CONTENT
-            val lp = FrameLayout.LayoutParams(width, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                gravity = if (viewType == TYPE_USER) Gravity.END else Gravity.START
-                val side = (d * 10).toInt()
-                val v = (d * if (viewType == TYPE_TOOL) 1 else 4).toInt()
-                setMargins(side, v, side, v)
-            }
-            frame.addView(tv, lp)
-            return Holder(frame, tv)
+        }
+
+        override fun onViewAttachedToWindow(holder: Holder) {
+            holder.body?.let(renderer::reattach)
         }
 
         override fun onBindViewHolder(h: Holder, position: Int) {
-            val m = rows[position]
-            h.text.setOnLongClickListener { copy(m.text); true }
-            when {
-                m.isTool -> h.text.text = if (m.id == THINKING_ID) m.text else "▸ " + m.text
-                m.isUser -> h.text.text = if (m.files.isEmpty()) m.text else listOf(m.text, AiChatView.attachLine(m.files)).filter { it.isNotBlank() }.joinToString("\n")
-                else -> {
-                    val body = rendered.getOrPut(m.id + ":" + m.text.length) { markdown(m.text) }
-                    val mark = when (m.status) {
-                        AiChatView.STATUS_STOPPED -> getString(R.string.aichat_stopped)
-                        AiChatView.STATUS_ERROR -> getString(R.string.aichat_error)
-                        else -> null
-                    }
-                    if (mark == null) h.text.text = body
-                    else {
-                        val sb = SpannableStringBuilder(body)
-                        if (sb.isNotEmpty()) sb.append("\n")
-                        val start = sb.length
-                        sb.append("— ").append(mark)
-                        sb.setSpan(ForegroundColorSpan(ContextCompat.getColor(this@AiChatActivity, R.color.text_muted)), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                        h.text.text = sb
+            val s = renderer.scale
+            when (val item = items[position]) {
+                is AiChatItem.Tools -> bindTools(h.text!!, item, s)
+                is AiChatItem.Message -> {
+                    val m = item.m
+                    when {
+                        m.isTool -> h.text!!.apply { // the "thinking" line
+                            setTextSize(TypedValue.COMPLEX_UNIT_SP, ChatRenderer.TOOL_SP * s)
+                            setOnClickListener(null)
+                            isClickable = false
+                            maxLines = 1
+                            text = m.text
+                        }
+                        m.isUser -> h.text!!.apply {
+                            setTextSize(TypedValue.COMPLEX_UNIT_SP, ChatRenderer.BODY_SP * s)
+                            setOnLongClickListener { copy(m.text); true }
+                            text = if (m.files.isEmpty()) m.text else listOf(m.text, AiChatView.attachLine(m.files)).filter { it.isNotBlank() }.joinToString("\n")
+                        }
+                        else -> {
+                            renderer.bind(h.body!!, m.text)
+                            val f = footers[m.id]
+                            if (f == null) h.footerRow!!.visibility = View.GONE
+                            else {
+                                h.footerRow!!.visibility = View.VISIBLE
+                                val mark = when (f.status) {
+                                    AiChatView.STATUS_STOPPED -> getString(R.string.aichat_stopped)
+                                    AiChatView.STATUS_ERROR -> getString(R.string.aichat_error)
+                                    else -> null
+                                }
+                                h.footer!!.setTextSize(TypedValue.COMPLEX_UNIT_SP, ChatRenderer.FOOTER_SP)
+                                h.footer.text = AiChatView.footerLine(f, mark)
+                                h.copyButton!!.setOnClickListener { copy(f.copy) }
+                            }
+                        }
                     }
                 }
             }
+        }
+
+        /** A folded run of tools: one line ("도구 6개 사용 ▸", or "웹 검색 중: …" while it runs), a tap lists them all. */
+        private fun bindTools(tv: TextView, item: AiChatItem.Tools, s: Float) {
+            val open = item.key in expanded
+            val head = if (item.live) AiChatView.liveToolLabel(item.tools.last().text) else AiChatView.toolsLabel(item.tools)
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, ChatRenderer.TOOL_SP * s)
+            val many = item.tools.size > 1
+            tv.text = when {
+                !open -> if (many || item.live) "$head  ▸" else head
+                many -> "$head  ▾\n" + item.tools.joinToString("\n") { "· " + it.text }
+                else -> item.tools[0].text
+            }
+            tv.maxLines = if (open) Int.MAX_VALUE else 1
+            tv.ellipsize = if (open) null else TextUtils.TruncateAt.END
+            tv.setOnClickListener {
+                if (!expanded.add(item.key)) expanded.remove(item.key)
+                notifyItemChanged(items.indexOf(item).takeIf { it >= 0 } ?: return@setOnClickListener)
+            }
+            tv.setOnLongClickListener { copy(item.tools.joinToString("\n") { it.text }); true }
         }
     }
 
@@ -557,11 +742,13 @@ class AiChatActivity : AppCompatActivity() {
         private const val MENU_RENAME = 3
         private const val MENU_PIN = 4
         private const val MENU_DELETE = 5
+        private const val MENU_EXPORT = 6
         private const val TYPE_USER = 0
         private const val TYPE_AI = 1
         private const val TYPE_TOOL = 2
         private const val THINKING_ID = "thinking"
         private const val RETRY_MS = 2000L
+        private const val SCROLL_TO_END_PX = 1_000_000
         private const val MAX_ATTACH = 10
 
         fun intent(context: Context, id: String): Intent = Intent(context, AiChatActivity::class.java).putExtra(EXTRA_ID, id)
