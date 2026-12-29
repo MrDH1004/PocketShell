@@ -149,6 +149,9 @@
     <string name="video_unsupported">이 폰에서 재생할 수 없는 동영상 형식입니다. 오른쪽 위 다운로드 버튼으로 받아 다른 앱으로 열어 보세요.\n(%1$s)</string>
     <string name="video_no_host">PC에 연결되어 있지 않습니다.</string>
     <string name="files_download">다운로드</string>
+    <string name="files_open_external">다른 앱으로 열기</string>
+    <string name="files_no_app">이 파일을 열 수 있는 앱이 없습니다. Collabora Office 또는 ONLYOFFICE를 설치하세요.</string>
+    <string name="files_no_app_store">Play 스토어에서 찾기</string>
     <string name="files_downloading">%1$s 다운로드 중…</string>
     <string name="files_downloaded">%1$s 저장했습니다</string>
     <string name="files_downloading_many">파일 %1$d개 다운로드 중…</string>

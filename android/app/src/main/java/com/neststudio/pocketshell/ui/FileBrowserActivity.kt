@@ -556,7 +556,7 @@ class FileBrowserActivity : AppCompatActivity() {
     }
 
     private fun preview(e: FileEntry) {
-        FileViewerActivity.open(this, PcPath.child(current, e.name), e.name.substringAfterLast('\\'), e.size)
+        FileViewerActivity.open(this, PcPath.child(current, e.name), e.name.substringAfterLast('\\'), e.size, modified = e.modified)
     }
 
     /** Bottom action sheet for a long-pressed entry. */

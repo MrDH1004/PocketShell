@@ -44,7 +44,7 @@ object PcLinks {
             when {
                 entry == null -> Toast.makeText(activity, activity.getString(R.string.term_link_no_file, path), Toast.LENGTH_LONG).show()
                 entry.dir -> activity.startActivity(FileBrowserActivity.intent(activity, path, entry.name))
-                else -> FileViewerActivity.open(activity, PcPath.child(folder, entry.name), entry.name, entry.size, line ?: 0)
+                else -> FileViewerActivity.open(activity, PcPath.child(folder, entry.name), entry.name, entry.size, line ?: 0, entry.modified)
             }
         }
     }

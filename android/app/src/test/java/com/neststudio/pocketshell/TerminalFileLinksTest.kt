@@ -28,6 +28,8 @@ class TerminalFileLinksTest {
         assertEquals(listOf("../img/shot.png"), links("saved ../img/shot.png"))
         assertEquals(listOf("README.md"), links("Updated README.md."))
         assertEquals(listOf("screenshot.png"), links("`screenshot.png` 저장"))
+        assertEquals(listOf("보고서.docx", "out/표.xlsx"), links("보고서.docx 와 out/표.xlsx 생성"))
+        assertEquals(listOf("제안서.hwp"), links("제안서.hwp 저장"))
     }
 
     @Test

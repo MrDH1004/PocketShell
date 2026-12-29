@@ -2,4 +2,6 @@
 <paths>
     <!-- Must match AppUpdater.UPDATE_DIR -->
     <cache-path name="updates" path="updates/" />
+    <!-- Must match ExternalOpen.DIR: documents handed to an app on the phone -->
+    <cache-path name="open" path="open/" />
 </paths>

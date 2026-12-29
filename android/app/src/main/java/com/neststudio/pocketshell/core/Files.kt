@@ -224,6 +224,68 @@ object FilePreview {
         if (total > 0) "${(done * 100 / total).coerceIn(0, 100)}% · ${humanSize(done)} / ${humanSize(total)}" else humanSize(done)
 }
 
+/** Where a tap on a PC file goes. */
+enum class OpenRoute { VIEWER, VIDEO, EXTERNAL }
+
+/**
+ * Office documents (Word / Excel / PowerPoint, HWP, ODF, RTF) open in an app installed on the phone: downloaded into
+ * the app cache and handed over by content URI. The cached copy is one version of the PC file (path, size, mtime).
+ * PDF and CSV are not here: they keep the app's own viewer.
+ */
+object ExternalDocs {
+    private val MIME = mapOf(
+        "doc" to "application/msword",
+        "docx" to "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls" to "application/vnd.ms-excel",
+        "xlsx" to "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ppt" to "application/vnd.ms-powerpoint",
+        "pptx" to "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "hwp" to "application/x-hwp",
+        "hwpx" to "application/hwp+zip",
+        "odt" to "application/vnd.oasis.opendocument.text",
+        "ods" to "application/vnd.oasis.opendocument.spreadsheet",
+        "odp" to "application/vnd.oasis.opendocument.presentation",
+        "rtf" to "application/rtf",
+    )
+
+    const val MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000
+    const val CAP_BYTES = 500L * 1024 * 1024
+
+    fun mime(name: String): String? = MIME[FilePreview.extension(name)]
+
+    fun route(name: String): OpenRoute = when {
+        FilePreview.isVideo(name) -> OpenRoute.VIDEO
+        mime(name) != null -> OpenRoute.EXTERNAL
+        else -> OpenRoute.VIEWER
+    }
+
+    /** Cache folder name for one version of a PC file: a changed size or mtime gets a new folder (fresh download). */
+    fun cacheKey(path: String, size: Long, modified: String): String {
+        val md = java.security.MessageDigest.getInstance("SHA-1")
+        val bytes = md.digest("${path.lowercase(Locale.ROOT)}|$size|$modified".toByteArray(Charsets.UTF_8))
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    /** A file name the phone's file system takes (the PC name, Windows-invalid characters replaced). */
+    fun safeName(name: String): String = name.replace(Regex("""[\\/:*?"<>|]"""), "_").ifBlank { "file" }
+
+    /** One cached version: its folder [name], [bytes] and when it was last used. */
+    data class Cached(val name: String, val bytes: Long, val lastUsed: Long)
+
+    /** Folders to delete: unused for [maxAgeMs], then the least recently used until the rest fit in [capBytes]. */
+    fun evict(items: List<Cached>, now: Long, maxAgeMs: Long = MAX_AGE_MS, capBytes: Long = CAP_BYTES): Set<String> {
+        val (old, fresh) = items.partition { now - it.lastUsed > maxAgeMs }
+        val out = old.mapTo(HashSet()) { it.name }
+        var total = fresh.sumOf { it.bytes }
+        for (c in fresh.sortedBy { it.lastUsed }) {
+            if (total <= capBytes) break
+            out += c.name
+            total -= c.bytes
+        }
+        return out
+    }
+}
+
 /** What a browser row shows for an entry (icon). */
 enum class FileCategory { FOLDER, CODE, IMAGE, TEXT, ARCHIVE, MEDIA, OTHER }
 

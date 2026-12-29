@@ -23,6 +23,12 @@
         <intent>
             <action android:name="android.speech.RecognitionService" />
         </intent>
+        <!-- Office documents open in an app on the phone: ExternalOpen checks one is installed before downloading. -->
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="content" android:mimeType="application/*" />
+        </intent>
+
     </queries>
 
     <application
@@ -146,7 +152,7 @@
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />
 
-        <!-- Serves downloaded update APKs (cache/updates/) to the package installer. -->
+        <!-- Serves downloaded update APKs (cache/updates/) to the package installer, documents (cache/open/) to office apps. -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

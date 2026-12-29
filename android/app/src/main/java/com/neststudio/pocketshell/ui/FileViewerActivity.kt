@@ -37,6 +37,8 @@ import com.neststudio.pocketshell.core.FileSort
 import com.neststudio.pocketshell.core.ImageNav
 import com.neststudio.pocketshell.core.PcPath
 import com.neststudio.pocketshell.core.PreviewKind
+import com.neststudio.pocketshell.core.ExternalDocs
+import com.neststudio.pocketshell.core.OpenRoute
 import com.neststudio.pocketshell.core.EditRefusal
 import com.neststudio.pocketshell.core.EditSession
 import com.neststudio.pocketshell.core.Sha256
@@ -711,11 +713,20 @@ class FileViewerActivity : AppCompatActivity() {
         fun webIntent(context: Context, url: String, name: String): Intent =
             Intent(context, FileViewerActivity::class.java).putExtra(EXTRA_URL, url).putExtra(EXTRA_NAME, name).putExtra(EXTRA_SIZE, -1L)
 
-        /** The app's preview of a PC file: the video player for videos, this viewer for the rest. */
-        /** [line] > 0: a text file opens scrolled to that line (as raw text, also for markdown). */
-        fun open(context: Context, path: String, name: String, size: Long, line: Int = 0) = context.startActivity(
-            if (FilePreview.isVideo(name)) VideoPlayerActivity.intent(context, path, name, size)
-            else intent(context, path, name, size).putExtra(EXTRA_LINE, line),
-        )
+        /**
+         * A tap on a PC file: the video player for videos, an app on the phone for office documents ([modified] keeps
+         * its cached copy current), this viewer for the rest. [line] > 0: a text file opens scrolled to that line.
+         */
+        fun open(context: Context, path: String, name: String, size: Long, line: Int = 0, modified: String = "") {
+            when (ExternalDocs.route(name)) {
+                OpenRoute.VIDEO -> context.startActivity(VideoPlayerActivity.intent(context, path, name, size))
+                OpenRoute.EXTERNAL -> {
+                    val activity = context as? AppCompatActivity ?: return
+                    val api = (context.applicationContext as PkshellApp).api() ?: return
+                    ExternalOpen.open(activity, api, path, name, size, modified)
+                }
+                OpenRoute.VIEWER -> context.startActivity(intent(context, path, name, size).putExtra(EXTRA_LINE, line))
+            }
+        }
     }
 }
