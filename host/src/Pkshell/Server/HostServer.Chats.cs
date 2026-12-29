@@ -33,11 +33,15 @@ public sealed partial class HostServer
     {
         public string? Title { get; set; }
         public bool? Pinned { get; set; }
+        /// <summary>A model id from the chat's <c>models</c> ("" = Codex default); null = unchanged.</summary>
+        public string? Model { get; set; }
     }
 
     private object ChatView(ChatRecord c) => new
     {
         c.Id, c.Title, c.Engine, c.Created, c.Updated, c.Pinned, c.SessionId, c.Messages,
+        model = ChatModels.Effective(c) ?? "",
+        models = ChatModels.For(c.Engine),
         folder = _chats.Folder(c.Id),
         live = _chatRunner.Live(c.Id)?.Snapshot(),
     };
@@ -115,6 +119,11 @@ public sealed partial class HostServer
             if (_chats.Get(id) == null) return Error(404, "챗이 없습니다");
             if (req.Title != null && !_chats.Rename(id, req.Title)) return Error(400, "이름을 입력하세요");
             if (req.Pinned is { } pin) _chats.SetPinned(id, pin);
+            if (req.Model != null)
+            {
+                if (!_chats.SetModel(id, req.Model)) return Error(400, "이 챗에서 쓸 수 없는 모델입니다");
+                Log.Info($"chat {id}: model {(req.Model.Length > 0 ? req.Model : "default")} by {AuthOf(ctx).DeviceId ?? "local"}");
+            }
             return _chats.Get(id) is { } c ? Json(ChatView(c)) : Error(404, "챗이 없습니다");
         });
 

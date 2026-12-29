@@ -40,6 +40,7 @@ import com.neststudio.pocketshell.R
 import com.neststudio.pocketshell.core.AiChat
 import com.neststudio.pocketshell.core.AiChatItem
 import com.neststudio.pocketshell.core.AiChatLive
+import com.neststudio.pocketshell.core.AiChatModel
 import com.neststudio.pocketshell.core.AiChatMessage
 import com.neststudio.pocketshell.core.AiChatView
 import com.neststudio.pocketshell.core.AnswerFooter
@@ -67,7 +68,7 @@ import kotlin.math.abs
 /**
  * One 챗 (general chat, DESIGN §16): the PC's Claude Code / Codex answers; the answer streams in through long polls
  * (`/api/chats/{id}/live`) and is saved on the PC even when this screen is closed. Top bar: 챗 폴더 (file browser) and
- * ⋮ (터미널로 이어가기, 대화 내보내기, 이름 바꾸기, 고정, 삭제). Paths in answers open with one tap; answers render through
+ * ⋮ (모델 변경, 터미널로 이어가기, 대화 내보내기, 이름 바꾸기, 고정, 삭제). Paths in answers open with one tap; answers render through
  * [ChatRenderer] (tables, highlighted code, long-press selection), tool runs fold into one line, pinch zooms the text.
  */
 class AiChatActivity : AppCompatActivity() {
@@ -152,6 +153,7 @@ class AiChatActivity : AppCompatActivity() {
         toolbar.setNavigationOnClickListener { finish() }
         toolbar.menu.add(0, MENU_FILES, 0, R.string.aichat_files).setIcon(R.drawable.ic_folder_open)
             .setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+        toolbar.menu.add(0, MENU_MODEL, 1, R.string.aichat_model)
         toolbar.menu.add(0, MENU_TERMINAL, 1, R.string.aichat_terminal)
         toolbar.menu.add(0, MENU_EXPORT, 1, R.string.aichat_export)
         toolbar.menu.add(0, MENU_RENAME, 2, R.string.aichat_rename)
@@ -246,7 +248,8 @@ class AiChatActivity : AppCompatActivity() {
     private fun render() {
         val c = chat ?: return
         toolbar.title = c.title.ifBlank { getString(R.string.aichat_new) }
-        toolbar.subtitle = AiChatView.engineName(c.engine)
+        toolbar.subtitle = AiChatView.subtitle(c)
+        toolbar.menu.findItem(MENU_MODEL)?.isVisible = c.models.isNotEmpty()
         toolbar.menu.findItem(MENU_PIN)?.setTitle(if (c.pinned) R.string.aichat_unpin else R.string.aichat_pin)
         val running = live?.running == true
         val shown = AiChatView.rows(c.messages, live).toMutableList()
@@ -258,7 +261,7 @@ class AiChatActivity : AppCompatActivity() {
         val atEnd = stickToEnd || !list.canScrollVertically(1)
         rows = shown
         items = AiChatView.items(shown, running)
-        footers = AiChatView.footers(shown, running, ZoneId.systemDefault())
+        footers = AiChatView.footers(shown, running, ZoneId.systemDefault(), c.models)
         if (atEnd) adapter.notifyDataSetChanged() else keepPosition { adapter.notifyDataSetChanged() }
         if (rows.isEmpty()) {
             val hint = getString(R.string.aichat_start_hint, AiChatView.engineName(c.engine))
@@ -419,6 +422,7 @@ class AiChatActivity : AppCompatActivity() {
                 }
             }
             MENU_DELETE -> AiChatActions.delete(this, api, chatId, c.title) { finish() }
+            MENU_MODEL -> chooseModel(c)
             MENU_EXPORT -> AlertDialog.Builder(this)
                 .setTitle(R.string.aichat_export)
                 .setItems(arrayOf(getString(R.string.aichat_export_share), getString(R.string.aichat_export_save))) { _, which ->
@@ -426,6 +430,37 @@ class AiChatActivity : AppCompatActivity() {
                 }
                 .setNegativeButton(R.string.cancel, null)
                 .show()
+        }
+    }
+
+    /** ⋮ 모델 변경: one choice among the chat's models (the current one checked); applies from the next question. */
+    private fun chooseModel(c: AiChat) {
+        val models = c.models
+        if (models.isEmpty()) return
+        AlertDialog.Builder(this)
+            .setTitle(R.string.aichat_model)
+            .setSingleChoiceItems(models.map { it.name }.toTypedArray(), models.indexOfFirst { it.id == c.model }) { d, which ->
+                d.dismiss()
+                val pick = models[which]
+                if (pick.id != c.model) setModel(pick)
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun setModel(pick: AiChatModel) {
+        val a = api ?: return
+        lifecycleScope.launch {
+            try {
+                val updated = a.updateAiChat(chatId, model = pick.id)
+                chat = chat?.copy(model = updated.model, models = updated.models)
+                render()
+                Toast.makeText(this@AiChatActivity, getString(R.string.aichat_model_set, pick.name), Toast.LENGTH_SHORT).show()
+            } catch (e: IOException) {
+                Toast.makeText(this@AiChatActivity, getString(R.string.aichat_failed, e.message ?: ""), Toast.LENGTH_LONG).show()
+            } catch (e: JSONException) {
+                Toast.makeText(this@AiChatActivity, R.string.aichat_old_host, Toast.LENGTH_LONG).show()
+            }
         }
     }
 
@@ -743,6 +778,7 @@ class AiChatActivity : AppCompatActivity() {
         private const val MENU_PIN = 4
         private const val MENU_DELETE = 5
         private const val MENU_EXPORT = 6
+        private const val MENU_MODEL = 7
         private const val TYPE_USER = 0
         private const val TYPE_AI = 1
         private const val TYPE_TOOL = 2

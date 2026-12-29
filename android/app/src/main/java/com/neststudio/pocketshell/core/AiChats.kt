@@ -54,6 +54,8 @@ data class AiChatMessage(
     val files: List<String>,
     /** When the PC saved it (ISO UTC): a question when it was sent, answer parts when the answer ended. */
     val time: String? = null,
+    /** The model id an answer was written with ("sonnet", a Codex slug); null = Codex default or an older answer. */
+    val model: String? = null,
 ) {
     val isUser: Boolean get() = role == ChatMessage.ROLE_USER
     val isTool: Boolean get() = role == ChatMessage.ROLE_TOOL
@@ -87,6 +89,10 @@ data class AiChat(
     val folder: String,
     val messages: List<AiChatMessage>,
     val live: AiChatLive?,
+    /** The model for the next answers ("" = Codex default); "" from a host before 0.2.210. */
+    val model: String = "",
+    /** The models this chat can switch to (⋮ 모델 변경), the default first; empty from an older host. */
+    val models: List<AiChatModel> = emptyList(),
 ) {
     companion object {
         fun parse(text: String): AiChat {
@@ -95,13 +101,20 @@ data class AiChat(
             o.optJSONArray("messages")?.let { a ->
                 for (i in 0 until a.length()) {
                     val m = a.optJSONObject(i) ?: continue
-                    msgs += AiChatMessage(m.optString("id"), m.optString("role"), m.optString("text"), m.str("status"), m.optJSONArray("files").strings(), m.str("time"))
+                    msgs += AiChatMessage(m.optString("id"), m.optString("role"), m.optString("text"), m.str("status"), m.optJSONArray("files").strings(), m.str("time"), m.str("model"))
                 }
             }
             val live = o.optJSONObject("live")?.let(AiChatLive::parse)
+            val models = ArrayList<AiChatModel>()
+            o.optJSONArray("models")?.let { a ->
+                for (i in 0 until a.length()) {
+                    val m = a.optJSONObject(i) ?: continue
+                    models += AiChatModel(m.optString("id"), m.optString("name").ifEmpty { m.optString("id") })
+                }
+            }
             return AiChat(
                 o.getString("id"), o.optString("title"), o.optString("engine"), o.optBoolean("pinned"), o.str("sessionId"),
-                o.optString("folder"), msgs, live,
+                o.optString("folder"), msgs, live, o.optString("model"), models,
             )
         }
     }
@@ -128,6 +141,14 @@ object AiChatView {
     }
 
     fun engineName(engine: String): String = if (engine == ENGINE_CODEX) "Codex" else "Claude"
+
+    /** A model id as shown: its name from [models], else the id with a capital ("opus" → "Opus"); "" = "기본". */
+    fun modelName(id: String, models: List<AiChatModel>): String =
+        models.firstOrNull { it.id == id }?.name ?: if (id.isEmpty()) "기본" else id.replaceFirstChar { it.uppercaseChar() }
+
+    /** The top bar under the title: "Claude · Sonnet"; just the engine from a host without models. */
+    fun subtitle(chat: AiChat): String =
+        if (chat.models.isEmpty()) engineName(chat.engine) else engineName(chat.engine) + " · " + modelName(chat.model, chat.models)
 
     /** The text sent with attachments, as the user sees it in the bubble. */
     fun attachLine(files: List<String>): String = "첨부: " + files.joinToString(", ") { it.substringAfterLast('/') }
@@ -185,7 +206,9 @@ object AiChatView {
      * how long it took (question sent → answer saved; both are in chat.json) and the turn's whole answer as markdown
      * for the copy button. The turn still being written has none.
      */
-    fun footers(rows: List<AiChatMessage>, running: Boolean, zone: java.time.ZoneId): Map<String, AnswerFooter> {
+    fun footers(
+        rows: List<AiChatMessage>, running: Boolean, zone: java.time.ZoneId, models: List<AiChatModel> = emptyList(),
+    ): Map<String, AnswerFooter> {
         val out = HashMap<String, AnswerFooter>()
         var question: AiChatMessage? = null
         var turn = ArrayList<AiChatMessage>()
@@ -197,7 +220,8 @@ object AiChatView {
                 val start = instant(question?.time)
                 val seconds = if (end != null && start != null && !end.isBefore(start)) java.time.Duration.between(start, end).seconds else null
                 val clock = end?.atZone(zone)?.toLocalTime()?.let { String.format(Locale.ROOT, "%02d:%02d", it.hour, it.minute) }
-                out[last.id] = AnswerFooter(clock, seconds, answers.joinToString("\n\n") { it.text.trim() }.trim(), last.status)
+                val model = last.model?.takeIf { it.isNotEmpty() }?.let { modelName(it, models) }
+                out[last.id] = AnswerFooter(clock, seconds, answers.joinToString("\n\n") { it.text.trim() }.trim(), last.status, model)
             }
             turn = ArrayList()
         }
@@ -221,9 +245,9 @@ object AiChatView {
         }
     }
 
-    /** The footer line: "13:52 · 24초", plus the stopped / error mark when there is one. */
+    /** The footer line: "13:52 · 24초 · Sonnet", plus the stopped / error mark when there is one. */
     fun footerLine(f: AnswerFooter, mark: String?): String =
-        listOfNotNull(f.time, f.seconds?.let(::duration), mark).joinToString(" · ")
+        listOfNotNull(f.time, f.seconds?.let(::duration), f.model, mark).joinToString(" · ")
 
     /** ⋮ 대화 내보내기: the whole chat as one markdown document. */
     fun exportMarkdown(chat: AiChat, zone: java.time.ZoneId): String {
@@ -282,8 +306,11 @@ sealed class AiChatItem {
     data class Tools(val key: String, val tools: List<AiChatMessage>, val live: Boolean) : AiChatItem()
 }
 
-/** Under a finished answer: [time] "13:52" (local), [seconds] it took, [copy] the turn's answer markdown. */
-data class AnswerFooter(val time: String?, val seconds: Long?, val copy: String, val status: String?)
+/** Under a finished answer: [time] "13:52" (local), [seconds] it took, [copy] the turn's answer markdown, [model] its name. */
+data class AnswerFooter(val time: String?, val seconds: Long?, val copy: String, val status: String?, val model: String? = null)
+
+/** A model a chat can use: [id] for the PC ("" = Codex default), [name] to show. */
+data class AiChatModel(val id: String, val name: String)
 
 private fun JSONObject.str(name: String): String? = if (has(name) && !isNull(name)) optString(name) else null
 

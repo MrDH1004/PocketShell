@@ -93,6 +93,33 @@ public class ChatStoreTests : IDisposable
     }
 
     [Fact]
+    public void SetModelValidatesAndKeepsBackwardCompatibleJson()
+    {
+        var store = new ChatStore(_root);
+        var c = store.Create(ChatEngines.Claude);
+        Assert.Null(store.Get(c.Id)!.Model);
+        Assert.True(store.SetModel(c.Id, "opus"));
+        Assert.Equal("opus", store.Get(c.Id)!.Model);
+        Assert.False(store.SetModel(c.Id, "gpt-6"));
+        Assert.False(store.SetModel(c.Id, ""));
+        Assert.Equal("opus", store.Get(c.Id)!.Model);
+        Assert.False(store.SetModel("nochat", "opus"));
+
+        // An older chat.json without "model" still loads and answers with Sonnet.
+        var old = store.Create(ChatEngines.Claude);
+        var path = Path.Combine(_root, old.Id, ChatStore.FileName);
+        File.WriteAllText(path, $$"""{"id":"{{old.Id}}","title":"t","engine":"claude","messages":[{"id":"1","role":"assistant","text":"a"}]}""");
+        var loaded = store.Get(old.Id)!;
+        Assert.Null(loaded.Model);
+        Assert.Null(loaded.Messages[0].Model);
+        Assert.Equal("sonnet", ChatModels.Effective(loaded));
+
+        var codex = store.Create(ChatEngines.Codex);
+        Assert.True(store.SetModel(codex.Id, ""));
+        Assert.Null(store.Get(codex.Id)!.Model);
+    }
+
+    [Fact]
     public void TitleFromFirstLineCutShort()
     {
         Assert.Equal("안녕, 1+1은?", ChatStore.TitleFrom("\n  안녕,   1+1은?  \n두 번째 줄"));
@@ -190,31 +217,71 @@ public class ChatStreamTests
     [Fact]
     public void ArgsKeepPermissionsAndResume()
     {
-        var a = ChatRunner.ClaudeArgs("abc-1");
+        var a = ChatRunner.ClaudeArgs("abc-1", "opus");
         Assert.Contains("--restricted", a);
         Assert.Equal("dontAsk", a[a.IndexOf("--permission-mode") + 1]);
         Assert.Equal("none", a[a.IndexOf("--permission-prompts") + 1]);
         Assert.Equal(ChatRunner.ClaudeTools, a[a.IndexOf("--tools") + 1]);
         Assert.DoesNotContain("Bash", ChatRunner.ClaudeTools);
         Assert.Equal("abc-1", a[a.IndexOf("--resume") + 1]);
-        Assert.DoesNotContain("--resume", ChatRunner.ClaudeArgs(null));
+        Assert.Equal("opus", a[a.IndexOf("--model") + 1]);
+        Assert.DoesNotContain("--resume", ChatRunner.ClaudeArgs(null, "sonnet"));
+        Assert.DoesNotContain("--model", ChatRunner.ClaudeArgs(null, null));
 
-        var x = ChatRunner.CodexArgs("t-1", [@"C:\chat\files\a.png"]);
+        var x = ChatRunner.CodexArgs("t-1", "gpt-x", [@"C:\chat\files\a.png"]);
+        Assert.Equal("gpt-x", x[x.IndexOf("-m") + 1]);
+        Assert.True(x.IndexOf("-m") < x.IndexOf("resume")); // an exec option, before the resume subcommand
         Assert.Equal("workspace-write", x[x.IndexOf("-s") + 1]);
         Assert.Equal("approval_policy=never", x[x.IndexOf("-c") + 1]);
         Assert.Equal("t-1", x[x.IndexOf("resume") + 1]);
         Assert.Equal(@"C:\chat\files\a.png", x[x.IndexOf("-i") + 1]);
         Assert.Equal("-", x[^1]);
-        Assert.DoesNotContain("resume", ChatRunner.CodexArgs(null, []));
+        Assert.DoesNotContain("resume", ChatRunner.CodexArgs(null, null, []));
+        Assert.DoesNotContain("-m", ChatRunner.CodexArgs(null, null, []));
     }
 
     [Fact]
     public void TerminalCommandOnlyWithSafeIds()
     {
-        Assert.Equal("claude --resume abc-1", ChatRunner.TerminalCommand(new ChatRecord { Engine = "claude", SessionId = "abc-1" }));
+        Assert.Equal("claude --resume abc-1 --model sonnet", ChatRunner.TerminalCommand(new ChatRecord { Engine = "claude", SessionId = "abc-1" }));
+        Assert.Equal("claude --resume abc-1 --model opus", ChatRunner.TerminalCommand(new ChatRecord { Engine = "claude", SessionId = "abc-1", Model = "opus" }));
         Assert.Equal("codex resume abc-1", ChatRunner.TerminalCommand(new ChatRecord { Engine = "codex", SessionId = "abc-1" }));
-        Assert.Equal("claude", ChatRunner.TerminalCommand(new ChatRecord { Engine = "claude", SessionId = "x; rm -rf" }));
+        Assert.Equal("claude --model sonnet", ChatRunner.TerminalCommand(new ChatRecord { Engine = "claude", SessionId = "x; rm -rf" }));
+        Assert.Equal("claude --model sonnet", ChatRunner.TerminalCommand(new ChatRecord { Engine = "claude", Model = "opus; calc" })); // never typed
         Assert.Equal("codex", ChatRunner.TerminalCommand(new ChatRecord { Engine = "codex" }));
+    }
+
+    [Fact]
+    public void ClaudeModelsAreAnAllowlistWithSonnetDefault()
+    {
+        Assert.Equal(new[] { "sonnet", "opus", "haiku", "fable" }, ChatModels.For(ChatEngines.Claude).Select(m => m.Id));
+        Assert.Equal("sonnet", ChatModels.Effective(new ChatRecord { Engine = "claude" })); // old chats without a model
+        Assert.Equal("haiku", ChatModels.Effective(new ChatRecord { Engine = "claude", Model = "haiku" }));
+        Assert.Equal("sonnet", ChatModels.Effective(new ChatRecord { Engine = "claude", Model = "--dangerous" }));
+        Assert.True(ChatModels.TryNormalize("claude", " Opus ", out var s) && s == "opus");
+        Assert.False(ChatModels.TryNormalize("claude", "", out _));
+        Assert.False(ChatModels.TryNormalize("claude", "claude-opus-5-6", out _));
+        Assert.False(ChatModels.TryNormalize("claude", "opus --tools Bash", out _));
+        Assert.True(ChatModels.TryNormalize("codex", "", out var d) && d == null); // "" = Codex default
+        Assert.False(ChatModels.TryNormalize("codex", "sonnet", out _));
+        Assert.Equal(ChatModels.CodexDefault, ChatModels.For(ChatEngines.Codex)[0]);
+        Assert.Null(ChatModels.Effective(new ChatRecord { Engine = "codex", Model = "not-listed-xyz" }));
+    }
+
+    [Fact]
+    public void CodexModelsComeFromTheVisibleCacheEntries()
+    {
+        var json = """
+            {"fetched_at":"x","models":[
+              {"slug":"gpt-a","display_name":"GPT-A","visibility":"list"},
+              {"slug":"hidden-one","display_name":"H","visibility":"hide"},
+              {"slug":"Bad Slug; x","display_name":"B","visibility":"list"},
+              {"slug":"gpt-b.1","visibility":"list"},
+              {"slug":"gpt-a","display_name":"dup","visibility":"list"}]}
+            """;
+        var list = ChatModels.ParseCodexCache(json);
+        Assert.Equal(new[] { new ChatModel("gpt-a", "GPT-A"), new ChatModel("gpt-b.1", "gpt-b.1") }, list);
+        Assert.Empty(ChatModels.ParseCodexCache("{}"));
     }
 }
 
@@ -238,7 +305,7 @@ public class ChatRunnerTests : IDisposable
     }
 
     private static ProcessSpec Spec(ChatRecord c, string folder, string prompt, IReadOnlyList<string> images) =>
-        new("fake", ChatRunner.ClaudeArgs(c.SessionId), folder, prompt);
+        new("fake", ChatRunner.ClaudeArgs(c.SessionId, ChatModels.Effective(c)), folder, prompt);
 
     private static async Task<ChatLive> Finished(ChatRun run)
     {
@@ -277,10 +344,17 @@ public class ChatRunnerTests : IDisposable
         Assert.Equal("안녕, 1+1은?", proc.Calls[0].Stdin);
         Assert.Equal(Path.Combine(_root, chat.Id), proc.Calls[0].WorkingDirectory);
         Assert.DoesNotContain("--resume", proc.Calls[0].Args);
+        Assert.Equal("sonnet", proc.Calls[0].Args[proc.Calls[0].Args.ToList().IndexOf("--model") + 1]);
+        Assert.Equal("sonnet", saved.Messages[2].Model);
+        Assert.Null(saved.Messages[1].Model); // tool lines carry no model
 
+        Assert.True(store.SetModel(chat.Id, "opus")); // applies from the next question, same conversation
         var (run2, _, _) = runner.Start(chat.Id, "다음", null);
         await Finished(run2!);
-        Assert.Equal("c8197340-37fb-4842-8bb3-6d1751472d57", proc.Calls[1].Args[proc.Calls[1].Args.ToList().IndexOf("--resume") + 1]);
+        var args2 = proc.Calls[1].Args.ToList();
+        Assert.Equal("c8197340-37fb-4842-8bb3-6d1751472d57", args2[args2.IndexOf("--resume") + 1]);
+        Assert.Equal("opus", args2[args2.IndexOf("--model") + 1]);
+        Assert.Equal("opus", store.Get(chat.Id)!.Messages[^1].Model);
     }
 
     [Fact]

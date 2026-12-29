@@ -304,10 +304,11 @@ class ApiClient(
         request("POST", "/api/chats/${q(id)}/stop")
     }
 
-    suspend fun updateAiChat(id: String, title: String? = null, pinned: Boolean? = null): com.neststudio.pocketshell.core.AiChat {
+    suspend fun updateAiChat(id: String, title: String? = null, pinned: Boolean? = null, model: String? = null): com.neststudio.pocketshell.core.AiChat {
         val body = JSONObject()
         if (title != null) body.put("title", title)
         if (pinned != null) body.put("pinned", pinned)
+        if (model != null) body.put("model", model)
         return com.neststudio.pocketshell.core.AiChat.parse(request("PUT", "/api/chats/${q(id)}", body))
     }
 

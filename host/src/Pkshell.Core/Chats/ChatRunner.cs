@@ -235,6 +235,7 @@ public sealed class ChatRunner
     {
         string? status = null;
         string? error = null;
+        var model = ChatModels.Effective(chat);
         try
         {
             var images = files.Where(f => ImageExts.Contains(Path.GetExtension(f))).Select(f => Path.Combine(folder, f.Replace('/', '\\'))).ToList();
@@ -274,7 +275,7 @@ public sealed class ChatRunner
         }
         finally
         {
-            try { SaveAnswer(chat.Id, run, status, error); }
+            try { SaveAnswer(chat.Id, run, status, error, model); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 Log.Error($"chat {chat.Id}: answer could not be saved: {ex.Message}");
@@ -292,7 +293,7 @@ public sealed class ChatRunner
     }
 
     /// <summary>The run's parts become messages; the last answer carries the stopped / error mark.</summary>
-    private void SaveAnswer(string id, ChatRun run, string? status, string? error)
+    private void SaveAnswer(string id, ChatRun run, string? status, string? error, string? model)
     {
         var parts = run.Snapshot().Parts.Where(p => p.Text.Trim().Length > 0).ToList();
         _store.Update(id, c =>
@@ -302,6 +303,7 @@ public sealed class ChatRunner
             foreach (var p in parts)
             {
                 var m = new ChatMessage { Id = Ids.NewHexId(12), Role = p.Role, Text = p.Role == ChatRoles.Assistant ? p.Text.Trim() : p.Text, Time = now };
+                if (p.Role == ChatRoles.Assistant) m.Model = model;
                 c.Messages.Add(m);
                 if (p.Role == ChatRoles.Assistant) lastAnswer = m;
             }
@@ -309,7 +311,7 @@ public sealed class ChatRunner
             {
                 if (status == ChatStatuses.Error || lastAnswer == null || !ReferenceEquals(c.Messages[^1], lastAnswer))
                 {
-                    lastAnswer = new ChatMessage { Id = Ids.NewHexId(12), Role = ChatRoles.Assistant, Text = error ?? "", Time = now };
+                    lastAnswer = new ChatMessage { Id = Ids.NewHexId(12), Role = ChatRoles.Assistant, Text = error ?? "", Time = now, Model = model };
                     c.Messages.Add(lastAnswer);
                 }
                 lastAnswer.Status = status;
@@ -333,19 +335,20 @@ public sealed class ChatRunner
         if (chat.Engine == ChatEngines.Claude)
         {
             if (Find("claude") is not { } exe) return null;
-            return new ProcessSpec(exe, ClaudeArgs(chat.SessionId), folder, prompt);
+            return new ProcessSpec(exe, ClaudeArgs(chat.SessionId, ChatModels.Effective(chat)), folder, prompt);
         }
         if (chat.Engine == ChatEngines.Codex)
         {
             if (Find("codex") is not { } exe) return null;
-            return new ProcessSpec(exe, CodexArgs(chat.SessionId, images), folder, prompt);
+            return new ProcessSpec(exe, CodexArgs(chat.SessionId, ChatModels.Effective(chat), images), folder, prompt);
         }
         return null;
     }
 
     public const string ClaudeTools = "Read,Write,Edit,Glob,Grep,WebSearch,WebFetch";
 
-    public static List<string> ClaudeArgs(string? sessionId)
+    /// <param name="model">An allowlisted id (<see cref="ChatModels"/>); null = the CLI default.</param>
+    public static List<string> ClaudeArgs(string? sessionId, string? model)
     {
         var a = new List<string>
         {
@@ -354,13 +357,16 @@ public sealed class ChatRunner
             "--tools", ClaudeTools, "--allowedTools", ClaudeTools,
             "--permission-mode", "dontAsk", "--permission-prompts", "none",
         };
+        if (!string.IsNullOrEmpty(model)) { a.Add("--model"); a.Add(model); }
         if (!string.IsNullOrEmpty(sessionId)) { a.Add("--resume"); a.Add(sessionId); }
         return a;
     }
 
-    public static List<string> CodexArgs(string? sessionId, IReadOnlyList<string> images)
+    /// <param name="model">An allowlisted Codex model id; null = Codex's own default (config.toml).</param>
+    public static List<string> CodexArgs(string? sessionId, string? model, IReadOnlyList<string> images)
     {
         var a = new List<string> { "exec", "--json", "--skip-git-repo-check", "-s", "workspace-write", "-c", "approval_policy=never" };
+        if (!string.IsNullOrEmpty(model)) { a.Add("-m"); a.Add(model); }
         if (!string.IsNullOrEmpty(sessionId)) { a.Add("resume"); a.Add(sessionId); }
         foreach (var img in images) { a.Add("-i"); a.Add(img); }
         a.Add("-"); // the prompt from stdin
@@ -370,9 +376,11 @@ public sealed class ChatRunner
     /// <summary>The command typed into a terminal session in the chat folder to go on with the same conversation.</summary>
     public static string TerminalCommand(ChatRecord chat)
     {
-        var exe = chat.Engine == ChatEngines.Codex ? "codex" : "claude";
-        if (string.IsNullOrEmpty(chat.SessionId) || !IsSafeId(chat.SessionId)) return exe;
-        return chat.Engine == ChatEngines.Codex ? $"codex resume {chat.SessionId}" : $"claude --resume {chat.SessionId}";
+        var codex = chat.Engine == ChatEngines.Codex;
+        var model = ChatModels.Effective(chat); // allowlisted ids only: safe to type into a shell
+        var modelArg = model == null ? "" : (codex ? " -m " : " --model ") + model;
+        if (string.IsNullOrEmpty(chat.SessionId) || !IsSafeId(chat.SessionId)) return (codex ? "codex" : "claude") + modelArg;
+        return codex ? $"codex resume {chat.SessionId}{modelArg}" : $"claude --resume {chat.SessionId}{modelArg}";
     }
 
     /// <summary>A CLI conversation id typed into a shell: letters, digits and '-' only (UUIDs).</summary>

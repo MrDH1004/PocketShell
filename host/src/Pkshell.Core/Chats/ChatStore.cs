@@ -38,6 +38,8 @@ public sealed class ChatMessage
     public string? Status { get; set; }
     /// <summary>Attachments of a user message, relative to the chat folder ("files/photo.jpg").</summary>
     public List<string>? Files { get; set; }
+    /// <summary>The model id an assistant message was answered with ("sonnet", a Codex slug); null = Codex default or older answers.</summary>
+    public string? Model { get; set; }
 }
 
 /// <summary>A general chat (chat.json in its own folder, DESIGN §16).</summary>
@@ -52,6 +54,8 @@ public sealed class ChatRecord
     public bool Pinned { get; set; }
     /// <summary>The CLI's own conversation id (Claude session_id / Codex thread_id) to continue with; null before the first answer.</summary>
     public string? SessionId { get; set; }
+    /// <summary>The model for the next answers (<see cref="ChatModels"/>); null = the engine default (Claude: Sonnet).</summary>
+    public string? Model { get; set; }
     public List<ChatMessage> Messages { get; set; } = new();
 }
 
@@ -149,6 +153,15 @@ public sealed class ChatStore
         var t = CleanTitle(title);
         return t != null && Update(id, c => { c.Title = t; return true; }, touch: false);
     }
+
+    /// <summary>Sets the model for the next answers; false when the chat is missing or the model is not on its engine's list.</summary>
+    public bool SetModel(string id, string? model) =>
+        Update(id, c =>
+        {
+            if (!ChatModels.TryNormalize(c.Engine, model, out var stored)) return false;
+            c.Model = stored;
+            return true;
+        }, touch: false);
 
     public bool SetPinned(string id, bool pinned) => Update(id, c => { c.Pinned = pinned; return true; }, touch: false);
 
