@@ -992,7 +992,7 @@ class SessionListActivity : AppCompatActivity() {
             .show()
     }
 
-    /** Hosts before 0.2.223; newer ones: [RecentCleaner.confirmDeleteFolder]. */
+    /** Hosts before 0.2.224; newer ones: [RecentCleaner.confirmDeleteFolder]. */
     private fun confirmDeleteWithFolder(s: SessionInfo) {
         if (s.isExternal) return
         AlertDialog.Builder(this)

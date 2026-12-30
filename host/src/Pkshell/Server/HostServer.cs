@@ -1443,7 +1443,7 @@ public sealed partial class HostServer : IDisposable
             return Results.NoContent();
         });
 
-        // ?folder=1 (apps before 0.2.223, web): the whole project instead, as /api/folders/delete.
+        // ?folder=1 (apps before 0.2.224, web): the whole project instead, as /api/folders/delete.
         app.MapDelete("/api/sessions/{id}", async (HttpContext ctx, string id, string? folder) =>
         {
             if (TryExtPid(id, out _)) return Error(400, "external sessions cannot be deleted");

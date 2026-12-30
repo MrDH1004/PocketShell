@@ -80,7 +80,7 @@ public sealed class RecentExternals
         title is { Length: > 2 } && title[1] == ' ' && (title[0] == '\u2733' || title[0] is >= '\u2801' and <= '\u28FF');
 
     /// <summary>
-    /// The PC window (open or closed) runs or once ran an AI CLI. Only those are listed (0.2.223+); plain windows are
+    /// The PC window (open or closed) runs or once ran an AI CLI. Only those are listed (0.2.224+); plain windows are
     /// still recorded and come back with "숨긴 항목 보기".
     /// </summary>
     public bool HadAi(SessionDto s)

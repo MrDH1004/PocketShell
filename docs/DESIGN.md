@@ -130,9 +130,9 @@ Session { id: string(12 hex), kind: "host"|"external"|"history"|"recent",
 | POST | `/api/worktrees` | 병렬 작업(0.2.193+, `GitWorktrees`). body `{cwd, name, agent, cols?, rows?}` → Session. name → 슬러그(앞뒤 공백 제거·소문자·공백→`-`, 영문 소문자·숫자·`-_.`만, 영문·숫자로 시작, 40자 이하, `..`·끝 `.`·`.lock` 금지). 메인 체크아웃(`rev-parse --git-common-dir`의 부모) 옆 `<부모>\<저장소 이름>-<슬러그>`가 이미 있으면 409, 없으면 cwd에서 `git worktree add -b <슬러그> <경로> HEAD`(자식 프로세스, 30초 제한, stderr를 그대로 400/409로) 후 그 폴더에서 AI CLI 세션 시작. 커밋 안 한 변경은 원래 폴더에 남음(HEAD에서 분기). 폰: + 메뉴 'worktree로 새 작업'(목록의 Git 폴더 중 선택) 또는 Git 세션 길게 누르기 |
 | POST | `/api/worktrees/remove` | body `{cwd}` → `{removed, branch}`. cwd가 연결된 worktree(`.git` 파일 → gitdir에 `commondir`)일 때만, 그 worktree 안에서 실행 중인 host 세션·PC 콘솔이 있으면 409. 메인 체크아웃에서 `git worktree remove <경로>`(--force 없음: 변경·새 파일이 있으면 git 메시지로 409). 브랜치는 지우지 않음. 폰: 끝난 worktree 세션(최근) 길게 누르기 'worktree 정리' |
 | GET | `/api/usage` | AI 사용량(0.2.193+, `AgentUsage`, 공유 게스트 403 — `/api/system`과 같음). `{claude?:{today:{input,output,cacheWrite,cacheRead,total}, window?:{start,end,tokens}, estimated:true}, codex?:{limits:[{name:"primary"\|"secondary", usedPercent, windowMinutes, resetsAt?}], plan?, at?}, at}`. 데이터 없는 쪽은 null. Claude = `<claude>\projects\**\*.jsonl`의 assistant 줄 `message.usage`(message.id+requestId 중복 1번), 최근 30시간에 쓰인 파일만, 처음엔 파일 끝에서 거꾸로 30시간 전 항목까지, 이후엔 덧붙은 줄만. 오늘 = 로컬 자정부터. 5시간 구간 = ccusage 방식 추정(시간순, 구간 끝 뒤 첫 항목이 새 구간: 시작 = 그 시각의 정시, 그 정시가 이전 구간 안이면 그 시각; 끝 = 시작+5h, now < 끝이면 현재 구간). 플랜 한도(%)는 로컬에 없어 모름. Codex = 가장 최근 rollout 3개의 끝 2MB에서 마지막 `token_count`의 `rate_limits`(리셋 시각이 지난 창은 뺌). `claude.limits`(0.2.195+): oh-my-claudecode HUD 캐시 `<claude>\plugins\oh-my-claudecode\.usage-cache-anthropic.json`을 읽기만(`ClaudeHudUsage`, lastSuccessAt(없으면 error=false일 때 timestamp)이 30분 이내일 때만, 네트워크 호출 없음, `credentialIdentity` 등 다른 필드는 읽지 않음) → `{weeklyPercent?, weeklyResetsAt?, fiveHourPercent?, fiveHourResetsAt?, buckets[{label, percent, resetsAt?}], at, source:"hud-cache"}`(5시간 값은 `fiveHourPercent/ResetsAt` 또는 `fiveHour:{percent|utilization, resetsAt|resets_at}`, 리셋이 지난 창은 뺌). 45초 캐시. 폰: PC 사용량 줄 아래 한 줄(같은 ⋮ 토글, 60초마다) — 캐시 있으면 `Claude 주 78% · 리셋 12/31 10:00`, 없으면 `Claude 5h 37M · 5h 리셋 01:00(추정)`(오늘이 아니면 날짜 붙임). 누르면 자세히(출처: HUD 캐시 / 이 PC 대화 기록 추정) |
-| DELETE | `/api/sessions/{id}` | 완전 삭제: running이면 종료를 기다린 뒤 기록까지 삭제(최근에도 안 남음), history면 삭제. `?folder=1`이면 세션 대신 그 폴더 전체(`/api/folders/delete`와 같음, 0.2.223 전 폰용) |
-| POST | `/api/recents/check` · `/clean` · `/restore` | 최근 정리(0.2.223+, 17절). 게스트 403 |
-| POST | `/api/folders/check` · `/delete` | 프로젝트 폴더 하나 삭제(0.2.223+, 17.2절). 게스트 403 |
+| DELETE | `/api/sessions/{id}` | 완전 삭제: running이면 종료를 기다린 뒤 기록까지 삭제(최근에도 안 남음), history면 삭제. `?folder=1`이면 세션 대신 그 폴더 전체(`/api/folders/delete`와 같음, 0.2.224 전 폰용) |
+| POST | `/api/recents/check` · `/clean` · `/restore` | 최근 정리(0.2.224+, 17절). 게스트 403 |
+| POST | `/api/folders/check` · `/delete` | 프로젝트 폴더 하나 삭제(0.2.224+, 17.2절). 게스트 403 |
 | POST | `/api/sessions/{id}/end` | 종료만: host 세션은 셸을 끝내고 기록을 남김(최근으로 이동, 204; 실행 중이 아니면 409). `ext-<pid>`는 그 콘솔의 셸 프로세스 트리를 종료(서버 자신이 그 콘솔에서 실행 중이면 409) |
 | POST | `/api/external/{pid}/adopt` | 외부 콘솔의 cwd(가능하면)·셸 종류로 새 host 세션 생성 → Session (AC-14). cwd를 못 얻으면 사용자 홈 |
 | POST | `/api/pair/start` | 2절 |
@@ -188,7 +188,7 @@ Session { id: string(12 hex), kind: "host"|"external"|"history"|"recent",
 - 시나리오는 AC 번호별 함수. Android 렌더링은 `android` 모듈 JVM 단위테스트(`gradlew test`)가 담당하고, QA 드라이버는 adb 기기가 연결돼 있으면 APK 설치·실행 스모크까지 수행.
 
 ## 10. 호스트 구현 확정 사항 (계약 보충, host 구현 기준)
-- 폴더 삭제: 허용 조건과 옮기는 방법은 17.2절(0.2.223+). 폴더를 옮긴 뒤 그 폴더의 AI 대화 기록도 휴지통으로 보낸다(`AgentHistory`): Claude Code `<CLAUDE_CONFIG_DIR 또는 ~\.claude>\projects\<폴더 경로의 영숫자 외 문자를 '-'로>`와 그 이름에 `-`가 붙은 하위 폴더용 항목 중, *.jsonl에 기록된 cwd가 모두 이 폴더 안인 것(cwd 기록이 없으면 이름이 정확히 같을 때만), Codex `<CODEX_HOME 또는 ~\.codex>\sessions|archived_sessions\**\*.jsonl` 중 첫 줄(session_meta)의 cwd가 이 폴더 안인 것. 못 옮긴 항목이 있으면 500 + 개수. 세션 목록의 `folderDeletable:true`(프로젝트 루트 바로 아래 폴더, external 제외)는 0.2.223 전 폰만 본다. PocketShell이 만든 폴더라는 뜻이 아니다.
+- 폴더 삭제: 허용 조건과 옮기는 방법은 17.2절(0.2.224+). 폴더를 옮긴 뒤 그 폴더의 AI 대화 기록도 휴지통으로 보낸다(`AgentHistory`): Claude Code `<CLAUDE_CONFIG_DIR 또는 ~\.claude>\projects\<폴더 경로의 영숫자 외 문자를 '-'로>`와 그 이름에 `-`가 붙은 하위 폴더용 항목 중, *.jsonl에 기록된 cwd가 모두 이 폴더 안인 것(cwd 기록이 없으면 이름이 정확히 같을 때만), Codex `<CODEX_HOME 또는 ~\.codex>\sessions|archived_sessions\**\*.jsonl` 중 첫 줄(session_meta)의 cwd가 이 폴더 안인 것. 못 옮긴 항목이 있으면 500 + 개수. 세션 목록의 `folderDeletable:true`(프로젝트 루트 바로 아래 폴더, external 제외)는 0.2.224 전 폰만 본다. PocketShell이 만든 폴더라는 뜻이 아니다.
 - 폰 세션 목록 길게 누르기(`SessionActions`): 실행 중 host = 세션 종료 / 세션 삭제 / (가능하면) 세션과 폴더 삭제, 기록 = 기록 삭제 / 세션과 폴더 삭제, PC 콘솔 = 세션 종료만. 모두 확인 창을 거친다.
 - 응답 코드: 성공 GET/POST = 200 + JSON(`POST /api/sessions`, resume, adopt 포함). `DELETE /api/sessions/{id}`, `DELETE /api/devices/{id}` = 204(본문 없음). 없음 = 404, history가 아닌 세션 resume = 409, 셸 실행 실패 등 = 400. 오류 본문 `{"error":"..."}`.
 - local 토큰 전용 엔드포인트(`pair/start`, `devices`)에 기기 토큰으로 접근하면 401(403 아님).
@@ -360,7 +360,7 @@ Claude 챗만. 세션(터미널)의 권한·빠른 승인·목록과는 따로�
 - 중복 방지: `POST /api/chats/{id}/send`의 `key`(폰이 만든 id, 64자까지)를 질문에 저장하고, 같은 key가 다시 오면 200만 답하고 묻지 않는다. key를 모르는 옛 호스트에는 다시 보내기 전에 챗의 마지막 질문이 같은 글·첨부인지 본다.
 - 글 없이 온 첨부는 프롬프트에 "열어 보고 짧게 쓸모 있는 답을 할 것"을 붙인다(`ChatRunner.Prompt`). 저장된 질문의 글은 빈 채로 둔다.
 
-## 17. 최근 정리와 폴더 삭제 (0.2.223+)
+## 17. 최근 정리와 폴더 삭제 (0.2.224+)
 ### 17.1 최근 목록
 - `/api/sessions`에서 빼는 것(`KeepListed`, 저장된 기록은 그대로):
   - AI가 한 번도 돌지 않은 PC 창. 실행 중이어도 뺀다. AI가 시작되면 10초 안에 나타나고, 그 뒤로는 최근에 남는다(`Entry.AiSeen`). 폰에서 만든 세션은 해당 없음.

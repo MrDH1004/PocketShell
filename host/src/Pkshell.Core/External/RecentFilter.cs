@@ -60,7 +60,7 @@ public static class RecentFilter
 
     /// <summary>
     /// The folder is in the user's profile (or a Desktop moved out of it, e.g. to OneDrive): not listed under 최근
-    /// (0.2.223+). Short 8.3 names are expanded first ("DESKTO~1").
+    /// (0.2.224+). Short 8.3 names are expanded first ("DESKTO~1").
     /// </summary>
     public static bool InProfile(string? cwd) => InAny(cwd, ProfileTrees.Value);
 

@@ -118,7 +118,7 @@ object SessionActions {
     /**
      * A running session can be ended (its record stays under 최근) or deleted; a record can be deleted. A console
      * opened on the PC can only be ended. Deleting the folder too is offered only when the host allows it. A session with a folder offers
-     * that project's git changes. [canClean] (host ≥ 0.2.223): the host checks any project folder and says why one
+     * that project's git changes. [canClean] (host ≥ 0.2.224): the host checks any project folder and says why one
      * cannot be deleted, so that is always offered; a row under 최근 ([inRecent]) can also be cleaned or selected.
      */
     fun of(s: SessionInfo, canClean: Boolean = false, inRecent: Boolean = false): List<SessionAction> = buildList {

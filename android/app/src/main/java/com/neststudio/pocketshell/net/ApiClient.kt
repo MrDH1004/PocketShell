@@ -414,7 +414,7 @@ class ApiClient(
 
     /**
      * Sessions, the starred folders and what the host can do with 최근. [all]: also what the host leaves out (PC windows
-     * without an AI, past sessions in the user's profile; host ≥ 0.2.223, older ones list everything anyway).
+     * without an AI, past sessions in the user's profile; host ≥ 0.2.224, older ones list everything anyway).
      */
     suspend fun sessionList(all: Boolean = false): com.neststudio.pocketshell.core.SessionList =
         com.neststudio.pocketshell.core.SessionList.parse(request("GET", if (all) "/api/sessions?all=1" else "/api/sessions"))
