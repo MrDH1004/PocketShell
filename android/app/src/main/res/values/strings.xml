@@ -148,8 +148,6 @@
     <string name="video_loading_failed">동영상을 불러오지 못했습니다. PC 연결을 확인하세요.\n(%1$s)</string>
     <string name="video_unsupported">이 폰에서 재생할 수 없는 동영상 형식입니다. 오른쪽 위 다운로드 버튼으로 받아 다른 앱으로 열어 보세요.\n(%1$s)</string>
     <string name="video_no_host">PC에 연결되어 있지 않습니다.</string>
-    <string name="audio_channel">음악 재생</string>
-    <string name="audio_stop">재생 종료</string>
     <string name="audio_play">재생</string>
     <string name="audio_pause">일시정지</string>
     <string name="audio_prev">이전 음악</string>

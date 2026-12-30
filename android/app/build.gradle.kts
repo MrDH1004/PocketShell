@@ -73,7 +73,6 @@ dependencies {
     // In-app video player: streams PC files with Range requests over the app's pinned OkHttp client.
     implementation("androidx.media3:media3-exoplayer:1.5.1")
     implementation("androidx.media3:media3-ui:1.5.1")
-    implementation("androidx.media3:media3-session:1.5.1") // music: background playback and its notification
     implementation("androidx.media3:media3-datasource-okhttp:1.5.1")
     implementation("io.noties.markwon:core:4.6.2") // .md previews in the file viewer
     implementation("io.noties.markwon:ext-tables:4.6.2")
