@@ -92,7 +92,8 @@ object ChatWith {
                 val chat = if (engine != null) api.createAiChat(engine).also { created = it.id } else api.aiChat(chatId.orEmpty())
                 val files = copyIn(activity.contentResolver, api, PcPath.child(chat.folder, "files"), item)
                 created = null // from here on it is the user's
-                activity.startActivity(AiChatActivity.intent(activity, chat.id, files, (item as? Item.Link)?.url))
+                // A PC file may be one of this chat's folder: not ours to take away.
+                activity.startActivity(AiChatActivity.intent(activity, chat.id, files, (item as? Item.Link)?.url, own = item !is Item.PcFiles))
             } catch (e: IOException) {
                 toast(activity, activity.getString(R.string.chatwith_failed, e.message ?: e.javaClass.simpleName))
             } catch (e: SecurityException) {

@@ -30,7 +30,8 @@ import java.io.IOException
 
 /**
  * The attachments that go with the next question, above the message field: pictures from the phone at once, other files as
- * a chip with the name; upload progress on each, × removes one, a tap opens it or tries a failed one again.
+ * a chip with the name; upload progress on each, × removes one, a tap opens it or tries a failed one again. The line above
+ * them says what happens to them; while 보내기 waits, a tap on it takes that back.
  */
 class AttachStrip(
     private val activity: AppCompatActivity,
@@ -50,20 +51,26 @@ class AttachStrip(
 
     fun show(draft: ChatDraft) {
         val files = draft.files
+        val cancel = draft.cancellable
         box.visibility = if (files.isEmpty()) View.GONE else View.VISIBLE
         val uploading = files.count { !it.ready && !it.failed }
         val out = draft.outgoing
+        val takeBack = if (cancel) activity.getString(R.string.aichat_attach_cancel) else ""
         caption.text = when {
             out != null -> activity.getString(when (draft.delivery) {
                 ChatDraft.Delivery.SENDING -> R.string.aichat_attach_sending
                 ChatDraft.Delivery.BUSY -> R.string.aichat_attach_after_answer
                 ChatDraft.Delivery.OFFLINE -> R.string.aichat_attach_offline
-            }) + out.text.lineSequence().first().let { if (it.isEmpty()) "" else " · $it" }
+            }) + takeBack + out.text.lineSequence().first().let { if (it.isEmpty()) "" else " · $it" }
             files.any { it.failed } -> activity.getString(R.string.aichat_attach_failed)
-            draft.sendWhenReady -> activity.getString(R.string.aichat_attach_then_send, files.size - uploading, files.size)
+            draft.waiting -> activity.getString(R.string.aichat_attach_then_send, files.size - uploading, files.size) + takeBack
             uploading > 0 -> activity.getString(R.string.aichat_attach_uploading, files.size - uploading, files.size)
             else -> activity.getString(R.string.aichat_attach_unsent, files.size)
         }
+        caption.minimumHeight = if (cancel) dp(44) else 0
+        caption.setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, if (cancel) R.drawable.ic_close else 0, 0)
+        caption.setOnClickListener(if (cancel) View.OnClickListener { draft.cancel() } else null)
+        caption.isClickable = cancel
         caption.setTextColor(color(if (files.any { it.failed }) R.color.recording else R.color.text_secondary))
         val gone = views.keys - files.map { it.id }.toSet()
         for (id in gone) row.removeView(views.remove(id))
@@ -110,6 +117,7 @@ class AttachStrip(
             setBackgroundColor(0x99000000.toInt())
         }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         addView(ImageView(activity).apply {
+            tag = "remove"
             setImageResource(R.drawable.ic_close)
             imageTintList = android.content.res.ColorStateList.valueOf(0xFFFFFFFF.toInt())
             // A 24dp disc in a 36dp touch area in the corner.
@@ -136,6 +144,7 @@ class AttachStrip(
             this.text = text
             visibility = if (text.isEmpty()) View.GONE else View.VISIBLE
         }
+        v.findViewWithTag<View>("remove").visibility = if (draft.removable(f.id)) View.VISIBLE else View.GONE
         v.contentDescription = listOf(f.name, text).filter { it.isNotEmpty() }.joinToString(", ")
     }
 

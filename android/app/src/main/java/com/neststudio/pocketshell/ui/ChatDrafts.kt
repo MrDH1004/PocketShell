@@ -6,8 +6,10 @@ import android.util.Log
 import com.neststudio.pocketshell.PkshellApp
 import com.neststudio.pocketshell.R
 import com.neststudio.pocketshell.core.DraftFile
+import com.neststudio.pocketshell.core.DraftRules
 import com.neststudio.pocketshell.core.DraftState
 import com.neststudio.pocketshell.core.FilePreview
+import com.neststudio.pocketshell.core.OutboxRules
 import com.neststudio.pocketshell.core.Outgoing
 import com.neststudio.pocketshell.core.PcPath
 import com.neststudio.pocketshell.core.PreviewKind
@@ -28,9 +30,10 @@ import java.io.IOException
 import java.util.UUID
 
 /**
- * The unsent question of one chat: its text and attachments. Not tied to the screen: uploads go on when it is left, and
- * everything is there again when the user comes back, also after Android ended the app ([dir] keeps it; null: a question
- * being edited, forgotten with the screen). Used on the main thread only.
+ * The unsent question of one chat: its text and attachments. Files go up to the PC at once, the question only after
+ * 보내기 ([send]). Not tied to the screen: uploads go on when it is left, and everything is there again when the user
+ * comes back, also after Android ended the app ([dir] keeps it; null: a question being edited, forgotten with the
+ * screen). Used on the main thread only.
  */
 class ChatDraft internal constructor(private val app: PkshellApp, private val pcId: String, private val chatId: String, private val dir: File?) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -43,15 +46,18 @@ class ChatDraft internal constructor(private val app: PkshellApp, private val pc
         private set
     /** Percent uploaded, by file id. */
     val progress = HashMap<String, Int>()
-    /** The question goes out by itself once all files are up: picked in the chat, or 보내기 was pressed during the upload. */
-    var sendWhenReady = false
+    /** 보내기 was pressed during the upload: the question goes out once all files are up, unless it is changed before. */
+    var waiting = false
+        private set
     /** The question that left the message field and is not on the PC yet; [files] still has its files. */
     var outgoing: Outgoing? = null
         private set
     var delivery = Delivery.SENDING
         private set
-    /** The screen is sending the text of the message field: it must not go out a second time with a file. */
-    var paused = false
+    /** [outgoing] is being sent, or may be on the PC already: too late to take it or a file of it back. */
+    private val locked: Boolean get() = outgoing?.let { delivery == Delivery.SENDING || it.unsure } == true
+    /** [cancel] does something. */
+    val cancellable: Boolean get() = waiting || (outgoing != null && !locked)
     /** The files of the question being written, without those of [outgoing]. */
     val open: List<DraftFile> get() = files.filterNot { it.id in outgoing?.ids.orEmpty() }
     /** The screen showing it, told on every change. */
@@ -67,7 +73,6 @@ class ChatDraft internal constructor(private val app: PkshellApp, private val pc
             val s = File(dir, STATE).takeIf { it.isFile }?.let { DraftState.parse(it.readText()) } ?: DraftState()
             text = s.text
             files = s.files
-            sendWhenReady = s.autoSend
             outgoing = s.outgoing
             files.filter { !it.ready && !it.failed }.forEach(::start) // the app ended in the middle of it
             advance()
@@ -76,7 +81,7 @@ class ChatDraft internal constructor(private val app: PkshellApp, private val pc
 
     private val api: ApiClient? get() = app.store.get(pcId)?.let(app::apiFor)
 
-    /** Files of this phone, sent by themselves once uploaded; [camera]: the app's own picture, taken over. */
+    /** Files of this phone, uploaded at once; [camera]: the app's own picture, taken over. */
     suspend fun addPhone(uris: List<Uri>, camera: Boolean = false) {
         val resolver = app.contentResolver
         val new = withContext(Dispatchers.IO) {
@@ -86,39 +91,60 @@ class ChatDraft internal constructor(private val app: PkshellApp, private val pc
                 DraftFile(newId(), name, local = uri.toString(), image = image)
             }
         }
-        addAuto(new)
-    }
-
-    /** Files on the PC: copied there, then sent like [addPhone]. */
-    fun addPc(paths: List<String>) = addAuto(paths.map { DraftFile(newId(), PcPath.name(it), pc = it, image = FilePreview.kind(PcPath.name(it), 0) == PreviewKind.IMAGE) })
-
-    /** Files that are in the chat folder already ("이것으로 챗", a question being edited): the user writes the question and sends it. */
-    fun addReady(paths: List<String>) = add(
-        paths.filter { p -> files.none { it.path == p } }
-            .map { DraftFile(newId(), it.substringAfterLast('/'), path = it, image = FilePreview.kind(it.substringAfterLast('/'), 0) == PreviewKind.IMAGE) },
-    )
-
-    private fun addAuto(new: List<DraftFile>) {
-        // Next to files that wait for the user's question, these wait too.
-        if (dir != null && open.isEmpty()) sendWhenReady = true
         add(new)
     }
 
+    /** Files on the PC: copied into the chat folder. */
+    fun addPc(paths: List<String>) = add(paths.map { DraftFile(newId(), PcPath.name(it), pc = it, image = FilePreview.kind(PcPath.name(it), 0) == PreviewKind.IMAGE) })
+
+    /** Files that are in the chat folder already ("이것으로 챗", a question being edited); [own]: see [DraftFile]. */
+    fun addReady(paths: List<String>, own: Boolean = false) = add(
+        paths.filter { p -> files.none { it.path == p } }
+            .map { DraftFile(newId(), it.substringAfterLast('/'), path = it, image = FilePreview.kind(it.substringAfterLast('/'), 0) == PreviewKind.IMAGE, own = own) },
+    )
+
     private fun add(new: List<DraftFile>) {
+        if (new.isEmpty()) return
+        waiting = false
         files = files + new
         changed()
         new.filter { !it.ready }.forEach(::start)
     }
 
-    fun remove(id: String) {
-        val out = outgoing
-        if (out != null && id in out.ids) {
-            if (delivery == Delivery.SENDING) return // too late
-            outgoing = out.copy(ids = out.ids - id)
+    /** The user typed: a question that waits for its uploads does not go out half written. */
+    fun type(now: String) {
+        if (now == text) return
+        text = now
+        if (waiting) {
+            waiting = false
+            onChange?.invoke()
         }
-        jobs.remove(id)?.cancel()
+    }
+
+    /** 보내기: the question goes out as soon as its files are up, once. */
+    fun send() {
+        waiting = true
+        changed()
+    }
+
+    /** The question is not sent after all and is in the message field again. */
+    fun cancel() {
+        waiting = false
+        if (outgoing != null && !locked) giveBack() else changed()
+    }
+
+    fun removable(id: String): Boolean = !locked || id !in outgoing?.ids.orEmpty()
+
+    fun remove(id: String) {
+        val f = files.firstOrNull { it.id == id } ?: return
+        if (!removable(id)) return
+        outgoing = outgoing?.let { it.copy(ids = it.ids - id) }
+        waiting = false
+        // A copy on the PC goes on without us: its job takes the file away again.
+        if (f.pc == null) jobs.remove(id)?.cancel()
         progress -= id
-        files.firstOrNull { it.id == id }?.let(::forget)
+        forget(f)
+        if (f.own && f.path != null) scope.launch { recycle(f.path) }
         files = files.filterNot { it.id == id }
         if (outgoing?.ids?.isEmpty() == true) giveBack() else changed()
     }
@@ -138,7 +164,7 @@ class ChatDraft internal constructor(private val app: PkshellApp, private val pc
             }
             d.mkdirs()
             val tmp = File(d, "$STATE.tmp")
-            tmp.writeText(DraftState(text, files, sendWhenReady, outgoing, pcId, chatId).toJson())
+            tmp.writeText(DraftState(text, files, outgoing, pcId, chatId).toJson())
             if (!tmp.renameTo(File(d, STATE))) throw IOException("rename failed")
         } catch (e: IOException) {
             Log.w(TAG, "draft of $chatId not saved", e)
@@ -154,7 +180,7 @@ class ChatDraft internal constructor(private val app: PkshellApp, private val pc
         files.forEach(::forget)
         files = emptyList()
         text = ""
-        sendWhenReady = false
+        waiting = false
         save()
     }
 
@@ -164,18 +190,15 @@ class ChatDraft internal constructor(private val app: PkshellApp, private val pc
         advance()
     }
 
-    /** Sends what is due: the question once its files are up, or one that did not reach the PC yet. */
-    fun advance() {
-        if (dir == null || paused) return
-        if (outgoing == null && sendWhenReady) {
-            if (files.isEmpty()) sendWhenReady = false
-            else if (files.all { it.ready }) {
-                outgoing = Outgoing(newId(), text.trim(), files.map { it.id }.toSet())
-                delivery = Delivery.SENDING
-                text = ""
-                sendWhenReady = false
-                return changed()
-            }
+    /** Sends what is due: the question of a 보내기 once its files are up, or one that did not reach the PC yet. */
+    private fun advance() {
+        if (dir == null) return // the screen sends an edited question
+        if (outgoing == null && DraftRules.due(waiting, files)) {
+            outgoing = Outgoing(newId(), text.trim(), files.map { it.id }.toSet())
+            delivery = Delivery.SENDING
+            text = ""
+            waiting = false
+            return changed()
         }
         if (outgoing != null && deliverJob?.isActive != true) deliverJob = scope.launch { deliver() }
     }
@@ -205,6 +228,7 @@ class ChatDraft internal constructor(private val app: PkshellApp, private val pc
             try {
                 val local = keep(f)
                 oneByOne.withLock {
+                    if (files.none { it.id == f.id }) return@launch // removed while it waited
                     val a = api ?: throw IOException(app.getString(R.string.aichat_upload_no_pc))
                     val to = PcPath.child(folder ?: a.aiChat(chatId).folder.also { folder = it }, "files")
                     val item = if (f.pc != null) ChatWith.Item.PcFiles(listOf(f.pc)) else ChatWith.Item.Phone(listOf(Uri.parse(local)))
@@ -220,7 +244,11 @@ class ChatDraft internal constructor(private val app: PkshellApp, private val pc
                     }
                     jobs -= f.id
                     progress -= f.id
-                    update(f.id) { it.copy(path = path) }
+                    // A file picked from this very folder was there before.
+                    val own = f.pc == null || !PcPath.parentOrTop(f.pc).equals(to, ignoreCase = true)
+                    if (files.none { it.id == f.id }) {
+                        if (own) recycle(path)
+                    } else update(f.id) { it.copy(path = path, own = own) }
                 }
             } catch (e: IOException) {
                 failed(f.id, e)
@@ -236,8 +264,23 @@ class ChatDraft internal constructor(private val app: PkshellApp, private val pc
         Log.w(TAG, "attachment not uploaded", e)
         jobs -= id
         progress -= id
+        if (files.none { it.id == id }) return
+        waiting = false // not without this file
         update(id) { it.copy(failed = true) }
         onError?.invoke(app.getString(R.string.aichat_upload_failed, e.message ?: e.javaClass.simpleName))
+    }
+
+    /** A removed attachment leaves the chat folder too (to the Recycle Bin), so the AI does not come across it. */
+    private suspend fun recycle(path: String) {
+        try {
+            val a = api ?: return
+            val base = folder ?: a.aiChat(chatId).folder.also { folder = it }
+            a.fileOp("delete", listOf(PcPath.child(base, path.replace('/', '\\'))))
+        } catch (e: IOException) {
+            Log.w(TAG, "removed attachment left on the PC", e)
+        } catch (e: JSONException) {
+            Log.w(TAG, "removed attachment left on the PC", e)
+        }
     }
 
     /**
@@ -282,25 +325,33 @@ class ChatDraft internal constructor(private val app: PkshellApp, private val pc
     private suspend fun deliver() {
         var offline = OFFLINE_MS
         while (true) {
-            val out = outgoing ?: return
             val a = api ?: return
-            val paths = files.filter { it.id in out.ids }.mapNotNull { it.path }
+            var tried: Outgoing? = null
             var wait: Long
             try {
+                // Looking for the PC first: until it is back, the question can still be taken back.
+                val there = if (delivery == Delivery.OFFLINE || outgoing?.unsure == true) a.aiChat(chatId) else null
+                val out = outgoing ?: return
+                val paths = files.filter { it.id in out.ids }.mapNotNull { it.path }
+                val wasOffline = delivery == Delivery.OFFLINE
                 delivery = Delivery.SENDING
+                if (wasOffline) onChange?.invoke()
                 // A host before 0.2.218 does not know the key: look whether the question is there.
-                if (out.unsure && a.aiChat(chatId).messages.any { it.files.containsAll(paths) }) return delivered(out)
+                if (out.unsure && there?.messages?.lastOrNull { it.isUser }?.let { it.text == out.text && it.files == paths } == true) return delivered(out)
+                tried = out
                 outgoing = out.copy(unsure = true)
                 save()
                 a.sendAiChat(chatId, out.text, paths, out.key)
                 return delivered(out)
             } catch (e: JSONException) {
                 Log.w(TAG, "question of $chatId: unexpected answer", e)
-                return delivered(out)
+                tried?.let { return delivered(it) }
+                delivery = Delivery.OFFLINE
+                wait = OFFLINE_MAX_MS
             } catch (e: ApiException) {
                 when (e.code) {
                     409 -> { // an answer is being made
-                        outgoing = out
+                        outgoing = outgoing?.copy(unsure = false)
                         delivery = Delivery.BUSY
                         wait = BUSY_MS
                     }
@@ -309,7 +360,10 @@ class ChatDraft internal constructor(private val app: PkshellApp, private val pc
                         delivery = Delivery.OFFLINE
                         wait = offline
                     }
-                    else -> {
+                    else -> if (tried == null) { // only looked for the PC
+                        delivery = Delivery.OFFLINE
+                        wait = OFFLINE_MAX_MS
+                    } else {
                         giveBack()
                         onError?.invoke(app.getString(R.string.aichat_send_failed, e.message))
                         return
@@ -317,6 +371,7 @@ class ChatDraft internal constructor(private val app: PkshellApp, private val pc
                 }
             } catch (e: IOException) {
                 Log.w(TAG, "question of $chatId not sent yet", e)
+                if (tried?.unsure == false && OutboxRules.undelivered(e)) outgoing = tried // surely not there: may be taken back
                 delivery = Delivery.OFFLINE
                 wait = offline
                 offline = (offline * 2).coerceAtMost(OFFLINE_MAX_MS)
@@ -342,6 +397,7 @@ class ChatDraft internal constructor(private val app: PkshellApp, private val pc
         deliverJob?.cancel()
         deliverJob = null
         outgoing = null
+        waiting = false
         text = listOf(out.text, text).filter { it.isNotBlank() }.joinToString("\n")
         changed()
     }

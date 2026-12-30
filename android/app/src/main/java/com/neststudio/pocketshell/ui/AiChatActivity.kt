@@ -163,7 +163,7 @@ class AiChatActivity : AppCompatActivity() {
         val paths = r.data?.getStringArrayListExtra(FileBrowserActivity.RESULT_FILES).orEmpty()
         val fit = fitting(paths)
         if (fit.isEmpty()) return@registerForActivityResult
-        suggest() // before the upload: it goes along
+        suggest()
         draft.addPc(fit)
     }
     /** A starter's question (string id), put in once its file is picked. */
@@ -241,15 +241,14 @@ class AiChatActivity : AppCompatActivity() {
         input.isSaveEnabled = false
         if (savedInstanceState == null) {
             // "이것으로 챗": already in the chat's files, waiting for the question.
-            intent.getStringArrayListExtra(EXTRA_FILES)?.let { written.addReady(it) }
+            intent.getStringArrayListExtra(EXTRA_FILES)?.let { written.addReady(it, own = intent.getBooleanExtra(EXTRA_OWN, false)) }
             intent.getStringExtra(EXTRA_TEXT)?.let { written.text = listOf(written.text.trimEnd(), it).filter(String::isNotEmpty).joinToString("\n") + "\n" }
         }
         input.setText(written.text)
         input.setSelection(input.length())
         val saveText = Runnable { written.save() }
         input.doAfterTextChanged {
-            if (edited != null) return@doAfterTextChanged
-            written.text = it?.toString().orEmpty()
+            draft.type(it?.toString().orEmpty())
             input.removeCallbacks(saveText)
             input.postDelayed(saveText, SAVE_TEXT_MS)
         }
@@ -388,8 +387,16 @@ class AiChatActivity : AppCompatActivity() {
             stickToEnd = false
         }
         list.post { updateToBottom() }
+        updateSend()
+    }
+
+    /** 멈추기 while an answer is written, else 보내기: off while a press of it is still being worked on. */
+    private fun updateSend() {
+        val running = live?.running == true
         send.setImageResource(if (running) R.drawable.ic_stop else R.drawable.ic_arrow_upward)
         send.contentDescription = getString(if (running) R.string.aichat_stop else R.string.aichat_send)
+        send.isEnabled = !sending && (running || !draft.waiting)
+        send.alpha = if (send.isEnabled) 1f else 0.4f
     }
 
     /** The end of the last row (a tall answer shows its newest lines, not its top). */
@@ -474,24 +481,17 @@ class AiChatActivity : AppCompatActivity() {
                 Toast.makeText(this, R.string.aichat_starter_file, Toast.LENGTH_LONG).show()
                 return chooseAttach()
             }
-            DraftRules.Send.UPLOADING -> {
-                going.sendWhenReady = true // the draft sends it, for an edit draftChanged
-                return strip.show(going)
-            }
+            DraftRules.Send.UPLOADING -> return going.send() // the draft sends it, for an edit draftChanged
             DraftRules.Send.OK -> Unit
         }
-        if (editing == null && going.open.isNotEmpty()) {
-            going.sendWhenReady = true
-            return going.advance()
-        }
+        if (editing == null && going.open.isNotEmpty()) return going.send()
         val files = going.files.mapNotNull { it.path }
         val a = api
         val pcId = (application as PkshellApp).pairing()?.id
         if (a == null || pcId == null) return
-        sending = true
-        send.isEnabled = false
         editing?.let { return redo(a, it.id, text, files) }
-        going.paused = true
+        sending = true
+        updateSend()
         lifecycleScope.launch {
             try {
                 val l = a.sendAiChat(chatId, text, emptyList())
@@ -521,9 +521,7 @@ class AiChatActivity : AppCompatActivity() {
                 Toast.makeText(this@AiChatActivity, R.string.aichat_old_host, Toast.LENGTH_LONG).show()
             } finally {
                 sending = false
-                send.isEnabled = true
-                going.paused = false
-                going.advance()
+                updateSend()
             }
         }
     }
@@ -531,7 +529,7 @@ class AiChatActivity : AppCompatActivity() {
     /** 질문 편집 / 다시 답변: the PC drops [messageId] and what follows (kept as 이전 버전) and answers [text], or the same question for null. */
     private fun redo(a: ApiClient, messageId: String, text: String?, files: List<String>) {
         sending = true
-        send.isEnabled = false
+        updateSend()
         reader.stop()
         lifecycleScope.launch {
             try {
@@ -548,7 +546,7 @@ class AiChatActivity : AppCompatActivity() {
                 Toast.makeText(this@AiChatActivity, R.string.aichat_old_host, Toast.LENGTH_LONG).show()
             } finally {
                 sending = false
-                send.isEnabled = true
+                updateSend()
             }
         }
     }
@@ -558,7 +556,7 @@ class AiChatActivity : AppCompatActivity() {
         edited?.discard()
         editing = m
         editInfo.visibility = View.VISIBLE
-        use(ChatDrafts.temporary(this, pcId, chatId).apply { addReady(m.files) }, m.text)
+        use(ChatDrafts.temporary(this, pcId, chatId).apply { type(m.text); addReady(m.files) })
         showKeyboard()
     }
 
@@ -567,18 +565,16 @@ class AiChatActivity : AppCompatActivity() {
         editInfo.visibility = View.GONE
         edited?.discard()
         // Sent: what was being written before the edit comes back too, so nothing is lost.
-        use(null, written.text)
+        use(null)
         if (restore) hideKeyboard()
     }
 
     /** Shows [edit], or [written] for null, in the message field and the strip above it. */
-    private fun use(edit: ChatDraft?, text: String) {
+    private fun use(edit: ChatDraft?) {
         written.onChange = null
         edited = edit
         strip.reset()
-        input.setText(text)
-        input.setSelection(input.length())
-        listen(draft)
+        listen(draft) // its text too
     }
 
     private fun listen(d: ChatDraft) {
@@ -590,16 +586,17 @@ class AiChatActivity : AppCompatActivity() {
     private fun draftChanged() {
         val d = draft
         // Text taken along by a question on its way, or given back.
-        if (d === written && input.text.toString() != d.text) {
+        if (input.text.toString() != d.text) {
             input.setText(d.text)
             input.setSelection(input.length())
         }
         // 보내기 was pressed during the upload of an edited question, and everything is there now.
-        if (d === edited && d.sendWhenReady && d.files.all { it.ready } && !sending) {
-            d.sendWhenReady = false
-            if (d.files.isNotEmpty()) sendTyped()
+        if (d === edited && !sending && DraftRules.due(d.waiting, d.files)) {
+            d.cancel() // the press is used up
+            return sendTyped()
         }
         strip.show(d)
+        updateSend()
     }
 
     private fun showKeyboard() {
@@ -970,12 +967,12 @@ class AiChatActivity : AppCompatActivity() {
         }
     }
 
-    /** Picked files show up at once and go up to the PC by themselves; the draft sends them once they are there. */
+    /** Picked files show up at once and go up to the PC; they are sent with the question, by 보내기 only. */
     private fun attach(uris: List<Uri>, camera: Boolean = false) {
         val fit = fitting(uris)
         if (fit.isEmpty()) return
         val d = draft
-        suggest() // before the upload: it goes along
+        suggest()
         lifecycleScope.launch {
             try {
                 d.addPhone(fit, camera)
@@ -1247,6 +1244,7 @@ class AiChatActivity : AppCompatActivity() {
         private const val MENU_PROJECT = 11
         private const val MENU_VERSIONS = 12
         private const val EXTRA_FILES = "files"
+        private const val EXTRA_OWN = "own"
         private const val EXTRA_TEXT = "text"
         const val EXTRA_PC_ID = "pcId"
         private const val STATE_SUGGESTED = "suggested"
@@ -1261,8 +1259,11 @@ class AiChatActivity : AppCompatActivity() {
 
         fun intent(context: Context, id: String): Intent = Intent(context, AiChatActivity::class.java).putExtra(EXTRA_ID, id)
 
-        /** Opens with [files] ("files/a.txt", already in the chat's folder) attached and [text] in the message field. */
-        fun intent(context: Context, id: String, files: List<String>, text: String?): Intent =
-            intent(context, id).putStringArrayListExtra(EXTRA_FILES, ArrayList(files)).putExtra(EXTRA_TEXT, text)
+        /**
+         * Opens with [files] ("files/a.txt", already in the chat's folder) attached and [text] in the message field;
+         * [own]: see [com.neststudio.pocketshell.core.DraftFile].
+         */
+        fun intent(context: Context, id: String, files: List<String>, text: String?, own: Boolean): Intent =
+            intent(context, id).putStringArrayListExtra(EXTRA_FILES, ArrayList(files)).putExtra(EXTRA_TEXT, text).putExtra(EXTRA_OWN, own)
     }
 }

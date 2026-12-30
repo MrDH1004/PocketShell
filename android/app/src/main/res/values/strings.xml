@@ -787,10 +787,11 @@
     <string name="aichat_pinned_badge">고정</string>
     <string name="aichat_busy">답을 만드는 중입니다. 끝나거나 멈춘 뒤에 보내세요</string>
     <string name="aichat_send_failed">보내지 못했습니다: %1$s</string>
-    <string name="aichat_attach_unsent">아직 보내지 않은 첨부 %1$d개</string>
+    <string name="aichat_attach_unsent">첨부 %1$d개 · 보내기를 누르면 보냄</string>
     <string name="aichat_attach_uploading">올리는 중 %1$d/%2$d</string>
     <string name="aichat_attach_then_send">올리는 중 %1$d/%2$d · 다 올라가면 보냄</string>
-    <string name="aichat_attach_failed">올리지 못한 첨부가 있어 보내지 않았습니다. 눌러서 다시 올리거나 ×로 빼세요</string>
+    <string name="aichat_attach_cancel">" · 눌러서 취소"</string>
+    <string name="aichat_attach_failed">올리지 못한 첨부가 있습니다. 눌러서 다시 올리거나 ×로 빼세요</string>
     <string name="aichat_attach_sending">보내는 중</string>
     <string name="aichat_attach_after_answer">지금 답변이 끝나면 보냄</string>
     <string name="aichat_attach_offline">PC와 연결되면 보냄</string>

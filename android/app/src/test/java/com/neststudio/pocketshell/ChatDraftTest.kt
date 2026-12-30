@@ -6,6 +6,7 @@ import com.neststudio.pocketshell.core.DraftRules.Send
 import com.neststudio.pocketshell.core.DraftState
 import com.neststudio.pocketshell.core.Outgoing
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -16,13 +17,32 @@ class ChatDraftTest {
 
     @Test
     fun draftSurvivesTheApp() {
-        val s = DraftState("줄1\n줄2", listOf(up, going, failed))
+        val s = DraftState("줄1\n줄2", listOf(up.copy(own = true), going, failed))
         assertEquals(s, DraftState.parse(s.toJson()))
-        val going = s.copy(text = "", autoSend = true, outgoing = Outgoing("k", "글", setOf("1", "2"), unsure = true), pc = "pc", chat = "c")
+        val going = s.copy(text = "", outgoing = Outgoing("k", "글", setOf("1", "2"), unsure = true), pc = "pc", chat = "c")
         assertEquals(going, DraftState.parse(going.toJson()))
         assertTrue(going.pending && !s.pending)
         assertTrue(DraftState.parse("{broken").isEmpty)
         assertTrue(DraftState.parse(DraftState().toJson()).isEmpty)
+    }
+
+    /** A draft of 0.2.218 that was to go out by itself, and one whose 보내기 still waited: both only drafts. */
+    @Test
+    fun restoredDraftWaitsForTheUser() {
+        val s = DraftState.parse("""{"text":"글","files":[{"id":"1","name":"a.jpg","path":"files/a.jpg"}],"autoSend":true,"pc":"p","chat":"c"}""")
+        assertFalse(s.pending)
+        assertEquals("글", s.text)
+        assertEquals("files/a.jpg", s.files.single().path)
+        assertFalse(s.files.single().own) // not known whose it is: left on the PC
+    }
+
+    @Test
+    fun sentOnlyWhenPressedAndComplete() {
+        assertFalse(DraftRules.due(false, listOf(up)))
+        assertFalse(DraftRules.due(true, listOf(up, going)))
+        assertFalse(DraftRules.due(true, listOf(up, failed)))
+        assertFalse(DraftRules.due(true, emptyList()))
+        assertTrue(DraftRules.due(true, listOf(up, up.copy(id = "4"))))
     }
 
     @Test
