@@ -17,6 +17,8 @@
 
     <!-- One accent: the existing brand blue, lifted for dark surfaces. -->
     <color name="accent">#7FA9D8</color>
+    <!-- Web addresses in text (same blue as TerminalRenderer.LINK_ON_DARK). -->
+    <color name="web_link">#6CB4FF</color>
     <color name="accent_on">#0E1013</color>
     <color name="accent_container">#1F3147</color>
     <color name="accent_on_container">#D5E3F4</color>

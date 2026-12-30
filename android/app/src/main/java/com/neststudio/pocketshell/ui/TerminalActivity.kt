@@ -207,6 +207,7 @@ class TerminalActivity : AppCompatActivity() {
         }
 
         terminalView.setTerminalViewClient(viewClient)
+        terminalView.setLinkRanges(linkMarker)
         uiPrefs = UiPrefs(this)
         connection?.history = uiPrefs.terminalHistory
         terminalView.setScrollSensitivity(uiPrefs.scrollPercent / 100f)
@@ -287,7 +288,7 @@ class TerminalActivity : AppCompatActivity() {
         if (on == chatOn) return
         chatOn = on
         val pane = findViewById<View>(R.id.chatPane)
-        val c = chat ?: ChatPane(this, pane, { api }, { sessionId }, readOnly, { socketOpen }, { text -> queueMessage(text, enter = true, source = "chat") }).also { chat = it }
+        val c = chat ?: ChatPane(this, pane, { api }, { sessionId }, readOnly, { socketOpen }, { text -> queueMessage(text, enter = true, source = "chat") }, ::openTappedLink).also { chat = it }
         pane.visibility = if (on) View.VISIBLE else View.GONE
         zoom.visibility = if (on) View.GONE else View.VISIBLE
         findViewById<View>(R.id.keyBarScroll).visibility = if (on) View.GONE else View.VISIBLE
@@ -1485,12 +1486,25 @@ class TerminalActivity : AppCompatActivity() {
      * The link under a touch, read from the whole (wrapped) line it is on; unless [exact] (a tap), the only link on
      * the line also counts when the touch is beside it.
      */
+    private val linkMarker = TerminalLinkMarker()
+
     private fun linkAt(e: MotionEvent, exact: Boolean = false): String? {
         val emu = terminalView.mEmulator ?: return null
         val screen = emu.screen
         val (col, row) = terminalView.getColumnAndRow(e, true).let { it[0] to it[1] }
         val top = -screen.activeTranscriptRows
         if (row < top || row >= emu.mRows || col < 0) return null
+        // A web address: just the cells painted blue, whole however it is wrapped.
+        val shownFrom = terminalView.topRow
+        linkMarker.at(emu, shownFrom, row, col)?.let { return it }
+        val beside = fileLinkAt(emu, row, col, top, exact) ?: return null
+        if (!com.neststudio.pocketshell.core.TerminalLinks.isWeb(beside)) return beside
+        return if (exact) null else linkMarker.onlyOn(emu, shownFrom, row)
+    }
+
+    /** The link of any kind read from the line or table cell at [row] / [col]; see [linkAt] for [exact]. */
+    private fun fileLinkAt(emu: com.termux.terminal.TerminalEmulator, row: Int, col: Int, top: Int, exact: Boolean): String? {
+        val screen = emu.screen
         // Inside a table cell: the cell's lines around the touch (an address wrapped there opens whole).
         val from = maxOf(top, row - 40)
         val to = minOf(emu.mRows - 1, row + 40)
@@ -1564,8 +1578,8 @@ class TerminalActivity : AppCompatActivity() {
     }
 
     /**
-     * Long-pressed link: a PC file path, or a web address of an image / document, opens in the app's viewer ("열기");
-     * other web addresses go to the 로컬창 as before. A relative path is resolved against the session's folder.
+     * Long-pressed link: a web address gets the menu every screen has ([WebLinks.menu]), a PC file path 열기 / 경로 복사.
+     * A relative path is resolved against the session's folder.
      */
     private fun showLinkActions(url: String) = withLinkTarget(url) { showLinkActions(url, it) }
 
@@ -1604,26 +1618,9 @@ class TerminalActivity : AppCompatActivity() {
     }
 
     private fun showLinkActions(text: String, target: com.neststudio.pocketshell.core.LinkTarget) {
-        fun copy() {
-            getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("url", text))
-            Toast.makeText(this, R.string.term_link_copied, Toast.LENGTH_SHORT).show()
-        }
-        val actions: List<Pair<Int, () -> Unit>> = when (target) {
-            is com.neststudio.pocketshell.core.LinkTarget.Web ->
-                listOf(R.string.term_link_open_local to { openLocal(target.url) }, R.string.term_link_copy to ::copy)
-            is com.neststudio.pocketshell.core.LinkTarget.WebFile -> listOf(
-                R.string.term_link_open to { openLink(target.url) },
-                R.string.term_link_open_local to { openLocal(target.url) },
-                R.string.term_link_copy to ::copy,
-            )
-            is com.neststudio.pocketshell.core.LinkTarget.PcFile ->
-                listOf(R.string.term_link_open to { openPcFile(target.path, target.line) }, R.string.term_link_copy_path to ::copy)
-        }
-        androidx.appcompat.app.AlertDialog.Builder(this)
-            .setTitle(text)
-            .setItems(actions.map { getString(it.first) }.toTypedArray()) { _, which -> actions[which].second() }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
+        val file = target as? com.neststudio.pocketshell.core.LinkTarget.PcFile
+            ?: return WebLinks.menu(this, text) { openTappedLink(it) }
+        WebLinks.menu(this, text, R.string.term_link_copy_path) { openPcFile(file.path, file.line) }
     }
 
     /** A web address: an image / document in the app's viewer (fetched through the PC), anything else in the 로컬창. */

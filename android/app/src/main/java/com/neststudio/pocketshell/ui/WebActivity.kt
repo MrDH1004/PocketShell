@@ -167,6 +167,7 @@ class WebActivity : AppCompatActivity() {
         menu.menu.add(0, 1, 0, R.string.web_forward).isEnabled = web.canGoForward()
         menu.menu.add(0, 2, 1, R.string.web_bookmark_add).isEnabled = web.url?.startsWith("http") == true
         menu.menu.add(0, 3, 2, R.string.web_bookmarks)
+        menu.menu.add(0, 4, 3, R.string.term_link_copy).isEnabled = web.url?.startsWith("http") == true
         menu.setOnMenuItemClickListener {
             when (it.itemId) {
                 1 -> web.goForward()
@@ -175,6 +176,7 @@ class WebActivity : AppCompatActivity() {
                     Toast.makeText(this, R.string.web_bookmark_added, Toast.LENGTH_SHORT).show()
                 }
                 3 -> showBookmarks()
+                4 -> web.url?.let { url -> WebLinks.copy(this, url) }
             }
             true
         }
