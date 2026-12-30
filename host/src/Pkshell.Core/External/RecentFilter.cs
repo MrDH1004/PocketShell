@@ -58,6 +58,20 @@ public static class RecentFilter
         return (cwd, agent) => ShouldRemember(cwd, agent, known, IsProject);
     }
 
+    /// <summary>
+    /// The folder is in the user's profile (or a Desktop moved out of it, e.g. to OneDrive): not listed under 최근
+    /// (0.2.223+). Short 8.3 names are expanded first ("DESKTO~1").
+    /// </summary>
+    public static bool InProfile(string? cwd) => InAny(cwd, ProfileTrees.Value);
+
+    internal static bool InAny(string? cwd, IEnumerable<string> trees) => trees.Any(t => ProjectFolders.IsInside(t, cwd));
+
+    private static readonly Lazy<List<string>> ProfileTrees = new(() => new[]
+    {
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+        Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+    }.Where(p => p.Length > 0).ToList());
+
     public static KnownFolders ThisPc()
     {
         static string F(Environment.SpecialFolder f) => Environment.GetFolderPath(f);

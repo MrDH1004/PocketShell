@@ -1086,7 +1086,7 @@ public sealed partial class HostServer : IDisposable
             _recent.Observe(externals);
             list.AddRange(externals);
             list.AddRange(_recent.Closed());
-            KeepListed(list, plain: ctx.Request.Query["plain"].ToString() == "1" || ExternalConsoles.IncludeAll);
+            KeepListed(list, all: ctx.Request.Query["all"].ToString() == "1" || ExternalConsoles.IncludeAll);
             var roots = ProjectStore.Load(_home).Roots;
             if (roots.Count > 0)
             {
@@ -1443,25 +1443,16 @@ public sealed partial class HostServer : IDisposable
             return Results.NoContent();
         });
 
-        // ?folder=1 also moves the session's folder to the Recycle Bin (only a folder right under a project root).
+        // ?folder=1 (apps before 0.2.223, web): the whole project instead, as /api/folders/delete.
         app.MapDelete("/api/sessions/{id}", async (HttpContext ctx, string id, string? folder) =>
         {
             if (TryExtPid(id, out _)) return Error(400, "external sessions cannot be deleted");
             var by = AuthOf(ctx).DeviceId ?? "local";
             bool recent = id.StartsWith(RecentExternals.IdPrefix, StringComparison.Ordinal);
-            string? dir = null;
             if (folder == "1")
             {
-                var cwd = recent ? _recent.Closed().FirstOrDefault(s => s.Id == id)?.Cwd : _sessions.Get(id)?.Snapshot().Cwd;
-                if (cwd == null) return Error(404, "session not found");
-                var why = ProjectFolders.WhyNotDeletable(ProjectStore.Load(_home).Roots, cwd);
-                if (why != null) return Error(400, why);
-                dir = ProjectFolders.Normalize(cwd)!;
-                var users = _sessions.All.Where(s => s.IsRunning && s.Id != id).Select(s => s.Snapshot())
-                    .Concat(_externals.List())
-                    .Where(s => ProjectFolders.IsInside(dir, s.Cwd))
-                    .Select(s => s.Title.Length > 0 ? s.Title : s.Id).ToList();
-                if (users.Count > 0) return Error(409, $"이 폴더를 쓰는 다른 세션이 있습니다: {string.Join(", ", users)}. 먼저 종료하세요");
+                var cwd = recent ? _recent.Get(id)?.Cwd : _sessions.Get(id)?.Snapshot().Cwd;
+                return cwd == null ? Error(404, "session not found") : await DeleteFolderAsync(cwd, by);
             }
             if (recent)
             {
@@ -1473,25 +1464,6 @@ public sealed partial class HostServer : IDisposable
                 // A running session is terminated and its history removed (waits for the shell to exit).
                 if (!await Task.Run(() => _sessions.Delete(id))) return Error(404, "session not found");
                 Log.Info($"session {id} deleted by {by}");
-            }
-            if (dir != null)
-            {
-                var err = await Task.Run(() => ProjectFolders.Recycle(dir));
-                if (err != null)
-                {
-                    Log.Warn($"folder {dir} not recycled (session {id} deleted by {by}): {err}");
-                    return Error(500, $"세션은 삭제했지만 폴더는 그대로입니다: {err}");
-                }
-                Log.Info($"folder {dir} moved to the Recycle Bin with session {id} by {by}");
-                // The project is discarded: its Claude Code / Codex conversations go to the Recycle Bin too.
-                var history = await Task.Run(() => AgentHistory.Find(dir, AgentHistory.ClaudeDir(), AgentHistory.CodexDir()));
-                var left = await Task.Run(() => AgentHistory.Recycle(history));
-                Log.Info($"folder {dir}: {history.Count - left.Count} AI conversation item(s) moved to the Recycle Bin");
-                if (left.Count > 0)
-                {
-                    Log.Warn($"folder {dir}: conversations not recycled: {string.Join("; ", left)}");
-                    return Error(500, $"세션과 폴더는 삭제했지만 AI 대화 기록 {left.Count}개는 지우지 못했습니다 (PC의 host.log 참고)");
-                }
             }
             return Results.NoContent();
         });
@@ -1842,6 +1814,7 @@ public sealed partial class HostServer : IDisposable
 
         MapChats(app);
         MapRecents(app);
+        MapFolders(app);
 
         app.MapPost("/api/external/{pid:int}/adopt", (int pid) =>
         {

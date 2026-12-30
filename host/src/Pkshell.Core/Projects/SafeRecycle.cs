@@ -6,7 +6,7 @@ using Pkshell.Core.Util;
 namespace Pkshell.Core.Projects;
 
 /// <summary>
-/// Folder → Windows Recycle Bin, never a permanent delete. <see cref="RecycleBin.Send"/> (SHFileOperation) silently
+/// Folder (or file) → Windows Recycle Bin, never a permanent delete. <see cref="RecycleBin.Send"/> (SHFileOperation) silently
 /// deletes for good what the bin cannot take; this one checks first (<see cref="WhyNot"/>), and IFileOperation's sink
 /// refuses the item at the last moment when the shell would not recycle it.
 /// </summary>
@@ -126,7 +126,7 @@ public static class SafeRecycle
                 int code = sink.Failure != 0 ? sink.Failure : rc;
                 return $"휴지통으로 옮기지 못했습니다 (오류 0x{code:X8})";
             }
-            if (Directory.Exists(folder)) return "폴더가 아직 남아 있습니다 (다른 프로그램이 쓰고 있을 수 있습니다)";
+            if (Path.Exists(folder)) return "폴더가 아직 남아 있습니다 (다른 프로그램이 쓰고 있을 수 있습니다)";
             if (!sink.InBin) Log.Error($"recycle {folder}: the shell reported no Recycle Bin item"); // cannot happen after PreDeleteItem's check
             return null;
         }
@@ -138,7 +138,7 @@ public static class SafeRecycle
     }
 
     /// <summary>
-    /// Renames the folder to a sibling name and back: Windows refuses that while anything inside is open, which is the
+    /// Renames the folder (Directory.Move takes a file too) to a sibling name and back: Windows refuses that while anything inside is open, which is the
     /// same condition under which the shell could not move it as a whole.
     /// </summary>
     private static string? MovableProblem(string folder)

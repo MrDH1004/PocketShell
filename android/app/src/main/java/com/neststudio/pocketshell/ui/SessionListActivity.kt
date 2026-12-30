@@ -59,6 +59,8 @@ class SessionListActivity : AppCompatActivity() {
     private lateinit var hostUpdateApply: Button
     private var hostUpdateStatus: HostUpdateStatus? = null
     private val adapter = SessionAdapter(::openSession, ::showSessionActions)
+    /** 최근 정리: selection, swipe, folder deletion. Null for a guest. */
+    private var cleaner: RecentCleaner? = null
     private val appUpdate = AppUpdateController(this)
     private var autoRefresh: kotlinx.coroutines.Job? = null
     private var loadRefresh: kotlinx.coroutines.Job? = null
@@ -122,7 +124,7 @@ class SessionListActivity : AppCompatActivity() {
         } ?: app.pairing()?.displayName
         toolbar.setNavigationIcon(R.drawable.ic_arrow_back)
         toolbar.setNavigationContentDescription(R.string.pcs_back)
-        toolbar.setNavigationOnClickListener { finish() }
+        toolbar.setNavigationOnClickListener { if (cleaner?.onNavigation() != true) finish() }
         // 세션 / 챗 mode toggle (0.2.207): the icon shows the current mode, a tap switches.
         toolbar.menu.add(0, MENU_MODE, 0, R.string.mode_sessions).setIcon(R.drawable.ic_code)
             .setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS)
@@ -134,13 +136,14 @@ class SessionListActivity : AppCompatActivity() {
         toolbar.menu.add(0, MENU_REFRESH, 0, R.string.refresh)
         toolbar.menu.add(0, MENU_PC_SCREEN, 0, R.string.pc_screen)
         toolbar.menu.add(0, MENU_SCHEDULES, 0, R.string.schedules_title)
+        toolbar.menu.add(0, MENU_SHOW_HIDDEN, 0, R.string.show_hidden).setCheckable(true).setChecked(UiPrefs(this).showHidden)
         toolbar.menu.add(0, MENU_SETTINGS, 1, R.string.settings_title)
         appUpdate.addMenuItems(toolbar.menu, 1)
         toolbar.menu.add(0, MENU_UNPAIR, 2, R.string.unpair)
         if (BuildConfig.DEBUG) toolbar.menu.add(0, MENU_DEBUG_UPDATE_URL, 5, R.string.update_debug_url)
-        if (guest != null) listOf(MENU_MODE, MENU_PC_BROWSER, MENU_WEB, MENU_PC_SCREEN, MENU_SCHEDULES).forEach { toolbar.menu.removeItem(it) }
+        if (guest != null) listOf(MENU_MODE, MENU_PC_BROWSER, MENU_WEB, MENU_PC_SCREEN, MENU_SCHEDULES, MENU_SHOW_HIDDEN).forEach { toolbar.menu.removeItem(it) }
         toolbar.setOnMenuItemClickListener {
-            if (appUpdate.onMenuItem(it)) return@setOnMenuItemClickListener true
+            if (appUpdate.onMenuItem(it) || cleaner?.onMenuItem(it) == true) return@setOnMenuItemClickListener true
             when (it.itemId) {
                 MENU_MODE -> switchMode(if (tab == TAB_CHATS) TAB_SESSIONS else TAB_CHATS)
                 MENU_PC_BROWSER -> pcBrowser.launch(FileBrowserActivity.pcIntent(this, app.pairing()?.displayName.orEmpty()))
@@ -148,6 +151,11 @@ class SessionListActivity : AppCompatActivity() {
                 MENU_PC_SCREEN -> startActivity(ScreenActivity.intent(this))
                 MENU_SCHEDULES -> startActivity(ScheduleActivity.intent(this))
                 MENU_REFRESH -> refresh()
+                MENU_SHOW_HIDDEN -> {
+                    it.isChecked = !it.isChecked
+                    UiPrefs(this).showHidden = it.isChecked
+                    refresh()
+                }
                 MENU_SETTINGS -> startActivity(SettingsActivity.intent(this))
                 MENU_UNPAIR -> confirmUnpair()
                 MENU_DEBUG_UPDATE_URL -> appUpdate.showDebugUrlDialog()
@@ -185,6 +193,11 @@ class SessionListActivity : AppCompatActivity() {
             visibility = if (guest != null) View.GONE else View.VISIBLE
         }
         setUpTabs()
+        if (guest == null) {
+            cleaner = RecentCleaner(this, toolbar, findViewById(R.id.fab), { app.api() }, adapter::redraw, { refresh() }, { swipe.isRefreshing = it || loading })
+                .also { it.restore(savedInstanceState) }
+            adapter.cleaner = cleaner
+        }
 
         hostUpdateBar = findViewById(R.id.hostUpdateBar)
         hostUpdateText = findViewById(R.id.hostUpdateText)
@@ -362,16 +375,17 @@ class SessionListActivity : AppCompatActivity() {
     private fun refresh(silent: Boolean = false) {
         val api = (application as PkshellApp).api() ?: return
         if (loading) return
+        if (silent && adapter.swiping) return // a row is under the finger: the next refresh will do
         loading = true
         if (!silent) swipe.isRefreshing = true
         lifecycleScope.launch {
             try {
                 if (silent) {
                     try {
-                        val (list, favs) = api.sessionList()
+                        val (list, favs, canClean) = api.sessionList(UiPrefs(this@SessionListActivity).showHidden)
                         favorites = favs
                         lastSessions = list
-                        submit(sectionsOf(list, favs))
+                        submit(sectionsOf(list, favs), canClean)
                     } catch (e: IOException) {
                         // keep showing what we have
                     } catch (e: org.json.JSONException) {
@@ -379,12 +393,12 @@ class SessionListActivity : AppCompatActivity() {
                     return@launch
                 }
 
-                val (all, favs) = api.sessionList()
+                val (all, favs, canClean) = api.sessionList(UiPrefs(this@SessionListActivity).showHidden)
                 favorites = favs
                 lastSessions = all
                 // The PC answers again: send what was typed while it could not be reached.
                 (application as PkshellApp).pairing()?.id?.let { com.neststudio.pocketshell.data.OutboxStore.flushLater(this@SessionListActivity, it) }
-                submit(sectionsOf(all, favs))
+                submit(sectionsOf(all, favs), canClean)
                 val empty = if (guest != null) R.string.guest_session_closed else R.string.sessions_empty
                 showMessage(if (adapter.itemCount == 0 && tab == TAB_SESSIONS) getString(empty) else null) // the 챗 tab has its own
                 // Shared session: open it right away the first time (the list only has it).
@@ -427,10 +441,15 @@ class SessionListActivity : AppCompatActivity() {
         return SessionSections.of(list, if (limit == 0) 0 else SessionSections.RECENT_ALL, favs)
     }
 
-    private fun submit(sections: SessionSections) = adapter.submit(
-        sections, getString(R.string.section_running),
-        getString(R.string.section_favorites), getString(R.string.section_recent),
-    )
+    private fun submit(sections: SessionSections, canClean: Boolean) {
+        cleaner?.update(sections, canClean)
+        // An older PC leaves nothing out.
+        if (cleaner?.selecting == false) findViewById<MaterialToolbar>(R.id.toolbar).menu.findItem(MENU_SHOW_HIDDEN)?.isVisible = canClean
+        adapter.submit(
+            sections, getString(R.string.section_running),
+            getString(R.string.section_favorites), getString(R.string.section_recent),
+        )
+    }
 
     private fun toggleFavorite(s: SessionInfo) {
         val on = !SessionSections.isFavorite(favorites, s.cwd)
@@ -848,6 +867,7 @@ class SessionListActivity : AppCompatActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean(STATE_GUEST_OPENED, guestOpened)
+        cleaner?.save(outState)
     }
 
     /** "11/17 15:30까지" for a share's end ("" when the PC did not say). */
@@ -859,7 +879,8 @@ class SessionListActivity : AppCompatActivity() {
 
     private fun showSessionActions(s: SessionInfo) {
         if (guest != null) return // a shared session belongs to its owner
-        val actions = SessionActions.of(s)
+        val canClean = cleaner?.supported == true
+        val actions = SessionActions.of(s, canClean, inRecent = s.isHistory && !SessionSections.isFavorite(favorites, s.cwd))
         val sheet = BottomSheetDialog(this)
         val d = resources.displayMetrics.density
         val box = LinearLayout(this).apply {
@@ -891,6 +912,8 @@ class SessionListActivity : AppCompatActivity() {
                 SessionAction.NEW_TERMINAL -> R.drawable.ic_new_terminal_here to R.string.new_terminal_here
                 SessionAction.FAVORITE -> if (SessionSections.isFavorite(favorites, s.cwd)) R.drawable.ic_star to R.string.favorite_remove
                     else R.drawable.ic_star_border to R.string.favorite_add
+                SessionAction.CLEAN -> R.drawable.ic_archive to R.string.recent_clean_one
+                SessionAction.SELECT -> R.drawable.ic_checklist to R.string.files_select_many
                 SessionAction.DELETE -> R.drawable.ic_delete to (if (s.isRunningHost) R.string.session_delete else R.string.session_delete_record)
                 SessionAction.DELETE_WITH_FOLDER -> R.drawable.ic_folder_delete to R.string.session_delete_folder
             }
@@ -907,7 +930,9 @@ class SessionListActivity : AppCompatActivity() {
                     SessionAction.NEW_TERMINAL -> newTerminalHere(s)
                     SessionAction.FAVORITE -> toggleFavorite(s)
                     SessionAction.DELETE -> confirmDelete(s)
-                    SessionAction.DELETE_WITH_FOLDER -> confirmDeleteWithFolder(s)
+                    SessionAction.CLEAN -> cleaner?.cleanOne(s)
+                    SessionAction.SELECT -> cleaner?.start(s)
+                    SessionAction.DELETE_WITH_FOLDER -> if (canClean) cleaner?.confirmDeleteFolder(s) else confirmDeleteWithFolder(s)
                 }
             }
             box.addView(row)
@@ -967,6 +992,7 @@ class SessionListActivity : AppCompatActivity() {
             .show()
     }
 
+    /** Hosts before 0.2.223; newer ones: [RecentCleaner.confirmDeleteFolder]. */
     private fun confirmDeleteWithFolder(s: SessionInfo) {
         if (s.isExternal) return
         AlertDialog.Builder(this)
@@ -1005,6 +1031,7 @@ class SessionListActivity : AppCompatActivity() {
         const val MENU_PC_SCREEN = 9
         const val MENU_SCHEDULES = 10
         const val MENU_MODE = 11
+        const val MENU_SHOW_HIDDEN = 12
         const val HOST_RESTART_WAIT_MS = 5000L
         const val AUTO_REFRESH_MS = 5000L
         const val LOAD_REFRESH_MS = 2000L
@@ -1016,8 +1043,10 @@ class SessionListActivity : AppCompatActivity() {
 }
 
 private sealed class Row {
-    data class Header(val title: String) : Row()
-    data class Item(val session: SessionInfo) : Row()
+    /** [clean]: 최근 with its 정리 button. */
+    data class Header(val title: String, val clean: Boolean = false) : Row()
+    /** [recent]: can be swiped and selected ([SwipeRevealLayout], [RecentCleaner]). */
+    data class Item(val session: SessionInfo, val recent: Boolean = false) : Row()
     /** End of a paged 최근: the rest of it ([left] more). Reaching it loads the next page by itself. */
     data class More(val left: Int) : Row()
 }
@@ -1043,6 +1072,24 @@ private class SessionAdapter(
             if (rows.isNotEmpty()) notifyItemChanged(0)
         }
 
+    var cleaner: RecentCleaner? = null
+
+    /** A 최근 row is being swiped. */
+    val swiping get() = list?.let { rv -> (0 until rv.childCount).any { (rv.getChildAt(it) as? SwipeRevealLayout)?.dragging == true } } ?: false
+
+    /** Selection mode or marks changed. Selecting shows all of 최근 at once: 모두 선택 then marks nothing unseen. */
+    fun redraw() {
+        if (cleaner?.selecting == true) recentShown = Int.MAX_VALUE
+        last?.invoke()
+        @Suppress("NotifyDataSetChanged")
+        notifyDataSetChanged()
+    }
+
+    private fun closeSwiped() {
+        val rv = list ?: return
+        for (i in 0 until rv.childCount) (rv.getChildAt(i) as? SwipeRevealLayout)?.takeIf { it.isOpen }?.setOpen(false, animate = true)
+    }
+
     private var last: (() -> Unit)? = null
 
     /** 최근 shows this many rows; scrolling down to the 더보기 line (or tapping it) adds [RECENT_MORE]. */
@@ -1062,15 +1109,16 @@ private class SessionAdapter(
     fun submit(s: SessionSections, running: String, favorites: String, recent: String) {
         last = { submit(s, running, favorites, recent) }
         val out = ArrayList<Row>()
-        fun section(title: String, items: List<SessionInfo>, total: Int = items.size) {
+        val clean = cleaner?.supported == true
+        fun section(title: String, items: List<SessionInfo>, total: Int = items.size, recents: Boolean = false) {
             if (items.isEmpty()) return
-            out.add(Row.Header(if (total > items.size) "$title $total" else title))
-            items.forEach { out.add(Row.Item(it)) }
+            out.add(Row.Header(if (total > items.size) "$title $total" else title, recents && clean))
+            items.forEach { out.add(Row.Item(it, recents && clean)) }
         }
         // 실행 중: PocketShell's sessions and consoles opened on the PC together, newest first (the latter marked PC).
         section(running, (s.running + s.external).sortedByDescending { it.lastActivity })
         section(favorites, s.favorites)
-        section(recent, s.recent.take(recentShown), s.recent.size)
+        section(recent, s.recent.take(recentShown), s.recent.size, recents = true)
         if (s.recent.size > recentShown) out.add(Row.More(s.recent.size - recentShown))
         if (out == rows) return // periodic refresh with nothing new: leave the list (and any press in progress) alone
         val old = rows
@@ -1095,6 +1143,14 @@ private class SessionAdapter(
         list = recyclerView
         // Rows animate themselves (see [reveal]); the stock fades would fight them.
         recyclerView.itemAnimator = null
+        // Scrolling away from a swiped row closes it.
+        recyclerView.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrollStateChanged(rv: RecyclerView, newState: Int) {
+                if (newState != RecyclerView.SCROLL_STATE_DRAGGING || cleaner?.openId == null) return
+                cleaner?.openId = null
+                closeSwiped()
+            }
+        })
     }
 
     /** First row of the page just added by 더보기, or -1: those rows rise and fade in one after another. */
@@ -1123,9 +1179,10 @@ private class SessionAdapter(
 
     override fun getItemCount() = rows.size
 
-    override fun getItemViewType(position: Int) = when (rows[position]) {
-        is Row.Header -> 0
-        is Row.Item -> 1
+    /** 1 and 3 are cards (one column each), the rest spans the width. */
+    override fun getItemViewType(position: Int) = when (val row = rows[position]) {
+        is Row.Header -> if (row.clean) 4 else 0
+        is Row.Item -> if (row.recent) 3 else 1
         is Row.More -> 2
     }
 
@@ -1177,11 +1234,13 @@ private class SessionAdapter(
             row.addView(t)
             return object : RecyclerView.ViewHolder(row) {}
         }
-        val layout = if (viewType == 0) R.layout.item_section else R.layout.item_session
+        val layout = when (viewType) { 0 -> R.layout.item_section; 4 -> R.layout.item_section_clean; else -> R.layout.item_session }
         val view = inflater.inflate(layout, parent, false)
         if (compact) {
             val d = parent.resources.displayMetrics.density
-            if (viewType == 0) {
+            if (viewType == 4) {
+                view.findViewById<View>(R.id.sectionTitle).setPaddingRelative((12 * d).toInt(), 0, (8 * d).toInt(), 0)
+            } else if (viewType == 0) {
                 view.setPaddingRelative((12 * d).toInt(), view.paddingTop, (12 * d).toInt(), view.paddingBottom)
             } else {
                 (view.layoutParams as? ViewGroup.MarginLayoutParams)?.let {
@@ -1190,7 +1249,43 @@ private class SessionAdapter(
                 }
             }
         }
+        if (viewType == 3) return object : RecyclerView.ViewHolder(SwipeRevealLayout(parent.context, view)) {}
         return object : RecyclerView.ViewHolder(view) {}
+    }
+
+    /** A 최근 card: swipe to the trash button, or a check box while selecting. */
+    private fun bindRecent(box: SwipeRevealLayout, s: SessionInfo) {
+        val c = cleaner
+        val selecting = c?.selecting == true
+        val on = c?.isSelected(s) == true
+        val blocked = c?.isBlocked(s) == true
+        val card = box.card
+        card.findViewById<android.widget.CheckBox>(R.id.pick).apply {
+            visibility = if (selecting) View.VISIBLE else View.GONE
+            isChecked = on
+            isEnabled = !blocked
+        }
+        card.findViewById<View>(R.id.stateDot).visibility = if (selecting) View.GONE else View.VISIBLE
+        card.setBackgroundResource(if (selecting && on) R.drawable.bg_card_selected else R.drawable.bg_card)
+        card.alpha = if (selecting && blocked) 0.5f else 1f
+        box.swipeable = c != null && !selecting && !blocked
+        box.setOpen(box.swipeable && c?.openId == s.id, animate = false)
+        box.onOpenChanged = { open ->
+            if (open) {
+                closeOthers(box)
+                c?.openId = s.id
+            } else if (c?.openId == s.id) c.openId = null
+        }
+        box.trash.setOnClickListener { c?.cleanOne(s) }
+        if (selecting) {
+            card.setOnClickListener { c?.toggle(s) }
+            card.setOnLongClickListener { c?.toggle(s); true }
+        }
+    }
+
+    private fun closeOthers(keep: SwipeRevealLayout) {
+        val rv = list ?: return
+        for (i in 0 until rv.childCount) (rv.getChildAt(i) as? SwipeRevealLayout)?.takeIf { it !== keep && it.isOpen }?.setOpen(false, animate = true)
     }
 
     override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
@@ -1215,15 +1310,22 @@ private class SessionAdapter(
                 setOnClickListener { list?.let { onReachedEnd(it) } ?: showMore() }
                 reveal(this, position)
             }
-            is Row.Header -> (holder.itemView as TextView).apply {
+            is Row.Header -> if (row.clean) {
+                holder.itemView.findViewById<TextView>(R.id.sectionTitle).text = row.title
+                holder.itemView.findViewById<View>(R.id.sectionClean).apply {
+                    visibility = if (cleaner?.selecting == true) View.INVISIBLE else View.VISIBLE
+                    setOnClickListener { cleaner?.start() }
+                }
+            } else (holder.itemView as TextView).apply {
                 text = row.title
                 val d = resources.displayMetrics.density
                 setPaddingRelative(paddingStart, ((if (position == 0 && tightTop) 8 else 24) * d).toInt(), paddingEnd, paddingBottom)
             }
             is Row.Item -> {
                 val s = row.session
-                val v = holder.itemView
-                reveal(v, position)
+                val swipe = holder.itemView as? SwipeRevealLayout
+                val v = swipe?.card ?: holder.itemView
+                reveal(holder.itemView, position)
                 v.findViewById<TextView>(R.id.title).text = s.displayTitle
                 v.findViewById<View>(R.id.pcBadge).visibility = if (s.isExternal) View.VISIBLE else View.GONE
                 val live = s.isExternal || s.isRunningHost
@@ -1271,10 +1373,13 @@ private class SessionAdapter(
                 time.visibility = if (time.text.isNullOrBlank()) View.GONE else View.VISIBLE
                 // A web server runs in this project's folder (host ≥ 0.2.88): open it in the web view.
                 val webHere = v.findViewById<View>(R.id.webHere)
-                webHere.visibility = if (s.webPorts.isNotEmpty() && !guest) View.VISIBLE else View.GONE
+                val selecting = cleaner?.selecting == true
+                webHere.visibility = if (s.webPorts.isNotEmpty() && !guest && !selecting) View.VISIBLE else View.GONE
                 webHere.setOnClickListener { openProjectWeb(v.context, s) }
-                v.setOnClickListener { onClick(s) }
-                v.setOnLongClickListener { onLongClick(s); true }
+                // Selecting is for 최근 only: a tap on another card must not open it by mistake.
+                v.setOnClickListener { if (!selecting) onClick(s) }
+                v.setOnLongClickListener { if (!selecting) onLongClick(s); true }
+                if (swipe != null) bindRecent(swipe, s) else if (cleaner?.supported == true) v.alpha = if (selecting) 0.5f else 1f
             }
         }
     }

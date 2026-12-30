@@ -115,9 +115,12 @@ public static class AgentHistory
         foreach (var item in items)
         {
             if (!Directory.Exists(item) && !File.Exists(item)) continue;
-            var err = RecycleBin.Send(item);
+            var err = SafeRecycle.WhyNot(item, SizeOf(item)) ?? SafeRecycle.Send(item); // never a permanent delete
             if (err != null || Directory.Exists(item) || File.Exists(item)) failed.Add($"{item}: {err ?? "still there"}");
         }
         return failed;
     }
+
+    private static long SizeOf(string item) =>
+        File.Exists(item) ? new FileInfo(item).Length : FolderCleanup.Look(item, TimeSpan.FromMinutes(1)).Bytes;
 }

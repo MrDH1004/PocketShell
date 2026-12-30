@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Pkshell.Core.Chats;
 using Pkshell.Core.External;
 using Pkshell.Core.Files;
 
@@ -14,19 +15,21 @@ public sealed record FolderContents(long Files, long Bytes, bool Complete, IRead
 public sealed record FolderGit(int Uncommitted, int Unpushed, int Stashes, bool Unknown);
 
 /// <summary>
-/// 최근 정리 with "폴더도 휴지통으로": decides whether a folder qualifies. Only a directory PocketShell made itself
-/// (<see cref="CreatedFolders"/>, same path and still the same directory) and nothing the user could miss with it.
+/// Decides whether a folder may go to the Recycle Bin: a dedicated project folder, nothing the user could miss with it.
+/// Cleaning several 최근 rows at once is stricter: only directories PocketShell made itself
+/// (<see cref="CreatedFolders"/>, same path and still the same directory).
 /// </summary>
 public sealed class FolderCleanup(CreatedFolders created, FolderCleanup.Surroundings around)
 {
     /// <summary>What the folder is compared with, as of now.</summary>
     /// <param name="Protected">Never deleted, nor any folder holding one of them (profile, Documents, project roots …).</param>
     /// <param name="ProtectedTrees">Nothing below these either (Windows, Program Files, PocketShell's own data …).</param>
-    /// <param name="Projects">Every folder known as a project: sessions, records, favorites.</param>
+    /// <param name="Projects">Folders with a session or record. One below the folder keeps it, unless both are the same git checkout.</param>
+    /// <param name="Marked">Starred folders and other folders that count as a project of their own whatever git says.</param>
     /// <param name="InUse">Folder and name of what runs now.</param>
     /// <param name="Scheduled">Folders of scheduled tasks.</param>
     public sealed record Surroundings(
-        IReadOnlyCollection<string> Protected, IReadOnlyCollection<string> ProtectedTrees, IReadOnlyCollection<string> Projects,
+        IReadOnlyCollection<string> Protected, IReadOnlyCollection<string> ProtectedTrees, IReadOnlyCollection<string> Projects, IReadOnlyCollection<string> Marked,
         IReadOnlyCollection<(string Cwd, string Name)> InUse, IReadOnlyCollection<string> Scheduled);
 
     public const string NotOurs = "PocketShell이 새로 만든 폴더가 아닙니다";
@@ -37,26 +40,43 @@ public sealed class FolderCleanup(CreatedFolders created, FolderCleanup.Surround
         ProjectFolders.Normalize(folder) is { } full && created.Find(full)?.Identity is { } id && id == FolderIdentity.Of(full);
 
     /// <summary>The checks that need no look inside. null = nothing against it, else the reason (Korean).</summary>
-    public string? WhyNot(string? folder)
+    /// <param name="onlyOurs">Also require that PocketShell made it.</param>
+    public string? WhyNot(string? folder, bool onlyOurs)
     {
         var full = ProjectFolders.Normalize(folder);
         if (full == null) return "폴더 경로가 올바르지 않습니다";
         if (Path.GetPathRoot(full) is { } root && root.Length >= full.Length) return "드라이브는 지울 수 없습니다";
-        if (!IsOurs(full)) return NotOurs;
+        if (onlyOurs && !IsOurs(full)) return NotOurs;
+        if (full.StartsWith(@"\\", StringComparison.Ordinal)) return "네트워크 폴더입니다";
         try
         {
+            if (!Directory.Exists(full)) return "폴더가 이미 없습니다";
             if ((File.GetAttributes(full) & FileAttributes.ReparsePoint) != 0) return "다른 곳을 가리키는 링크 폴더입니다";
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return "폴더를 읽을 수 없습니다"; }
+        // Through a junction further up or a subst drive none of the comparisons below would match.
+        if (!string.Equals(ChatPaths.Real(full), full, StringComparison.OrdinalIgnoreCase)) return "링크나 대체 드라이브를 거친 경로라 확인할 수 없습니다";
         if (around.Protected.Concat(around.ProtectedTrees).Any(p => ProjectFolders.IsInside(full, p))
-            || around.ProtectedTrees.Any(p => ProjectFolders.IsInside(p, full))) return "시스템·사용자 기본 폴더 또는 프로젝트 루트입니다";
+            || around.ProtectedTrees.Any(p => ProjectFolders.IsInside(p, full)) || IsSettingsPlace(full)) return "시스템·사용자 기본 폴더 또는 프로젝트 루트입니다";
         var users = around.InUse.Where(u => ProjectFolders.IsInside(full, u.Cwd)).Select(u => u.Name).Distinct().ToList();
         if (users.Count > 0) return $"실행 중인 세션이 있습니다: {string.Join(", ", users)}";
         if (around.Scheduled.Any(s => ProjectFolders.IsInside(full, s))) return "예약 작업이 쓰는 폴더입니다";
-        var other = around.Projects.Concat(created.All().Select(e => e.Path))
-            .FirstOrDefault(p => ProjectFolders.IsInside(full, p) && !ProjectFolders.IsInside(p, full) && Directory.Exists(p));
+        bool Below(string p) => ProjectFolders.IsInside(full, p) && !ProjectFolders.IsInside(p, full) && Directory.Exists(p);
+        bool ownRepo = Directory.Exists(Path.Combine(full, ".git"));
+        var other = around.Marked.Concat(created.All().Select(e => e.Path)).FirstOrDefault(Below)
+            // An AI started in a subfolder of this very checkout is this project, not another one.
+            ?? around.Projects.FirstOrDefault(p => Below(p) && !(ownRepo && GitWorktrees.Head(p) is { } h && ProjectFolders.IsInside(h.Top, full)));
         if (other != null) return $"안에 다른 프로젝트 폴더가 있습니다: {Path.GetRelativePath(full, other)}";
         return null;
+    }
+
+    /// <summary>AppData (the temp folder is no settings place) and dot folders right under the profile (.ssh, .config).</summary>
+    private static bool IsSettingsPlace(string full)
+    {
+        var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var appData = Path.GetDirectoryName(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)) ?? "";
+        if (appData.Length > 0 && ProjectFolders.IsInside(appData, full) && !ProjectFolders.IsInside(Path.GetTempPath(), full)) return true;
+        return ProjectFolders.IsInside(profile, full) && Path.GetRelativePath(profile, full).StartsWith('.');
     }
 
     /// <summary>The checks after <see cref="Look"/>: git worktrees, unreadable parts, the Recycle Bin.</summary>
@@ -167,7 +187,7 @@ public sealed class FolderCleanup(CreatedFolders created, FolderCleanup.Surround
         static string F(Environment.SpecialFolder f) => Environment.GetFolderPath(f);
         var known = RecentFilter.ThisPc();
         // AppData is a tree there because plain shells below it are no projects; here only its own folders matter.
-        var trees = new[] { F(Environment.SpecialFolder.Windows), F(Environment.SpecialFolder.ProgramFiles), F(Environment.SpecialFolder.ProgramFilesX86), AgentHistory.ClaudeDir(), AgentHistory.CodexDir() };
+        var trees = new[] { F(Environment.SpecialFolder.Windows), F(Environment.SpecialFolder.ProgramFiles), F(Environment.SpecialFolder.ProgramFilesX86), F(Environment.SpecialFolder.CommonApplicationData), AgentHistory.ClaudeDir(), AgentHistory.CodexDir() };
         var exact = known.Exact.Concat(known.Trees).Concat(known.Temp).Concat(
         [
             F(Environment.SpecialFolder.MyMusic), F(Environment.SpecialFolder.MyPictures), F(Environment.SpecialFolder.MyVideos),

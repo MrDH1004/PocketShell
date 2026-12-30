@@ -374,17 +374,20 @@ public class VtFrameTests
         {
             new(100, 1, "psh.exe"), new(200, 100, "cmd.exe"), new(300, 200, "node.exe"),
             new(500, 100, "cmd.exe"), new(600, 500, "node.exe"),
+            new(700, 100, "cmd.exe"), new(800, 700, "node.exe"),
         };
         var saved = ExternalConsoles.CommandLineOf;
         ExternalConsoles.CommandLineOf = pid => pid switch
         {
             300 => @"node  ""C:\Users\u\AppData\Roaming\npm\node_modules\@qwen-code\qwen-code\cli-entry.js""",
             600 => @"node C:\tools\server.js",
+            800 => @"node C:/Users/u/AppData/Roaming/npm/node_modules/@anthropic-ai/claude-code/cli.js",
             _ => null,
         };
         try
         {
             Assert.Equal("qwen", ExternalConsoles.AgentUnder(200, procs));
+            Assert.Equal("claude", ExternalConsoles.AgentUnder(700, procs)); // Claude Code from npm
             Assert.Null(ExternalConsoles.AgentUnder(500, procs)); // other Node programs are not an AI CLI
         }
         finally { ExternalConsoles.CommandLineOf = saved; }

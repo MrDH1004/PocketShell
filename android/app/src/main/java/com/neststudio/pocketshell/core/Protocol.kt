@@ -112,16 +112,21 @@ data class SessionInfo(
 }
 
 /** What a long press on a session row offers. */
-enum class SessionAction { GIT, WORKTREE_NEW, WORKTREE_REMOVE, END, NEW_TERMINAL, FAVORITE, DELETE, DELETE_WITH_FOLDER }
+enum class SessionAction { GIT, WORKTREE_NEW, WORKTREE_REMOVE, END, NEW_TERMINAL, FAVORITE, CLEAN, SELECT, DELETE, DELETE_WITH_FOLDER }
 
 object SessionActions {
     /**
      * A running session can be ended (its record stays under 최근) or deleted; a record can be deleted. A console
      * opened on the PC can only be ended. Deleting the folder too is offered only when the host allows it. A session with a folder offers
-     * that project's git changes.
+     * that project's git changes. [canClean] (host ≥ 0.2.223): the host checks any project folder and says why one
+     * cannot be deleted, so that is always offered; a row under 최근 ([inRecent]) can also be cleaned or selected.
      */
-    fun of(s: SessionInfo): List<SessionAction> = buildList {
-        if (s.isFavoriteStub) { add(SessionAction.FAVORITE); return@buildList }
+    fun of(s: SessionInfo, canClean: Boolean = false, inRecent: Boolean = false): List<SessionAction> = buildList {
+        if (s.isFavoriteStub) {
+            add(SessionAction.FAVORITE)
+            if (canClean) add(SessionAction.DELETE_WITH_FOLDER)
+            return@buildList
+        }
         // 세션 종료 comes first: it is what a long press on a live session is most often for.
         if (s.isExternal || s.isRunningHost) {
             add(SessionAction.END)
@@ -132,14 +137,18 @@ object SessionActions {
         if (s.branch != null && s.cwd.isNotBlank()) add(SessionAction.WORKTREE_NEW)
         if (s.worktree && s.isHistory && s.cwd.isNotBlank()) add(SessionAction.WORKTREE_REMOVE)
         if (s.cwd.isNotBlank()) add(SessionAction.FAVORITE) // 즐겨찾기 추가 / 해제
-        addAll(manage(s))
+        if (canClean && inRecent) {
+            add(SessionAction.CLEAN)
+            add(SessionAction.SELECT)
+        }
+        addAll(manage(s, canClean))
     }
 
-    private fun manage(s: SessionInfo): List<SessionAction> = when {
+    private fun manage(s: SessionInfo, anyFolder: Boolean): List<SessionAction> = when {
         s.isExternal -> emptyList()
         else -> buildList {
             add(SessionAction.DELETE)
-            if (s.folderDeletable && s.cwd.isNotBlank()) add(SessionAction.DELETE_WITH_FOLDER)
+            if ((s.folderDeletable || anyFolder) && s.cwd.isNotBlank()) add(SessionAction.DELETE_WITH_FOLDER)
         }
     }
 }

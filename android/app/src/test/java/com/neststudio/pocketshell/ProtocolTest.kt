@@ -183,7 +183,7 @@ class ProtocolTest {
         val delete = com.neststudio.pocketshell.core.SessionAction.DELETE
         val folder = com.neststudio.pocketshell.core.SessionAction.DELETE_WITH_FOLDER
         val fav = com.neststudio.pocketshell.core.SessionAction.FAVORITE
-        val of = com.neststudio.pocketshell.core.SessionActions::of
+        val of = { s: SessionInfo -> SessionActions.of(s) }
         // Running: end first (the record stays), then the folder's git changes, or delete; the folder only when
         // the PC allows it. Sharing is not offered (removed in 0.2.108), also when an older app shared it.
         assertEquals(listOf(end, git, fav, delete), of(session("host", "running", false)))

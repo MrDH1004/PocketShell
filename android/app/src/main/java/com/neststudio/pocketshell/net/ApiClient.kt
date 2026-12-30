@@ -7,6 +7,7 @@ import com.neststudio.pocketshell.core.FileListing
 import com.neststudio.pocketshell.core.FingerprintHostnameVerifier
 import com.neststudio.pocketshell.core.FingerprintTrustManager
 import com.neststudio.pocketshell.core.ProjectOptions
+import com.neststudio.pocketshell.core.RecentClean
 import com.neststudio.pocketshell.core.SessionInfo
 import com.neststudio.pocketshell.core.serverErrorText
 import kotlinx.coroutines.CoroutineStart
@@ -411,10 +412,36 @@ class ApiClient(
 
     suspend fun sessions(): List<SessionInfo> = SessionInfo.listFromJson(request("GET", "/api/sessions"))
 
-    /** Sessions plus the starred folders (host ≥ 0.2.133; older hosts: no favorites). */
-    suspend fun sessionList(): Pair<List<SessionInfo>, List<String>> {
-        val text = request("GET", "/api/sessions")
-        return SessionInfo.listFromJson(text) to SessionInfo.favoritesFromJson(text)
+    /**
+     * Sessions, the starred folders and what the host can do with 최근. [all]: also what the host leaves out (PC windows
+     * without an AI, past sessions in the user's profile; host ≥ 0.2.223, older ones list everything anyway).
+     */
+    suspend fun sessionList(all: Boolean = false): com.neststudio.pocketshell.core.SessionList =
+        com.neststudio.pocketshell.core.SessionList.parse(request("GET", if (all) "/api/sessions?all=1" else "/api/sessions"))
+
+    /** Counting files and moving a folder to the Recycle Bin can take a while. */
+    private fun patient(): OkHttpClient = http.newBuilder().readTimeout(5, TimeUnit.MINUTES).build()
+
+    /** `POST /api/recents/check`: what cleaning these 최근 rows would do; changes nothing. */
+    suspend fun checkRecents(ids: List<String>): List<com.neststudio.pocketshell.core.RecentCheckItem> =
+        RecentClean.parseCheck(request("POST", "/api/recents/check", RecentClean.request(ids), client = patient()))
+
+    /** `POST /api/recents/clean`: off the list; [recycle] = the items whose folder goes to the PC's Recycle Bin too. */
+    suspend fun cleanRecents(ids: List<String>, recycle: List<com.neststudio.pocketshell.core.RecentCheckItem>): com.neststudio.pocketshell.core.RecentCleanResult =
+        RecentClean.parseResult(request("POST", "/api/recents/clean", RecentClean.request(ids, recycle), client = patient(), once = true))
+
+    /** `POST /api/recents/restore`: 실행 취소 of a list-only clean-up ([records] from its result). */
+    suspend fun restoreRecents(records: List<String>) {
+        request("POST", "/api/recents/restore", RecentClean.request(records))
+    }
+
+    /** `POST /api/folders/check`: whether this project folder can be deleted, else why not, and what is in it. */
+    suspend fun checkFolder(cwd: String): com.neststudio.pocketshell.core.RecentFolder =
+        RecentClean.parseFolder(JSONObject(request("POST", "/api/folders/check", JSONObject().put("cwd", cwd), client = patient())))
+
+    /** `POST /api/folders/delete`: the folder and its AI conversations to the Recycle Bin, its rows off the list. */
+    suspend fun deleteFolder(path: String) {
+        request("POST", "/api/folders/delete", JSONObject().put("cwd", path), client = patient(), once = true)
     }
 
     /** Stars ([on]) or unstars a project folder; returns the starred folders after the change. */

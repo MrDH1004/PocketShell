@@ -80,6 +80,35 @@ public sealed class RecentCleanTests : IDisposable
         Assert.Equal([@"E:\w\app", @"E:\w\wsl"], closed.Where(r.HadAi).Select(s => s.Cwd).Order());
     }
 
+    [Fact]
+    public void ProfileFoldersAreRecognisedHoweverTheyAreWritten()
+    {
+        var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        Assert.True(RecentFilter.InProfile(profile));
+        Assert.True(RecentFilter.InProfile(profile.ToUpperInvariant() + "\\"));
+        Assert.True(RecentFilter.InProfile(Path.Combine(profile, ".codex", "app-server-daemon", "workdir")));
+        Assert.True(RecentFilter.InProfile(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "앱")));
+        Assert.False(RecentFilter.InProfile(profile + "2"));
+        Assert.False(RecentFilter.InProfile(Path.GetDirectoryName(profile)));
+        Assert.False(RecentFilter.InProfile(@"E:\work\app"));
+        Assert.False(RecentFilter.InProfile(""));
+        Assert.False(RecentFilter.InProfile("/home/me"));
+
+        // A Desktop redirected to OneDrive on another drive.
+        Assert.True(RecentFilter.InAny(@"d:\onedrive\바탕 화면\app", [profile, @"D:\OneDrive\바탕 화면"]));
+
+        // 8.3 names, also for a folder below that is gone.
+        var longName = Directory.CreateDirectory(Path.Combine(_root, "a long folder name")).FullName;
+        var s = new System.Text.StringBuilder(1024);
+        Assert.NotEqual(0u, GetShortPathNameW(longName, s, 1024));
+        if (!s.ToString().Contains('~')) return; // this drive makes no short names
+        Assert.True(RecentFilter.InAny(s.ToString(), [longName]));
+        Assert.True(RecentFilter.InAny(s + @"\gone\deeper", [longName]));
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern uint GetShortPathNameW(string path, System.Text.StringBuilder buffer, uint length);
+
     [Theory]
     [InlineData("✳ 작업 이름", true)]
     [InlineData("⠐ building", true)]
@@ -103,8 +132,8 @@ public sealed class RecentCleanTests : IDisposable
 
     // ---- folders PocketShell made
 
-    private static FolderCleanup.Surroundings Around(string[]? prot = null, string[]? trees = null, string[]? projects = null, (string, string)[]? use = null, string[]? sched = null) =>
-        new(prot ?? [], trees ?? [], projects ?? [], use ?? [], sched ?? []);
+    private static FolderCleanup.Surroundings Around(string[]? prot = null, string[]? trees = null, string[]? projects = null, (string, string)[]? use = null, string[]? sched = null, string[]? marked = null) =>
+        new(prot ?? [], trees ?? [], projects ?? [], marked ?? [], use ?? [], sched ?? []);
 
     private FolderCleanup Cleanup(FolderCleanup.Surroundings? a = null) => new(new CreatedFolders(Home), a ?? Around());
 
@@ -136,18 +165,18 @@ public sealed class RecentCleanTests : IDisposable
     public void OnlyTheRecordedDirectoryItselfQualifies(string name)
     {
         var dir = Ours(name);
-        Assert.Null(Cleanup().WhyNot(dir));
-        Assert.Null(Cleanup().WhyNot(dir.ToUpperInvariant() + "\\"));
+        Assert.Null(Cleanup().WhyNot(dir, true));
+        Assert.Null(Cleanup().WhyNot(dir.ToUpperInvariant() + "\\", true));
 
         var theirs = Directory.CreateDirectory(Path.Combine(_root, "existing")).FullName;
-        Assert.Equal(FolderCleanup.NotOurs, Cleanup().WhyNot(theirs));
-        Assert.Equal(FolderCleanup.NotOurs, Cleanup().WhyNot(Path.Combine(dir, "sub")));
+        Assert.Equal(FolderCleanup.NotOurs, Cleanup().WhyNot(theirs, true));
+        Assert.Equal(FolderCleanup.NotOurs, Cleanup().WhyNot(Path.Combine(dir, "sub"), true));
 
         // Another directory at the same path (made within the 15 s in which NTFS hands on the old creation time).
         Directory.Delete(dir);
         Directory.CreateDirectory(dir);
         Assert.False(Cleanup().IsOurs(dir));
-        Assert.Equal(FolderCleanup.NotOurs, Cleanup().WhyNot(dir));
+        Assert.Equal(FolderCleanup.NotOurs, Cleanup().WhyNot(dir, true));
 
         // Moved away and another folder moved in.
         Directory.Delete(dir);
@@ -162,7 +191,7 @@ public sealed class RecentCleanTests : IDisposable
         var moved = Path.Combine(_root, "moved");
         Directory.Move(dir, moved);
         TestBin.Junction(dir, moved);
-        Assert.Equal(FolderCleanup.NotOurs, Cleanup().WhyNot(dir));
+        Assert.Equal(FolderCleanup.NotOurs, Cleanup().WhyNot(dir, true));
         Directory.Delete(dir);
     }
 
@@ -171,7 +200,7 @@ public sealed class RecentCleanTests : IDisposable
     {
         var dir = Ours("app");
         File.WriteAllText(CreatedFolders.FileIn(Home), "[broken");
-        Assert.Equal(FolderCleanup.NotOurs, Cleanup().WhyNot(dir));
+        Assert.Equal(FolderCleanup.NotOurs, Cleanup().WhyNot(dir, true));
         Ours("app2");
         Assert.Equal("[broken", File.ReadAllText(CreatedFolders.FileIn(Home)));
     }
@@ -181,7 +210,7 @@ public sealed class RecentCleanTests : IDisposable
     {
         var dir = Ours("app");
         var sub = Directory.CreateDirectory(Path.Combine(dir, "sub")).FullName;
-        void Refused(FolderCleanup.Surroundings a, string word) => Assert.Contains(word, Cleanup(a).WhyNot(dir));
+        void Refused(FolderCleanup.Surroundings a, string word) => Assert.Contains(word, Cleanup(a).WhyNot(dir, true));
 
         Refused(Around(prot: [dir]), "루트");
         Refused(Around(prot: [sub]), "루트");
@@ -191,15 +220,53 @@ public sealed class RecentCleanTests : IDisposable
         Refused(Around(sched: [sub]), "예약");
         Refused(Around(projects: [dir, sub]), "sub");
 
-        Assert.Null(Cleanup(Around(prot: [_root], projects: [dir, Path.Combine(dir, "gone"), _root + @"\app2"], use: [(_root, "위")])).WhyNot(dir));
-        Assert.Contains("드라이브", Cleanup().WhyNot(@"C:\"));
-        Assert.NotNull(Cleanup().WhyNot("app"));
-        Assert.NotNull(Cleanup().WhyNot(null));
+        Assert.Null(Cleanup(Around(prot: [_root], projects: [dir, Path.Combine(dir, "gone"), _root + @"\app2"], use: [(_root, "위")])).WhyNot(dir, true));
+        Assert.Contains("드라이브", Cleanup().WhyNot(@"C:\", true));
+        Assert.NotNull(Cleanup().WhyNot("app", true));
+        Assert.NotNull(Cleanup().WhyNot(null, true));
 
         var inner = Path.Combine(dir, "inner"); // another folder PocketShell made, inside this one
         Assert.True(NewFolder.Create(inner));
         new CreatedFolders(Home).Add(inner, "folder");
-        Assert.Contains("inner", Cleanup().WhyNot(dir));
+        Assert.Contains("inner", Cleanup().WhyNot(dir, true));
+    }
+
+    [Fact]
+    public void AnyDedicatedFolderMayBeDeletedOnItsOwn()
+    {
+        var dir = Directory.CreateDirectory(Path.Combine(_root, "기존 프로젝트")).FullName;
+        var sub = Directory.CreateDirectory(Path.Combine(dir, "src")).FullName;
+        string? Why(string f, FolderCleanup.Surroundings? a = null) => Cleanup(a).WhyNot(f, false);
+        Assert.Null(Why(dir));
+        Assert.Contains("src", Why(dir, Around(projects: [sub]))); // a plain folder holding a project (E:\work)
+        Directory.CreateDirectory(Path.Combine(dir, ".git"));
+        File.WriteAllText(Path.Combine(dir, ".git", "HEAD"), "ref: refs/heads/main");
+        Assert.Null(Why(dir, Around(projects: [sub])));            // an AI session in a subfolder of the same checkout
+        Assert.Contains("src", Why(dir, Around(marked: [sub])));   // starred: a project of its own
+        Directory.CreateDirectory(Path.Combine(sub, ".git"));
+        File.WriteAllText(Path.Combine(sub, ".git", "HEAD"), "ref: refs/heads/main");
+        Assert.Contains("src", Why(dir, Around(projects: [sub]))); // its own checkout
+        Assert.Contains("없습니다", Why(Path.Combine(_root, "none")));
+        Assert.Contains("네트워크", Why(@"\\server\share\app"));
+
+        var (exact, trees) = FolderCleanup.ThisPc();
+        var pc = Around(prot: [.. exact], trees: [.. trees]);
+        Assert.Null(Why(dir, pc));
+        var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        foreach (var f in new[]
+        {
+            profile, Path.GetDirectoryName(profile)!, Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+            Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), Environment.SystemDirectory, Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Common Files"), Path.GetTempPath(),
+        })
+            Assert.Contains("기본 폴더", Why(f, pc));
+        Assert.Contains("드라이브", Why(@"C:\", pc));
+        var link = Path.Combine(_root, "link");
+        TestBin.Junction(link, dir);
+        Assert.Contains("링크", Why(link));
+        Assert.Contains("링크", Why(Path.Combine(link, "src"))); // a junction further up
+        Directory.Delete(link);
     }
 
     [Fact]

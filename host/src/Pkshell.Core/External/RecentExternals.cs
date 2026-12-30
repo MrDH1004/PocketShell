@@ -81,7 +81,7 @@ public sealed class RecentExternals
 
     /// <summary>
     /// The PC window (open or closed) runs or once ran an AI CLI. Only those are listed (0.2.223+); plain windows are
-    /// still recorded and come back with "AI 없는 PC 창 보기".
+    /// still recorded and come back with "숨긴 항목 보기".
     /// </summary>
     public bool HadAi(SessionDto s)
     {

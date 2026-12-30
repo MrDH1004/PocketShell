@@ -16,6 +16,20 @@
     android:paddingEnd="8dp"
     android:paddingBottom="8dp">
 
+    <!-- 최근 while selecting: takes the dot's place; the card handles the tap -->
+    <CheckBox
+        android:id="@+id/pick"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="-6dp"
+        android:layout_marginEnd="6dp"
+        android:background="@null"
+        android:clickable="false"
+        android:focusable="false"
+        android:minWidth="0dp"
+        android:minHeight="0dp"
+        android:visibility="gone" />
+
     <View
         android:id="@+id/stateDot"
         android:layout_width="8dp"

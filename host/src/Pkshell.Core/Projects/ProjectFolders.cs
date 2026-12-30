@@ -57,23 +57,6 @@ public static class ProjectFolders
         var y = Normalize(b);
         return x != null && y != null && x.Equals(y, StringComparison.OrdinalIgnoreCase);
     }
-
-    /// <summary>
-    /// Moves the folder to the Recycle Bin, retrying for a few seconds (a shell that was just terminated may still hold
-    /// it). Returns null on success, else the reason.
-    /// </summary>
-    public static string? Recycle(string folder)
-    {
-        string last = "";
-        for (int i = 0; i < 6; i++)
-        {
-            if (i > 0) Thread.Sleep(500);
-            if (!Directory.Exists(folder)) return null;
-            last = RecycleBin.Send(folder) ?? "";
-            if (last.Length == 0 && !Directory.Exists(folder)) return null;
-        }
-        return last.Length > 0 ? last : "폴더가 아직 남아 있습니다 (다른 프로그램이 쓰고 있을 수 있습니다)";
-    }
 }
 
 /// <summary>SHFileOperation(FO_DELETE, FOF_ALLOWUNDO): the shell's own "move to Recycle Bin", without any dialog.</summary>

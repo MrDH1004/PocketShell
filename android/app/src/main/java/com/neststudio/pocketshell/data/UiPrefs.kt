@@ -168,6 +168,11 @@ class UiPrefs(context: Context) {
         get() = prefs.getBoolean(K_PC_LOAD, true)
         set(value) = prefs.edit().putBoolean(K_PC_LOAD, value).apply()
 
+    /** Session list: also what the PC leaves out (PC windows without an AI, past sessions in the Windows profile). */
+    var showHidden: Boolean
+        get() = prefs.getBoolean(K_SHOW_HIDDEN, false)
+        set(value) = prefs.edit().putBoolean(K_SHOW_HIDDEN, value).apply()
+
     /** How much past output a session sends when it opens (sessions ⋮ menu 터미널 기록 양). */
     var terminalHistory: com.neststudio.pocketshell.core.TerminalHistory
         get() = com.neststudio.pocketshell.core.TerminalHistory.of(prefs.getString(K_TERMINAL_HISTORY, null))
@@ -188,6 +193,7 @@ class UiPrefs(context: Context) {
         private const val K_TERMINAL_HISTORY = "terminal_history"
         private const val K_PATCH_NOTES_SEEN = "patch_notes_seen"
         private const val K_AUTO_UPDATE = "auto_update"
+        private const val K_SHOW_HIDDEN = "show_hidden"
         private const val K_PC_LOAD = "pc_load"
         private const val K_SHOW_FIT_BUTTON = "show_fit_button"
         private const val K_QUICK_REPLIES = "quick_replies"

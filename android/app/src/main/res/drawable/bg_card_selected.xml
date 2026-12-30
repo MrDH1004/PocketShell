@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A selected 최근 card (as bg_row_selected in the file browser). -->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android" android:color="@color/ripple">
+    <item>
+        <shape><corners android:radius="14dp" /><solid android:color="@color/accent_container" /></shape>
+    </item>
+</ripple>

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Trash button uncovered by swiping a 최근 card: the card's shape in the delete tint. -->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android" android:color="@color/ripple">
+    <item>
+        <shape><corners android:radius="14dp" /><solid android:color="@color/diff_del_bg" /></shape>
+    </item>
+</ripple>
