@@ -323,6 +323,14 @@ public final class TerminalView extends View {
         this.mClient = client;
     }
 
+    private TerminalLinkRanges mLinkRanges;
+
+    /** PocketShell: web addresses are painted in the link colour. */
+    public void setLinkRanges(TerminalLinkRanges ranges) {
+        mLinkRanges = ranges;
+        invalidate();
+    }
+
     /**
      * Sets whether terminal view key logging is enabled or not.
      *
@@ -1374,7 +1382,8 @@ public final class TerminalView extends View {
                 canvas.save();
                 canvas.translate(0, mRemoteOffset);
             }
-            mRenderer.render(mEmulator, canvas, mTopRow, sel[0], sel[1], sel[2], sel[3]);
+            mRenderer.render(mEmulator, canvas, mTopRow, sel[0], sel[1], sel[2], sel[3],
+                mLinkRanges == null ? null : mLinkRanges.of(mEmulator, mTopRow));
             if (shifted) canvas.restore();
             drawEdges(canvas);
 

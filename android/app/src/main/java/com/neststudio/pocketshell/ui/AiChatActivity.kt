@@ -117,7 +117,7 @@ class AiChatActivity : AppCompatActivity() {
     private val expanded = HashSet<String>()
     private lateinit var toBottom: View
     private val prefs by lazy { UiPrefs(this) }
-    private val renderer by lazy { ChatRenderer(this) { openLink(it) }.also { it.scale = prefs.chatTextScale } }
+    private val renderer by lazy { ChatRenderer(this, filePaths = true) { openLink(it) }.also { it.scale = prefs.chatTextScale } }
     /** Pinch zoom of the chat text: armed when the gesture starts on the list, [pinching] once a second finger is down. */
     private var pinchArmed = false
     private var pinching = false
@@ -1146,6 +1146,7 @@ class AiChatActivity : AppCompatActivity() {
             when (val item = items[position]) {
                 is AiChatItem.Tools -> bindTools(h.text!!, item, s)
                 is AiChatItem.Status -> h.text!!.apply {
+                    setOnTouchListener(null)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, ChatRenderer.TOOL_SP * s)
                     setOnClickListener(null)
                     setOnLongClickListener(null)
@@ -1163,8 +1164,9 @@ class AiChatActivity : AppCompatActivity() {
                             media.bind(h.files!!, if (shown) m.files.map { AiChatFile(it) } else emptyList(), end = true)
                             h.text!!.apply {
                                 setTextSize(TypedValue.COMPLEX_UNIT_SP, ChatRenderer.BODY_SP * s)
-                                setOnLongClickListener { questionActions(m); true }
-                                text = if (shown || m.files.isEmpty()) m.text else listOf(m.text, AiChatView.attachLine(m.files)).filter { it.isNotBlank() }.joinToString("\n")
+                                WebLinks.touch(this, ::openLink) { questionActions(m) }
+                                val plain = if (shown || m.files.isEmpty()) m.text else listOf(m.text, AiChatView.attachLine(m.files)).filter { it.isNotBlank() }.joinToString("\n")
+                                text = WebLinks.mark(context, plain)
                                 visibility = if (text.isNullOrBlank()) View.GONE else View.VISIBLE
                             }
                         }
@@ -1211,18 +1213,19 @@ class AiChatActivity : AppCompatActivity() {
             val head = if (item.live) AiChatView.liveToolLabel(item.tools.last().text) else AiChatView.toolsLabel(item.tools)
             tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, ChatRenderer.TOOL_SP * s)
             val many = item.tools.size > 1
-            tv.text = when {
+            val shown = when {
                 !open -> if (many || item.live) "$head  ▸" else head
                 many -> "$head  ▾\n" + item.tools.joinToString("\n") { "· " + it.text }
                 else -> item.tools[0].text
             }
+            tv.text = WebLinks.mark(tv.context, shown)
             tv.maxLines = if (open) Int.MAX_VALUE else 1
             tv.ellipsize = if (open) null else TextUtils.TruncateAt.END
             tv.setOnClickListener {
                 if (!expanded.add(item.key)) expanded.remove(item.key)
                 notifyItemChanged(items.indexOf(item).takeIf { it >= 0 } ?: return@setOnClickListener)
             }
-            tv.setOnLongClickListener { copy(item.tools.joinToString("\n") { it.text }); true }
+            WebLinks.touch(tv, ::openLink) { copy(item.tools.joinToString("\n") { it.text }) }
         }
     }
 

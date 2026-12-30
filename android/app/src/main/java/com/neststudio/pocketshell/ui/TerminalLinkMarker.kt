@@ -1,0 +1,96 @@
+package com.neststudio.pocketshell.ui
+
+import com.neststudio.pocketshell.core.ScreenLinks
+import com.neststudio.pocketshell.core.TerminalLinks
+import com.termux.terminal.TerminalEmulator
+import com.termux.terminal.WcWidth
+import com.termux.view.TerminalLinkRanges
+
+/**
+ * Which cells of the terminal are web addresses ([ScreenLinks]): asked at every draw to paint them blue, and by taps
+ * and long presses. Looked up again only when the text shown (and [CONTEXT] rows around it) changed.
+ */
+class TerminalLinkMarker : TerminalLinkRanges {
+    private var key = 0L
+    private var keyTop = Int.MIN_VALUE
+    private var from = 0
+    private var links: List<ScreenLinks.ScreenLink> = emptyList()
+    private var ranges: Array<IntArray?>? = null
+
+    override fun of(emulator: TerminalEmulator, topRow: Int): Array<IntArray?>? {
+        update(emulator, topRow)
+        return ranges
+    }
+
+    /** The whole address at column [col] of [row] (rows as the emulator counts them: negative = history). */
+    fun at(emulator: TerminalEmulator, topRow: Int, row: Int, col: Int): String? {
+        update(emulator, topRow)
+        return links.firstOrNull { l -> l.pieces.any { it.row == row - from && col >= it.start && col < it.end } }?.url
+    }
+
+    /** The only address on [row], or null (none, or several). */
+    fun onlyOn(emulator: TerminalEmulator, topRow: Int, row: Int): String? {
+        update(emulator, topRow)
+        return links.filter { l -> l.pieces.any { it.row == row - from } }.singleOrNull()?.url
+    }
+
+    private fun update(emu: TerminalEmulator, topRow: Int) {
+        val screen = emu.screen
+        val first = maxOf(-screen.activeTranscriptRows, topRow - CONTEXT)
+        val last = minOf(emu.mRows - 1, topRow + emu.mRows - 1 + CONTEXT)
+        var hash = 31L * first + emu.mColumns
+        var any = false
+        for (r in first..last) {
+            val line = screen.allocateFullLineIfNecessary(screen.externalToInternalRow(r))
+            val text = line.mText
+            val used = line.spaceUsed
+            for (i in 0 until used) {
+                val c = text[i]
+                hash = hash * 1000003 + c.code
+                if (c == ':' && !any) {
+                    val next = if (i + 1 < used) text[i + 1] else ' '
+                    any = next == '/' || next in '0'..'9' || i + 1 >= used
+                }
+            }
+            hash = hash * 31 + if (screen.getLineWrap(r)) 1 else 2
+        }
+        if (hash == key && topRow == keyTop) return
+        key = hash
+        keyTop = topRow
+        from = first
+        links = emptyList()
+        ranges = null
+        if (!any) return
+        links = ScreenLinks.find(
+            (first..last).map { r ->
+                val line = screen.allocateFullLineIfNecessary(screen.externalToInternalRow(r))
+                ScreenLinks.Row(String(line.mText, 0, line.spaceUsed), screen.getLineWrap(r))
+            },
+            emu.mColumns,
+            { WcWidth.width(it) },
+            topRow - first..topRow - first + emu.mRows - 1,
+            ::detect,
+        )
+        if (links.isEmpty()) return
+        val out = arrayOfNulls<IntArray>(emu.mRows)
+        for (l in links) for (p in l.pieces) {
+            val row = p.row + first - topRow
+            if (row in out.indices) out[row] = (out[row] ?: IntArray(0)) + intArrayOf(p.start, p.end)
+        }
+        ranges = out
+    }
+
+    /** Lines looked at lately: while scrolling nearly all of them were on screen a moment ago. */
+    private val known = object : LinkedHashMap<String, List<TerminalLinks.Link>>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<TerminalLinks.Link>>?) = size > REMEMBERED
+    }
+
+    private fun detect(line: String): List<TerminalLinks.Link> = known.getOrPut(line) { TerminalLinks.web(line) }
+
+    private companion object {
+        const val REMEMBERED = 400
+
+        /** Rows above and below the shown ones that may hold the rest of an address. */
+        const val CONTEXT = 40
+    }
+}

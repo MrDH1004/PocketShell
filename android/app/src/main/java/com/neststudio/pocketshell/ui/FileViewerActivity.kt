@@ -100,6 +100,7 @@ class FileViewerActivity : AppCompatActivity() {
             subtitle = if (size >= 0) FilePreview.humanSize(size) else null
             setNavigationIcon(R.drawable.ic_arrow_back)
             setNavigationOnClickListener { onBackPressedDispatcher.onBackPressed() }
+            url?.let { address -> menu.add(0, MENU_COPY_URL, 8, R.string.term_link_copy).setOnMenuItemClickListener { WebLinks.copy(this@FileViewerActivity, address); true } }
             if (url == null) menu.add(0, MENU_DOWNLOAD, 0, R.string.files_download).setIcon(R.drawable.ic_download)
                 .setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS)
             if (url == null && ChatWith.offered(this@FileViewerActivity)) menu.add(0, MENU_CHAT, 9, R.string.chatwith)
@@ -566,8 +567,39 @@ class FileViewerActivity : AppCompatActivity() {
         io.noties.markwon.Markwon.builder(this)
             .usePlugin(io.noties.markwon.ext.tables.TablePlugin.create(this))
             .usePlugin(io.noties.markwon.ext.strikethrough.StrikethroughPlugin.create())
+            .usePlugin(object : io.noties.markwon.AbstractMarkwonPlugin() {
+                override fun configureTheme(builder: io.noties.markwon.core.MarkwonTheme.Builder) {
+                    builder.linkColor(WebLinks.color(this@FileViewerActivity))
+                }
+
+                // Marked while rendering: a table's cells cannot be reached afterwards.
+                override fun configure(registry: io.noties.markwon.MarkwonPlugin.Registry) {
+                    registry.require(io.noties.markwon.core.CorePlugin::class.java) { core ->
+                        core.addOnTextAddedListener { visitor, text, start -> markLinks(visitor, text, start) }
+                    }
+                }
+
+                // Inline code as the core plugin renders it, plus its addresses.
+                override fun configureVisitor(builder: io.noties.markwon.MarkwonVisitor.Builder) {
+                    builder.on(org.commonmark.node.Code::class.java) { visitor, code ->
+                        val start = visitor.length()
+                        visitor.builder().append('\u00a0').append(code.literal).append('\u00a0')
+                        visitor.setSpansForNodeOptional(code, start)
+                        markLinks(visitor, code.literal, start + 1)
+                    }
+                }
+
+                private fun markLinks(visitor: io.noties.markwon.MarkwonVisitor, text: String, start: Int) {
+                    for (l in com.neststudio.pocketshell.core.TerminalLinks.web(text)) {
+                        visitor.builder().setSpan(WebLinks.Span(l.url, WebLinks.color(this@FileViewerActivity)), start + l.start, start + l.end)
+                    }
+                }
+            })
             .build()
     }
+
+    /** A tapped web address: the 로컬창, or this viewer for an image / document. */
+    private fun openLink(link: String) = PcLinks.open(this, api, link, null)
 
     private fun toggleMarkdown() {
         val text = shownText ?: return
@@ -579,19 +611,23 @@ class FileViewerActivity : AppCompatActivity() {
         if (markdownRaw) showRawText(text) else lifecycleScope.launch { showMarkdown(text) }
     }
 
-    /** Rendered markdown (Markwon): wrapped to the screen, links open in the browser. */
+    /** Rendered markdown (Markwon): wrapped to the screen, web links open in the app ([WebLinks]). */
     private suspend fun showMarkdown(text: String) {
-        val spanned = withContext(Dispatchers.Default) { markwon.toMarkdown(text) }
+        val spanned = withContext(Dispatchers.Default) {
+            android.text.SpannableStringBuilder(markwon.toMarkdown(text)).also { WebLinks.addToMarkdown(this@FileViewerActivity, it) }
+        }
         if (markdownRaw) return // switched to the raw text while rendering
         val pad = (resources.displayMetrics.density * 16).toInt()
         val tv = TextView(this).apply {
             textSize = 15f
             setLineSpacing(0f, 1.2f)
             setTextColor(androidx.core.content.ContextCompat.getColor(this@FileViewerActivity, R.color.text_primary))
-            setLinkTextColor(androidx.core.content.ContextCompat.getColor(this@FileViewerActivity, R.color.accent))
             setPadding(pad, pad, pad, pad)
         }
         markwon.setParsedMarkdown(tv, spanned)
+        tv.movementMethod = null // Markwon set one: it selects the link under a finger; WebLinks does the taps
+        tv.isClickable = true
+        WebLinks.touch(tv, ::openLink)
         toolbarSubtitle(getString(R.string.files_lines, text.count { it == '\n' } + 1))
         body.removeAllViews()
         body.addView(ScrollView(this).apply { addView(tv) }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -608,6 +644,7 @@ class FileViewerActivity : AppCompatActivity() {
             setTextIsSelectable(true)
             setPadding(pad, pad, pad, pad)
             this.text = text
+            WebLinks.touch(this, ::openLink)
         }
         // Line numbers: a gutter with the same font/size/spacing so rows line up (no wrapping on either side).
         val lineCount = text.count { it == '\n' } + 1
@@ -629,6 +666,10 @@ class FileViewerActivity : AppCompatActivity() {
             addView(h, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         }
         val v = ScrollView(this).apply { addView(row) }
+        lifecycleScope.launch {
+            val links = withContext(Dispatchers.Default) { com.neststudio.pocketshell.core.TerminalLinks.web(text) }
+            WebLinks.addShown(tv, v, links)
+        }
         body.removeAllViews()
         body.addView(v, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     }
@@ -709,6 +750,7 @@ class FileViewerActivity : AppCompatActivity() {
         private const val MENU_EDIT = 3
         private const val MENU_SAVE = 4
         private const val MENU_CHAT = 5
+        private const val MENU_COPY_URL = 6
 
         fun intent(context: Context, path: String, name: String, size: Long): Intent =
             Intent(context, FileViewerActivity::class.java)

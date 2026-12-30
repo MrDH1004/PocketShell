@@ -281,7 +281,7 @@
     <string name="files_detail_size">크기: %1$s (%2$,d바이트)</string>
     <string name="files_detail_modified">수정: %1$s</string>
     <string name="files_detail_path">PC 경로: %1$s</string>
-    <string name="term_link_open_local">로컬창으로 열기</string>
+    <string name="link_copy">복사</string>
     <string name="term_link_copy">주소 복사</string>
     <string name="term_link_copied">주소를 복사했습니다</string>
     <string name="term_link_open">열기</string>

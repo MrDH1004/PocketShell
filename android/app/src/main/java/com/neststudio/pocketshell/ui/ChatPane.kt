@@ -44,6 +44,7 @@ class ChatPane(
     /** The session's connection is up; when not, a sent message is queued instead ([queue]). */
     private val connected: () -> Boolean = { true },
     private val queue: (String) -> Unit = {},
+    private val openLink: (String) -> Unit = {},
 ) {
     private val list: RecyclerView = root.findViewById(R.id.chatList)
     private val status: TextView = root.findViewById(R.id.chatStatus)
@@ -57,7 +58,7 @@ class ChatPane(
     private var loaded = false
 
     /** Same answer rendering as the 챗 screen (tables, type scale, highlighted code, selection). */
-    private val renderer by lazy { ChatRenderer(activity) }
+    private val renderer by lazy { ChatRenderer(activity, filePaths = false, openLink) }
     private val expanded = HashSet<String>()
 
     init {
@@ -258,11 +259,11 @@ class ChatPane(
                 return
             }
             val text = h.text ?: return
-            text.setOnLongClickListener { copy(m.text); true }
+            WebLinks.touch(text, openLink) { copy(m.text) }
             when {
                 m.isTool -> {
                     val open = m.id in expanded
-                    text.text = (if (open) "▾ " else "▸ ") + m.text
+                    text.text = WebLinks.mark(activity, (if (open) "▾ " else "▸ ") + m.text)
                     text.maxLines = if (open) Int.MAX_VALUE else 1
                     text.ellipsize = if (open) null else TextUtils.TruncateAt.END
                     text.setOnClickListener {
@@ -272,7 +273,7 @@ class ChatPane(
                 }
                 else -> {
                     text.setOnClickListener(null)
-                    text.text = m.text
+                    text.text = WebLinks.mark(activity, m.text)
                 }
             }
         }

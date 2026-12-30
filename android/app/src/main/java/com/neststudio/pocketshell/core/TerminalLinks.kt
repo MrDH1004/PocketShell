@@ -7,12 +7,20 @@ package com.neststudio.pocketshell.core
  * (`src/app.kt:40`, `.\docs\a.md`, or a bare `README.md` / `shot.png` for documents and images).
  */
 object TerminalLinks {
-    private val URL = Regex("""https?://[^\s'"<>`]+""", RegexOption.IGNORE_CASE)
+    /** Ends an address: quotes, code marks, `|`, `\`, and CJK / typographic punctuation and brackets. */
+    private const val STOP = """\s'"<>`|\\\u2018-\u201F\u3000-\u3002\u3008-\u3011\u3014-\u301F\uFF01\uFF08\uFF09\uFF0C\uFF1A\uFF1B\uFF1F"""
+    private val URL = Regex("""https?://[^$STOP]+""", RegexOption.IGNORE_CASE)
     private val BARE = Regex(
-        """(?<![\w./:-])(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1]|\d{1,3}(?:\.\d{1,3}){3}):\d{2,5}(?:/[^\s'"<>`]*)?""",
+        """(?<![\w./:-])(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1]|\d{1,3}(?:\.\d{1,3}){3}):\d{2,5}(?:/[^$STOP]*)?""",
         RegexOption.IGNORE_CASE,
     )
-    private const val TRAILING = ".,;:!?'\"…>"
+    private const val TRAILING = ".,;:!?'\"…>*"
+
+    /** Korean particles and endings written right after an address (`https://a.com/x에서`). */
+    private val PARTICLES = Regex(
+        """(?<=[!-~])(?:에서는|에서도|에서|에게|에는|에도|에|으로|로|을|를|은|는|이나|이|가|의|와|과|도|만|까지|부터|처럼|보다|나|라고|이라고|""" +
+            """입니다|이에요|예요|이다|이고|이며|인데|인)$""",
+    )
 
     private val WIN_PATH = Regex("""(?<![\w\\/])[A-Za-z]:[\\/][^\s'"<>`|*?:]+(?::\d+(?::\d+)?)?""")
 
@@ -39,15 +47,40 @@ object TerminalLinks {
 
     data class Link(val start: Int, val end: Int, val url: String)
 
+    /** The web addresses in [text] (`https://…`, `localhost:5173`…), in order. Line by line, so long texts stay cheap. */
+    fun web(text: String): List<Link> {
+        val out = mutableListOf<Link>()
+        var from = 0
+        while (from <= text.length) {
+            var to = from
+            var scheme = false
+            var port = false
+            while (to < text.length && text[to] != '\n') {
+                if (text[to] == ':' && to + 1 < text.length) {
+                    val next = text[to + 1]
+                    if (next == '/') scheme = true else if (next in '0'..'9') port = true
+                }
+                to++
+            }
+            if (scheme || port) {
+                val line = text.substring(from, to)
+                val found = mutableListOf<Link>()
+                if (scheme) for (m in URL.findAll(line)) trimmedWeb(m.range.first, m.value)?.let { found += it }
+                if (port) for (m in BARE.findAll(line)) {
+                    if (found.any { m.range.first in it.start until it.end }) continue
+                    trimmedWeb(m.range.first, m.value)?.let { found += it }
+                }
+                found.sortBy { it.start }
+                for (l in found) out += Link(from + l.start, from + l.end, normalize(l.url))
+            }
+            from = to + 1
+        }
+        return out
+    }
+
     /** Every address in [text] with its character range (end exclusive). */
     fun all(text: String): List<Link> {
-        val found = mutableListOf<Link>()
-        for (m in URL.findAll(text)) found += trimmed(m.range.first, m.value)
-        for (m in BARE.findAll(text)) {
-            if (found.any { m.range.first in it.start until it.end }) continue
-            found += trimmed(m.range.first, m.value)
-        }
-        val web = found.map { it.copy(url = normalize(it.url)) }
+        val web = web(text)
         val files = mutableListOf<Link>()
         fun overlaps(r: IntRange) = (web + files).any { r.first < it.end && it.start <= r.last }
         for (m in WIN_PATH.findAll(text)) if (!overlaps(m.range)) files += trimmed(m.range.first, m.value)
@@ -119,10 +152,10 @@ object TerminalLinks {
         return (links.firstOrNull { tapped in it.start until it.end } ?: if (exact) null else links.singleOrNull())?.url
     }
 
-    private data class Bar(val index: Int, val col: Int)
+    internal data class Bar(val index: Int, val col: Int)
 
     /** Positions of the `│` cell borders of a table row (empty for any other line). */
-    private fun cellsOf(line: String, width: (Int) -> Int): List<Bar> {
+    internal fun cellsOf(line: String, width: (Int) -> Int): List<Bar> {
         val bars = mutableListOf<Bar>()
         var col = 0
         var i = 0
@@ -160,6 +193,22 @@ object TerminalLinks {
         // Brackets left after the cut are balanced (wiki-style URLs) and stay; only punctuation goes.
         while (s.isNotEmpty() && s.last() in TRAILING) s = s.dropLast(1)
         return Link(start, start + s.length, s)
+    }
+
+    /** [trimmed], also without a Korean particle right after the address; null when nothing follows the scheme. */
+    private fun trimmedWeb(start: Int, raw: String): Link? {
+        var s = trimmed(start, raw).url
+        val host = s.indexOf("://").let { if (it < 0) 0 else it + 3 }
+        val slash = s.indexOf('/', host).let { if (it < 0) s.length else it }
+        // No bracket belongs in a host name (`https://a.com(예시)`); `[::1]` starts with one.
+        s.indexOfAny(charArrayOf('(', '{', '['), host + 1).let { if (it in 0 until slash) s = s.substring(0, it) }
+        while (true) {
+            val m = PARTICLES.find(s) ?: break
+            // A Korean name (`/사이트로`, `/제목-가`) keeps its ending: only a segment without other Korean loses it.
+            if (m.range.first <= host || s.substring(s.lastIndexOf('/') + 1, m.range.first).any { it in '가'..'힣' }) break
+            s = trimmed(start, s.substring(0, m.range.first)).url
+        }
+        return if (s.length > host) Link(start, start + s.length, s) else null
     }
 
     /**

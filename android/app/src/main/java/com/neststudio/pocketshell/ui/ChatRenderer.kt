@@ -5,20 +5,14 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.text.Layout
-import android.text.Selection
-import android.text.Spannable
 import android.text.SpannableString
 import android.text.SpannableStringBuilder
 import android.text.Spanned
-import android.text.method.ArrowKeyMovementMethod
 import android.text.style.ClickableSpan
 import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
-import android.text.style.URLSpan
 import android.util.TypedValue
 import android.view.Gravity
-import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.HorizontalScrollView
@@ -47,10 +41,10 @@ import io.noties.markwon.ext.strikethrough.StrikethroughPlugin
  * Chat answers as views, shared by the 챗 screen and the terminal's chat view (DESIGN §16.1): markdown text through
  * Markwon with the chat type scale, pipe tables as real tables (rows as tall as their text, a header row, sideways
  * scroll when wider than the bubble), fenced code highlighted and scrolled sideways with a copy button. Text is
- * selectable with a long press; links still open with a tap. [openLink] (챗 screen) also gets the paths and
- * addresses Markwon did not link ([TerminalLinks]); without it links open in the browser.
+ * selectable with a long press. Links go to [openLink]: web addresses anywhere in the answer, code included
+ * ([WebLinks]), and with [filePaths] (챗 screen) the PC paths in its text ([TerminalLinks]).
  */
-class ChatRenderer(private val context: Context, private val openLink: ((String) -> Unit)? = null) {
+class ChatRenderer(private val context: Context, private val filePaths: Boolean, private val openLink: (String) -> Unit) {
     private val density = context.resources.displayMetrics.density
     /** Text size factor (pinch zoom on the 챗 screen); 1 = [BODY_SP]. */
     var scale = 1f
@@ -77,7 +71,7 @@ class ChatRenderer(private val context: Context, private val openLink: ((String)
             }
 
             override fun configureConfiguration(builder: MarkwonConfiguration.Builder) {
-                openLink?.let { open -> builder.linkResolver { _, link -> open(link) } }
+                builder.linkResolver { _, link -> openLink(link) }
             }
         })
         .build()
@@ -219,13 +213,13 @@ class ChatRenderer(private val context: Context, private val openLink: ((String)
         if (spans.size > CACHE_MAX) spans.clear()
         val s = SpannableStringBuilder(markwon.toMarkdown(md))
         while (s.isNotEmpty() && s[s.length - 1] == '\n') s.delete(s.length - 1, s.length)
-        val open = openLink
-        if (open != null) {
+        WebLinks.addToMarkdown(context, s)
+        if (filePaths) {
             val plain = s.toString()
             for (l in TerminalLinks.all(plain)) {
-                if (s.getSpans(l.start, l.end, URLSpan::class.java).isNotEmpty()) continue
+                if (s.getSpans(l.start, l.end, ClickableSpan::class.java).isNotEmpty()) continue
                 s.setSpan(object : ClickableSpan() {
-                    override fun onClick(widget: View) = open(l.url)
+                    override fun onClick(widget: View) = openLink(l.url)
                 }, l.start, l.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
         }
@@ -234,7 +228,8 @@ class ChatRenderer(private val context: Context, private val openLink: ((String)
 
     private fun highlighted(code: String, lang: String): CharSequence {
         val toks = CodeHighlight.tokens(code, lang)
-        if (toks.isEmpty()) return code
+        val links = TerminalLinks.web(code)
+        if (toks.isEmpty() && links.isEmpty()) return code
         val s = SpannableString(code)
         for (t in toks) {
             val c = when (t.kind) {
@@ -246,12 +241,13 @@ class ChatRenderer(private val context: Context, private val openLink: ((String)
             s.setSpan(ForegroundColorSpan(c), t.start, t.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             if (t.kind == CodeToken.Kind.COMMENT) s.setSpan(StyleSpan(Typeface.ITALIC), t.start, t.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
+        WebLinks.add(context, s, links) // last: over the string / comment colour
         return s
     }
 
     private fun selectable(tv: TextView): TextView = tv.apply {
         setTextIsSelectable(true)
-        movementMethod = SelectableLinks
+        WebLinks.touch(this, openLink)
     }
 
     private fun copy(text: String) {
@@ -261,32 +257,6 @@ class ChatRenderer(private val context: Context, private val openLink: ((String)
 
     private fun dp(v: Int) = (v * density).toInt()
     private fun color(id: Int) = ContextCompat.getColor(context, id)
-
-    /**
-     * Selection (long press, handles) as a selectable TextView has it, and a tap on a link still opens it
-     * ([android.text.method.LinkMovementMethod] would drop the selection).
-     */
-    private object SelectableLinks : ArrowKeyMovementMethod() {
-        override fun onTouchEvent(widget: TextView, buffer: Spannable, event: MotionEvent): Boolean {
-            if (event.action == MotionEvent.ACTION_UP && Selection.getSelectionStart(buffer) == Selection.getSelectionEnd(buffer)) {
-                val layout: Layout? = widget.layout
-                if (layout != null) {
-                    val x = event.x.toInt() - widget.totalPaddingLeft + widget.scrollX
-                    val y = event.y.toInt() - widget.totalPaddingTop + widget.scrollY
-                    val line = layout.getLineForVertical(y)
-                    if (x >= layout.getLineLeft(line) && x <= layout.getLineRight(line)) {
-                        val off = layout.getOffsetForHorizontal(line, x.toFloat())
-                        val link = buffer.getSpans(off, off, ClickableSpan::class.java).firstOrNull()
-                        if (link != null) {
-                            link.onClick(widget)
-                            return true
-                        }
-                    }
-                }
-            }
-            return super.onTouchEvent(widget, buffer, event)
-        }
-    }
 
     companion object {
         /** Chat type scale (DESIGN §16.1). */

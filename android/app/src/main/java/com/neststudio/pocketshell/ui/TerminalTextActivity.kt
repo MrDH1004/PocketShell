@@ -25,7 +25,12 @@ import androidx.core.content.ContextCompat
 import androidx.core.widget.doAfterTextChanged
 import com.google.android.material.appbar.MaterialToolbar
 import com.neststudio.pocketshell.R
+import androidx.lifecycle.lifecycleScope
+import com.neststudio.pocketshell.core.TerminalLinks
 import com.neststudio.pocketshell.core.TerminalText
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * A session's screen and history as plain text. Long press selects with the system handles and copies; the search
@@ -37,6 +42,7 @@ class TerminalTextActivity : AppCompatActivity() {
     private lateinit var scroll: ScrollView
     private lateinit var count: TextView
     private var plain = ""
+    private var links: List<TerminalLinks.Link> = emptyList()
     private var matches: List<Int> = emptyList()
     private var current = -1
     private var queryLength = 0
@@ -67,6 +73,11 @@ class TerminalTextActivity : AppCompatActivity() {
         count = findViewById(R.id.count)
         if (ChatWith.offered(this)) addChatToSelection()
         textView.text = plain
+        WebLinks.touch(textView, { PcLinks.open(this, null, it, null) })
+        lifecycleScope.launch {
+            links = withContext(Dispatchers.Default) { TerminalLinks.web(plain) }
+            WebLinks.addShown(textView, scroll, links)
+        }
         // Newest output first. (Not fullScroll: it moves the focus into the text and away from the search field.)
         scroll.post { scroll.scrollTo(0, textView.bottom) }
 
@@ -124,10 +135,13 @@ class TerminalTextActivity : AppCompatActivity() {
     private fun render() {
         if (matches.isEmpty()) {
             textView.text = plain
+            WebLinks.addShown(textView, scroll, links)
             count.text = if (queryLength > 0) getString(R.string.term_search_none) else ""
             return
         }
         val span = SpannableString(plain)
+        // First: a found match keeps its own colours. (Very many: only while not searching.)
+        if (links.size <= WebLinks.MANY) WebLinks.add(this, span, links)
         val all = ContextCompat.getColor(this, R.color.accent_container)
         val here = ContextCompat.getColor(this, R.color.accent)
         val onHere = ContextCompat.getColor(this, R.color.accent_on)
