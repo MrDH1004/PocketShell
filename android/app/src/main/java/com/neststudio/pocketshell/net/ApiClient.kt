@@ -279,6 +279,14 @@ class ApiClient(
         return com.neststudio.pocketshell.core.ChatPage.parse(request("GET", "/api/sessions/$id/chat$q"))
     }
 
+    /** The messages above [before] ("<transcript>:<offset>", host ≥ 0.2.226); an older host answers with the tail and no `start`. */
+    suspend fun chatBefore(id: String, before: String): com.neststudio.pocketshell.core.ChatPage =
+        com.neststudio.pocketshell.core.ChatPage.parse(request("GET", "/api/sessions/$id/chat?before=${q(before)}"))
+
+    /** 내 질문 (host ≥ 0.2.226): what the person asked in the session's conversation, from its beginning. */
+    suspend fun questions(id: String): com.neststudio.pocketshell.core.QuestionPage =
+        com.neststudio.pocketshell.core.QuestionPage.parse(request("GET", "/api/sessions/$id/questions"))
+
     /** `GET /api/chats[?q=]` (general chat, host ≥ 0.2.206): [query] searches titles and message text. */
     suspend fun aiChats(query: String? = null): com.neststudio.pocketshell.core.AiChatList {
         val q = if (!query.isNullOrBlank()) "?q=${q(query.trim())}" else ""

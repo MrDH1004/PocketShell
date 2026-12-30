@@ -4,6 +4,8 @@ import org.json.JSONObject
 
 /** One line of the chat view (host `GET /api/sessions/{id}/chat`, 0.2.192+). [tool] is set for role "tool". */
 data class ChatMessage(val id: String, val role: String, val text: String, val time: String?, val tool: String?) {
+    /** Where its line starts in the PC's file (several messages may come from one line). */
+    val offset: Long get() = id.substringBefore('.').toLongOrNull() ?: 0
     val isUser: Boolean get() = role == ROLE_USER
     val isTool: Boolean get() = role == ROLE_TOOL
 
@@ -27,6 +29,8 @@ data class ChatPage(
     val reset: Boolean,
     val more: Boolean,
     val messages: List<ChatMessage>,
+    /** Answers to `before` only: where the next older read ends, 0 = nothing older. */
+    val start: Long? = null,
 ) {
     val ok: Boolean get() = status == STATUS_OK
 
@@ -58,6 +62,7 @@ data class ChatPage(
                 reset = o.optBoolean("reset", false),
                 more = o.optBoolean("more", false),
                 messages = list,
+                start = if (o.has("start")) o.optLong("start") else null,
             )
         }
 
@@ -65,7 +70,10 @@ data class ChatPage(
     }
 }
 
-/** The messages shown, merged page by page; at most [limit] (the oldest drop off). */
+/**
+ * The messages shown: one unbroken stretch of the conversation, grown at both ends. Following its end, at most [limit]
+ * are kept (the oldest drop off); looking at an old place ([open]) the end of the stretch is not the conversation's.
+ */
 class ChatLog(private val limit: Int = MAX_MESSAGES) {
     private val items = ArrayList<ChatMessage>()
     private val ids = HashSet<String>()
@@ -74,12 +82,28 @@ class ChatLog(private val limit: Int = MAX_MESSAGES) {
     var cursor: String? = null
         private set
 
+    /** Where older messages end (`before`); null = none, or not known yet. */
+    var older: String? = null
+        private set
+
+    /** How many of the oldest the last [apply] dropped. */
+    var dropped = 0
+        private set
+
+    /** The conversation shown (the PC's name for its file). */
+    val key: String? get() = cursor?.substringBeforeLast(':')
+
     val messages: List<ChatMessage> get() = items
 
-    /** Applies [page]; true when what is shown changed. Not "ok" pages clear the log (another file may come next). */
-    fun apply(page: ChatPage): Boolean {
+    /**
+     * Applies [page]; true when what is shown changed. Not "ok" pages clear the log (another file may come next).
+     * [trim] false = someone is reading further up: nothing is dropped.
+     */
+    fun apply(page: ChatPage, trim: Boolean = true): Boolean {
+        dropped = 0
         if (!page.ok) {
             cursor = null
+            older = null
             if (items.isEmpty()) return false
             clear()
             return true
@@ -89,25 +113,51 @@ class ChatLog(private val limit: Int = MAX_MESSAGES) {
             clear()
             changed = true
         }
+        val first = cursor == null
         cursor = page.cursor
         for (m in page.messages) {
             if (!ids.add(m.id)) continue // the same line read twice (a retry after a lost answer)
             items += m
             changed = true
         }
-        if (items.size > limit) {
-            val drop = items.size - limit
+        if (page.reset || first) older = key?.let { k -> before(k, items.firstOrNull()?.offset ?: cursor?.substringAfterLast(':')?.toLongOrNull() ?: 0) }
+        if (trim && items.size > limit) {
+            var drop = items.size - limit
+            while (drop < items.size && items[drop].offset == items[drop - 1].offset && drop < items.size - 1) drop++ // a line stays whole
             items.subList(0, drop).forEach { ids.remove(it.id) }
             items.subList(0, drop).clear()
+            dropped = drop
+            older = key?.let { before(it, items.first().offset) }
         }
         return changed
+    }
+
+    /** Shows the stretch around an old place: [above] it, and from it on. */
+    fun open(above: ChatPage, from: ChatPage) {
+        clear()
+        apply(from.copy(reset = true), trim = false)
+        prepend(above)
+    }
+
+    /** Puts an older page on top; the number of messages added. */
+    fun prepend(page: ChatPage): Int {
+        val k = key ?: return 0
+        older = null
+        val start = page.start ?: return 0 // a PC that does not know `before` answers with the tail
+        older = before(k, start)
+        val fresh = page.messages.filter { ids.add(it.id) }
+        items.addAll(0, fresh)
+        return fresh.size
     }
 
     fun clear() {
         items.clear()
         ids.clear()
         cursor = null
+        older = null
     }
+
+    private fun before(key: String, offset: Long): String? = if (offset > 0) "$key:$offset" else null
 
     companion object {
         const val MAX_MESSAGES = 1000

@@ -49,6 +49,8 @@ import com.neststudio.pocketshell.core.AnswerFooter
 import com.neststudio.pocketshell.core.ChatMessage
 import com.neststudio.pocketshell.core.DraftRules
 import com.neststudio.pocketshell.core.OutboxRules
+import com.neststudio.pocketshell.core.Question
+import com.neststudio.pocketshell.core.Questions
 import com.neststudio.pocketshell.core.PcPath
 import com.neststudio.pocketshell.core.SpeechText
 import com.neststudio.pocketshell.data.OutboxStore
@@ -73,8 +75,8 @@ import kotlin.math.abs
 
 /**
  * One 챗 (general chat, DESIGN §16): the PC's Claude Code / Codex answers; the answer streams in through long polls
- * (`/api/chats/{id}/live`) and is saved on the PC even when this screen is closed. Top bar: 새 챗, 챗 폴더 (file browser)
- * and ⋮ (모델, 생각 수준, 답변 스타일·지침, 프로젝트, 이전 버전, 터미널로 이어가기, 내보내기, …). Paths in answers open with one tap;
+ * (`/api/chats/{id}/live`) and is saved on the PC even when this screen is closed. Top bar: 새 챗, 내 질문
+ * and ⋮ (챗 폴더, 모델, 생각 수준, 답변 스타일·지침, 프로젝트, 이전 버전, 터미널로 이어가기, 내보내기, …). Paths in answers open with one tap;
  * answers render through [ChatRenderer] (tables, highlighted code, long-press selection), files through [ChatMedia]
  * (thumbnails, cards), tool runs fold into one line, pinch zooms the text. Under an answer: 복사, 소리로 듣기, 다시 답변
  * (the last one); long press on a question: 복사, 질문 편집.
@@ -111,6 +113,9 @@ class AiChatActivity : AppCompatActivity() {
     }
     private val approval by lazy { ChatApprovalCard(findViewById(R.id.approval), ::answerApproval) }
     private var stickToEnd = true
+    private var questions: QuestionsDialog? = null
+    private var reopenQuestions: String? = null
+    private val flash = QuestionFlash()
     private var items: List<AiChatItem> = emptyList()
     private var footers: Map<String, AnswerFooter> = emptyMap()
     /** Tool runs opened by a tap ([AiChatItem.Tools.key]). */
@@ -208,8 +213,9 @@ class AiChatActivity : AppCompatActivity() {
         toolbar.setNavigationOnClickListener { finish() }
         toolbar.menu.add(0, MENU_NEW, 0, R.string.aichat_new).setIcon(R.drawable.ic_add)
             .setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-        toolbar.menu.add(0, MENU_FILES, 0, R.string.aichat_files).setIcon(R.drawable.ic_folder_open)
+        toolbar.menu.add(0, MENU_QUESTIONS, 0, R.string.questions_title).setIcon(R.drawable.ic_history)
             .setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+        toolbar.menu.add(0, MENU_FILES, 1, R.string.aichat_files) // in ⋮: a third icon leaves no room for the title
         toolbar.menu.add(0, MENU_MODEL, 1, R.string.aichat_model)
         toolbar.menu.add(0, MENU_EFFORT, 1, R.string.aichat_effort)
         toolbar.menu.add(0, MENU_STYLE, 1, R.string.aichat_style)
@@ -228,7 +234,9 @@ class AiChatActivity : AppCompatActivity() {
         toBottom = findViewById(R.id.toBottom)
         toBottom.setOnClickListener { scrollToEnd() }
         list.addOnScrollListener(object : RecyclerView.OnScrollListener() {
-            override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) = updateToBottom()
+            override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                list.post { updateToBottom() } // this may come from the middle of a layout, where a view shown now would get no place
+            }
         })
         send.setOnClickListener { if (live?.running == true) stopAnswer() else sendTyped() }
         findViewById<View>(R.id.attachButton).setOnClickListener { chooseAttach() }
@@ -236,6 +244,7 @@ class AiChatActivity : AppCompatActivity() {
         findViewById<View>(R.id.voiceButton).setOnClickListener { onVoiceButton() }
         buildStarters()
         photo = savedInstanceState?.getString(STATE_PHOTO)?.let(::File)
+        reopenQuestions = savedInstanceState?.getString(STATE_QUESTIONS)
         suggested = savedInstanceState?.getInt(STATE_SUGGESTED)?.takeIf { it != 0 }
         // The draft keeps the text, also when Android ends the app.
         input.isSaveEnabled = false
@@ -260,6 +269,29 @@ class AiChatActivity : AppCompatActivity() {
         super.onSaveInstanceState(outState)
         suggested?.let { outState.putInt(STATE_SUGGESTED, it) }
         photo?.let { outState.putString(STATE_PHOTO, it.path) }
+        (questions?.takeIf { it.showing }?.query ?: reopenQuestions)?.let { outState.putString(STATE_QUESTIONS, it) }
+    }
+
+    /** 내 질문: the questions of this chat as it is now (이전 버전 have their own). */
+    private fun showQuestions(query: String = "") {
+        if (questions?.showing == true) return
+        questions = QuestionsDialog(this, { QuestionsResult.Found(Questions.ofChat(chat?.messages.orEmpty())) }, ::goTo, { q ->
+            draft.type(Questions.appended(input.text.toString(), Questions.again(q)))
+            draftChanged()
+            input.setSelection(input.length())
+            input.postDelayed({ if (!isFinishing) showKeyboard() }, 200)
+            if (q.files == 0) Toast.makeText(this, R.string.questions_again_done, Toast.LENGTH_SHORT).show()
+        }, ::openLink, query).also { it.show() }
+    }
+
+    private fun goTo(q: Question) {
+        val at = items.indexOfFirst { it is AiChatItem.Message && it.m.id == q.id }
+        if (at < 0) return Toast.makeText(this, R.string.questions_moved, Toast.LENGTH_LONG).show()
+        stickToEnd = false
+        flash.start(q.id)
+        adapter.notifyItemChanged(at)
+        list.showAtTop(at)
+        list.post { updateToBottom() }
     }
 
     override fun onResume() {
@@ -296,6 +328,7 @@ class AiChatActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        questions?.dismiss()
         edited?.discard()
         dictation?.release()
         reader.release()
@@ -388,6 +421,10 @@ class AiChatActivity : AppCompatActivity() {
         }
         list.post { updateToBottom() }
         updateSend()
+        reopenQuestions?.let { // turned sideways with the list open
+            reopenQuestions = null
+            showQuestions(it)
+        }
     }
 
     /** 멈추기 while an answer is written, else 보내기: off while a press of it is still being worked on. */
@@ -669,6 +706,7 @@ class AiChatActivity : AppCompatActivity() {
             MENU_DELETE -> AiChatActions.delete(this, api, chatId, c.title) { finish() }
             MENU_MODEL -> chooseModel(c)
             MENU_NEW -> newChat(c)
+            MENU_QUESTIONS -> showQuestions()
             MENU_EFFORT -> choose(R.string.aichat_effort, c.efforts, c.effort) { pick ->
                 update(getString(R.string.aichat_effort_set, pick.name)) { it.updateAiChat(chatId, effort = pick.id) }
             }
@@ -1169,6 +1207,7 @@ class AiChatActivity : AppCompatActivity() {
                                 text = WebLinks.mark(context, plain)
                                 visibility = if (text.isNullOrBlank()) View.GONE else View.VISIBLE
                             }
+                            flash.bind(h.itemView, m.id)
                         }
                         else -> {
                             renderer.bind(h.body!!, m.text)
@@ -1246,6 +1285,8 @@ class AiChatActivity : AppCompatActivity() {
         private const val MENU_STYLE = 10
         private const val MENU_PROJECT = 11
         private const val MENU_VERSIONS = 12
+        private const val MENU_QUESTIONS = 13
+        private const val STATE_QUESTIONS = "questions"
         private const val EXTRA_FILES = "files"
         private const val EXTRA_OWN = "own"
         private const val EXTRA_TEXT = "text"

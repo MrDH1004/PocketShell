@@ -107,6 +107,13 @@ class TerminalActivity : AppCompatActivity() {
     private var chat: ChatPane? = null
     private var chatOn = false
     private var chatOffered = false
+    /** 내 질문 (top bar, while the session runs an AI CLI; never for a guest). */
+    private val sessionQuestions by lazy { SessionQuestions(this, { api }, { sessionId }) }
+    private var questions: QuestionsDialog? = null
+    /** The chat view was opened by going to a question from the terminal: back returns there. */
+    private val backToTerminal = object : androidx.activity.OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() = setChat(false, remember = false)
+    }
 
     // Special key bar toggles.
     private var ctrlOn = false
@@ -225,6 +232,8 @@ class TerminalActivity : AppCompatActivity() {
         findViewById<View>(R.id.moreButton).setOnClickListener { showOptions(it) }
         findViewById<View>(R.id.filesButton).setOnClickListener { openFiles() }
         findViewById<View>(R.id.linkHistoryButton).setOnClickListener { showLinkHistory() }
+        findViewById<View>(R.id.questionsButton).setOnClickListener { showQuestions() }
+        onBackPressedDispatcher.addCallback(this, backToTerminal)
         dictation = VoiceDictation(this, findViewById(R.id.voiceButton), findViewById(R.id.topBar)) { insertText(it) }
         findViewById<View>(R.id.voiceButton).setOnClickListener { onVoiceButton() }
         findViewById<View>(R.id.pasteImageButton).setOnClickListener {
@@ -275,6 +284,32 @@ class TerminalActivity : AppCompatActivity() {
         findViewById<View>(R.id.fitButton).visibility = if (uiPrefs.showFitButton && !chatOn) View.VISIBLE else View.GONE
     }
 
+    /** 내 질문 is offered while an AI runs; the address history moves to ⋮ then, so the title keeps its room. */
+    private fun offerQuestions(on: Boolean) {
+        findViewById<View>(R.id.questionsButton).visibility = if (on) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.linkHistoryButton).visibility = if (on) View.GONE else View.VISIBLE
+    }
+
+    private fun showQuestions() {
+        if (questions?.showing == true || sessionId.isEmpty()) return
+        questions = QuestionsDialog(this, sessionQuestions::load, open = { q ->
+            openChat()?.goTo(q.id, sessionQuestions.transcript) { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
+        }, reuse = { q ->
+            // Into the chat view's box, not the terminal: there a line break or a waiting prompt could take it as an answer.
+            openChat()?.write(com.neststudio.pocketshell.core.Questions.again(q))
+            if (q.images == 0) Toast.makeText(this, R.string.questions_again_done, Toast.LENGTH_SHORT).show()
+        }, ::openTappedLink).also { it.show() }
+    }
+
+    /** The chat view for a question; from the terminal, back returns to it and the choice of view is not remembered. */
+    private fun openChat(): ChatPane? {
+        if (!chatOn) {
+            setChat(true, remember = false)
+            backToTerminal.isEnabled = true
+        }
+        return chat
+    }
+
     /** The session runs an AI CLI (or stopped running one): offer the chat view, open it if that was the last choice. */
     private fun onAgentKnown(offered: Boolean) {
         chatOffered = offered
@@ -285,6 +320,7 @@ class TerminalActivity : AppCompatActivity() {
     /** Shows the chat view ([on]) or the terminal; [remember] = the person chose it (the next AI session opens that way). */
     private fun setChat(on: Boolean, remember: Boolean) {
         if (remember) uiPrefs.chatView = on
+        backToTerminal.isEnabled = false
         if (on == chatOn) return
         chatOn = on
         val pane = findViewById<View>(R.id.chatPane)
@@ -372,6 +408,7 @@ class TerminalActivity : AppCompatActivity() {
                         val s = client.session(sessionId)
                         lastSnapshot = s
                         onAgentKnown(s.state == SessionInfo.STATE_RUNNING && com.neststudio.pocketshell.core.ChatView.offered(s.agent))
+                        offerQuestions(guest == null && s.state == SessionInfo.STATE_RUNNING && s.agent != null)
                         askedPrompt = s.prompt.takeIf { s.agentState == com.neststudio.pocketshell.core.AgentState.WAITING }
                         showQuickReplies(quickShown())
                     } catch (e: IOException) {
@@ -624,6 +661,7 @@ class TerminalActivity : AppCompatActivity() {
                 // Someone else's PC: its project stays theirs.
                 if (guest == null && sessionKind != SessionInfo.KIND_HISTORY) row(getString(R.string.git_menu), null) { go { openGit() } }
                 if (!readOnly) row(getString(R.string.snippets_title), null) { go { showSnippets(anchor) } }
+                if (findViewById<View>(R.id.linkHistoryButton).visibility != View.VISIBLE) row(getString(R.string.link_history), null) { go { showLinkHistory() } }
                 val queued = com.neststudio.pocketshell.data.OutboxStore.items(this@TerminalActivity, pcId).size
                 if (queued > 0) row(getString(R.string.outbox_menu, queued), null) { go { OutboxDialog.show(this@TerminalActivity, pcId) } }
             }

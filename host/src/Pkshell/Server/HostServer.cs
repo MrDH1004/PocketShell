@@ -1143,28 +1143,27 @@ public sealed partial class HostServer : IDisposable
         });
 
         // Chat view (0.2.192+): the AI CLI's conversation from its own transcript file, read incrementally.
-        app.MapGet("/api/sessions/{id}/chat", (string id, string? since) =>
+        // before = "<key>:<offset>": the messages above that place (0.2.226+), for going to an old question.
+        app.MapGet("/api/sessions/{id}/chat", (HttpContext ctx, string id, string? since, string? before) =>
         {
-            int shellPid;
-            string? cwd;
-            if (TryExtPid(id, out var pid))
+            // A guest sees what the shared screen shows: the end of the conversation, not a way back through it.
+            if (before != null && AuthOf(ctx).IsGuest) return Error(403, "공유받은 세션에서는 이전 대화를 볼 수 없습니다");
+            if (SessionTranscript(id, out var match) is { } refused) return refused;
+            var t = match.Transcript!;
+            if (before != null)
             {
-                var ext = _externals.Get(pid);
-                if (ext == null) return Error(404, "session not found");
-                shellPid = pid;
-                cwd = ext.Cwd;
+                if (before.LastIndexOf(':') is not (int cut and > 0) || !long.TryParse(before[(cut + 1)..], out var end) || end < 0) return Error(400, "before must be <transcript>:<offset>");
+                if (before[..cut] != t.Key) return Error(409, "the session shows another conversation now");
+                try
+                {
+                    var older = AgentChat.ReadBefore(t.Path, t.Format, end);
+                    return Json(new { status = "ok", agent = match.Agent, transcript = t.Key, start = older.Start, messages = older.Messages });
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    return Json(new { status = "unknown", agent = match.Agent, reason = "cannot read the conversation: " + ex.Message });
+                }
             }
-            else
-            {
-                var s = _sessions.Get(id);
-                if (s == null) return Error(404, "session not found");
-                if (!s.IsRunning || s.ShellPid is not int sp) return Json(new { status = "none", reason = "session is not running" });
-                shellPid = sp;
-                cwd = s.Snapshot().Cwd;
-            }
-            var match = ChatTranscript(id, shellPid, cwd);
-            if (match.Agent == null) return Json(new { status = "none", reason = match.Why });
-            if (match.Transcript is not { } t) return Json(new { status = "unknown", agent = match.Agent, reason = match.Why });
 
             // since = "<key>:<offset>" from the previous answer; another key (a new conversation) starts over.
             long? from = null;
@@ -1181,6 +1180,23 @@ public sealed partial class HostServer : IDisposable
                 status = "ok", agent = match.Agent, transcript = t.Key, reset = from == null,
                 cursor = $"{t.Key}:{chunk.Next}", more = chunk.More, messages = chunk.Messages,
             });
+        });
+
+        // 내 질문 (0.2.226+): everything the person asked in this conversation, from its beginning. The first read of a
+        // very long one takes several calls (more = true, percent). Guests are refused by ShareAccess (not in its list).
+        app.MapGet("/api/sessions/{id}/questions", (string id) =>
+        {
+            if (SessionTranscript(id, out var match) is { } refused) return refused;
+            var t = match.Transcript!;
+            try
+            {
+                var q = _questions.Read(t, QuestionBudget);
+                return Json(new { status = "ok", agent = match.Agent, transcript = t.Key, more = !q.Done, percent = q.Percent, questions = q.Questions });
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return Json(new { status = "unknown", agent = match.Agent, reason = "cannot read the conversation: " + ex.Message });
+            }
         });
 
         // Quick reply without opening the terminal (notification buttons): text typed into the session, optional Enter.
@@ -2058,6 +2074,36 @@ public sealed partial class HostServer : IDisposable
 
     /// <summary>Codex matches (a folder scan) kept per session and CLI process for a few seconds; the phone polls every ~1.5 s.</summary>
     private readonly ConcurrentDictionary<string, (int AgentPid, TranscriptMatch Match, DateTime At)> _chatCache = new();
+
+    /// <summary>Longest one question read takes (the phone gives up on a call after 15 s).</summary>
+    private static readonly TimeSpan QuestionBudget = TimeSpan.FromSeconds(4);
+    private readonly AgentQuestions _questions = new();
+
+    /// <summary>The conversation session <paramref name="id"/> shows, or the answer that says why there is none (then not null).</summary>
+    private IResult? SessionTranscript(string id, out TranscriptMatch match)
+    {
+        match = new TranscriptMatch(null, null, null);
+        int shellPid;
+        string? cwd;
+        if (TryExtPid(id, out var pid))
+        {
+            var ext = _externals.Get(pid);
+            if (ext == null) return Error(404, "session not found");
+            shellPid = pid;
+            cwd = ext.Cwd;
+        }
+        else
+        {
+            var s = _sessions.Get(id);
+            if (s == null) return Error(404, "session not found");
+            if (!s.IsRunning || s.ShellPid is not int sp) return Json(new { status = "none", reason = "session is not running" });
+            shellPid = sp;
+            cwd = s.Snapshot().Cwd;
+        }
+        match = ChatTranscript(id, shellPid, cwd);
+        if (match.Agent == null) return Json(new { status = "none", reason = match.Why });
+        return match.Transcript == null ? Json(new { status = "unknown", agent = match.Agent, reason = match.Why }) : null;
+    }
 
     /// <summary>The transcript of the AI CLI under <paramref name="shellPid"/> (see <see cref="AgentTranscripts"/>).</summary>
     private TranscriptMatch ChatTranscript(string sessionId, int shellPid, string? cwd)

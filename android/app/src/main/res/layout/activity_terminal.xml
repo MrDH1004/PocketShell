@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:id="@+id/root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
@@ -110,6 +111,18 @@
             android:src="@drawable/ic_language"
             android:tint="@color/keybar_text" />
 
+        <!-- 내 질문: takes the place of the address history (then in ⋮) while the session runs an AI -->
+        <ImageButton
+            android:id="@+id/questionsButton"
+            android:layout_width="40dp"
+            android:layout_height="48dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/questions_title"
+            android:src="@drawable/ic_history"
+            android:tint="@color/keybar_text"
+            android:tooltipText="@string/questions_title"
+            android:visibility="gone" />
+
         <ImageButton
             android:id="@+id/filesButton"
             android:layout_width="40dp"
@@ -165,15 +178,34 @@
             android:textSize="14sp"
             android:visibility="gone" />
 
-        <androidx.recyclerview.widget.RecyclerView
-            android:id="@+id/chatList"
+        <FrameLayout
             android:layout_width="match_parent"
             android:layout_height="0dp"
-            android:layout_weight="1"
-            android:clipToPadding="false"
-            android:paddingTop="8dp"
-            android:paddingBottom="8dp"
-            android:scrollbars="vertical" />
+            android:layout_weight="1">
+
+            <androidx.recyclerview.widget.RecyclerView
+                android:id="@+id/chatList"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:clipToPadding="false"
+                android:paddingTop="8dp"
+                android:paddingBottom="8dp"
+                android:scrollbars="vertical" />
+
+            <!-- Shown while scrolled up, and at an old place of the conversation: back to its end. -->
+            <com.google.android.material.floatingactionbutton.FloatingActionButton
+                android:id="@+id/chatToBottom"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="bottom|end"
+                android:layout_margin="12dp"
+                android:contentDescription="@string/aichat_to_bottom"
+                android:visibility="gone"
+                app:backgroundTint="@color/ink_3"
+                app:fabCustomSize="44dp"
+                app:srcCompat="@drawable/ic_arrow_downward"
+                app:tint="@color/text_primary" />
+        </FrameLayout>
 
         <LinearLayout
             android:id="@+id/chatInputRow"

@@ -56,6 +56,14 @@ class ChatPane(
     /** Scroll to the end with the next update (opened, or just sent): the answer should be in view. */
     private var stickToEnd = true
     private var loaded = false
+    /** Shown and resumed (between [start] and [stop]). */
+    private var active = false
+    /** At an old place of the conversation ([goTo]): its end is not loaded, nothing is polled until reading gets there. */
+    private var past = false
+    private var pastJob: Job? = null
+    private var olderJob: Job? = null
+    private val flash = QuestionFlash()
+    private val toBottom: View = root.findViewById(R.id.chatToBottom)
 
     /** Same answer rendering as the 챗 screen (tables, type scale, highlighted code, selection). */
     private val renderer by lazy { ChatRenderer(activity, filePaths = false, openLink) }
@@ -67,11 +75,23 @@ class ChatPane(
         list.itemAnimator = null // rows only ever get appended; no flashing on each poll
         if (readOnly) root.findViewById<View>(R.id.chatInputRow).visibility = View.GONE
         send.setOnClickListener { sendTyped() }
+        toBottom.setOnClickListener { toEnd() }
+        list.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                // Later: this may come from the middle of a layout, where a view shown now would get no place.
+                list.post {
+                    updateToBottom()
+                    if (dy != 0) loadAround()
+                }
+            }
+        })
     }
 
     /** Starts polling (shown, screen resumed). */
     fun start() {
+        active = true
         poll?.cancel()
+        if (past || pastJob?.isActive == true) return
         poll = activity.lifecycleScope.launch {
             while (true) {
                 val more = fetch()
@@ -81,6 +101,7 @@ class ChatPane(
     }
 
     fun stop() {
+        active = false
         poll?.cancel()
         poll = null
     }
@@ -90,6 +111,7 @@ class ChatPane(
         val a = api() ?: return false
         return try {
             val page = a.chat(sessionId(), log.cursor)
+            olderJob?.join() // one change of the list at a time
             show(page)
             page.ok && page.more
         } catch (e: ApiException) {
@@ -108,7 +130,7 @@ class ChatPane(
         val atEnd = stickToEnd || !list.canScrollVertically(1)
         val before = log.messages.size
         val firstId = log.messages.firstOrNull()?.id
-        val changed = log.apply(page)
+        val changed = log.apply(page, trim = atEnd)
         loaded = true
         when {
             !page.ok -> showStatus(
@@ -122,15 +144,138 @@ class ChatPane(
             log.messages.isEmpty() -> showStatus(R.string.chat_empty)
             else -> status.visibility = View.GONE
         }
-        if (!changed) return
+        if (!changed) return updateToBottom()
         val appended = !page.reset && firstId == log.messages.firstOrNull()?.id && log.messages.size > before
         if (appended) adapter.notifyItemRangeInserted(before, log.messages.size - before)
         else adapter.notifyDataSetChanged()
+        list.post { updateToBottom() }
         // Follow new lines only for someone already at the end; reading further up is left alone.
         if (atEnd && log.messages.isNotEmpty()) {
             list.scrollToPosition(log.messages.size - 1)
             stickToEnd = false
         }
+    }
+
+    private fun updateToBottom() {
+        toBottom.visibility = if (log.messages.isNotEmpty() && (past || list.canScrollVertically(1))) View.VISIBLE else View.GONE
+    }
+
+    /** ↓: the newest messages, read again when an old place is shown. */
+    private fun toEnd() {
+        pastJob?.cancel()
+        if (past) {
+            past = false
+            log.clear()
+            adapter.notifyDataSetChanged()
+            loaded = false
+            showLoading()
+            updateToBottom()
+            if (active) start()
+        } else if (log.messages.isNotEmpty()) {
+            list.scrollToPosition(log.messages.size - 1)
+            list.post { list.scrollBy(0, TO_END_PX) } // the rest of a tall answer
+        }
+    }
+
+    /**
+     * Shows message [id] of [transcript] and lights it up: scrolls when it is loaded, else reads the conversation around
+     * it. [failed] = could not (another conversation by now, no connection).
+     */
+    fun goTo(id: String, transcript: String?, failed: (Int) -> Unit) {
+        poll?.cancel()
+        poll = null
+        pastJob?.cancel()
+        stickToEnd = false
+        if (transcript != null && transcript == log.key && reveal(id)) {
+            if (active) start()
+            return
+        }
+        pastJob = activity.lifecycleScope.launch {
+            var problem = 0
+            try {
+                val a = api()
+                val place = "$transcript:${id.substringBefore('.')}"
+                val from = a?.chat(sessionId(), place)
+                if (from == null) problem = R.string.questions_go_failed
+                else if (!from.ok || from.reset) problem = R.string.questions_moved
+                else {
+                    val above = a.chatBefore(sessionId(), place)
+                    olderJob?.cancel()
+                    log.open(above, from)
+                    past = from.more
+                    loaded = true
+                    status.visibility = View.GONE
+                    adapter.notifyDataSetChanged()
+                    if (!reveal(id)) problem = R.string.questions_go_failed
+                }
+            } catch (e: IOException) {
+                problem = if (e is ApiException && e.code == 409) R.string.questions_moved else R.string.questions_go_failed
+            } catch (e: JSONException) {
+                problem = R.string.questions_go_failed
+            }
+            pastJob = null
+            if (problem != 0) {
+                if (log.messages.isEmpty()) stickToEnd = true
+                failed(problem)
+            }
+            if (active) start()
+        }
+    }
+
+    private fun reveal(id: String): Boolean {
+        val at = log.messages.indexOfFirst { it.id == id }
+        if (at < 0) return false
+        flash.start(id)
+        adapter.notifyItemChanged(at)
+        list.showAtTop(at)
+        list.post { updateToBottom() }
+        return true
+    }
+
+    /** Reading near the top or, at an old place, near the bottom of what is loaded: gets more. */
+    private fun loadAround() {
+        if (olderJob?.isActive == true || pastJob?.isActive == true || log.messages.isEmpty()) return
+        val lm = list.layoutManager as LinearLayoutManager
+        val older = log.older
+        val up = older != null && lm.findFirstVisibleItemPosition() in 0 until NEAR
+        val down = past && lm.findLastVisibleItemPosition() >= log.messages.size - NEAR
+        if (!up && !down) return
+        val key = log.key
+        olderJob = activity.lifecycleScope.launch {
+            val a = api() ?: return@launch
+            try {
+                if (up) {
+                    val page = a.chatBefore(sessionId(), older!!)
+                    if (!page.ok || log.key != key) return@launch
+                    val added = log.prepend(page)
+                    if (added > 0) adapter.notifyItemRangeInserted(0, added)
+                } else {
+                    val page = a.chat(sessionId(), log.cursor)
+                    if (!page.ok || log.key != key || !past) return@launch
+                    if (page.reset) return@launch toEnd() // another conversation by now
+                    val had = log.messages.size
+                    log.apply(page, trim = false)
+                    adapter.notifyItemRangeInserted(had, log.messages.size - had)
+                    if (!page.more) {
+                        past = false
+                        updateToBottom()
+                        list.post { if (active) start() }
+                    }
+                }
+            } catch (e: IOException) {
+                delay(POLL_MS) // offline: the next scroll asks again
+            } catch (e: JSONException) {
+                delay(POLL_MS)
+            }
+        }
+    }
+
+    /** 다시 입력: into the message box after what is there; sending stays with the person. */
+    fun write(text: String) {
+        input.setText(com.neststudio.pocketshell.core.Questions.appended(input.text.toString(), text))
+        input.setSelection(input.length())
+        input.requestFocus()
+        input.postDelayed({ activity.getSystemService(android.view.inputmethod.InputMethodManager::class.java)?.showSoftInput(input, 0) }, 200)
     }
 
     private fun showStatus(text: Int) {
@@ -140,6 +285,7 @@ class ChatPane(
             log.clear()
             adapter.notifyDataSetChanged()
         }
+        updateToBottom()
     }
 
     /** Shown again: the status line says "loading" until the first answer. */
@@ -148,7 +294,7 @@ class ChatPane(
             status.setText(R.string.chat_loading)
             status.visibility = View.VISIBLE
         }
-        stickToEnd = true
+        stickToEnd = !past
     }
 
     private fun sendTyped() {
@@ -168,6 +314,7 @@ class ChatPane(
                 a.sendInput(sessionId(), message, enter = true)
                 input.setText("")
                 if (!AgentPrompts.fits(text)) toast(activity.getString(R.string.chat_send_cut, ShareTargets.MAX_TEXT))
+                if (past) toEnd() // the answer comes at the end
                 stickToEnd = true
                 if (poll != null) start() // read the echo right away
             } catch (e: ApiException) {
@@ -274,6 +421,7 @@ class ChatPane(
                 else -> {
                     text.setOnClickListener(null)
                     text.text = WebLinks.mark(activity, m.text)
+                    flash.bind(h.frame, m.id)
                 }
             }
         }
@@ -281,6 +429,9 @@ class ChatPane(
 
     private companion object {
         const val POLL_MS = 1500L
+        /** Rows from the end of what is loaded where more is read. */
+        const val NEAR = 10
+        const val TO_END_PX = 1_000_000
         const val TYPE_USER = 0
         const val TYPE_AI = 1
         const val TYPE_TOOL = 2
