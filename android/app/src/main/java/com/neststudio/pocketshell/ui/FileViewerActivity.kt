@@ -719,12 +719,13 @@ class FileViewerActivity : AppCompatActivity() {
             Intent(context, FileViewerActivity::class.java).putExtra(EXTRA_URL, url).putExtra(EXTRA_NAME, name).putExtra(EXTRA_SIZE, -1L)
 
         /**
-         * A tap on a PC file: the video player for videos, the page itself for HTML (its source when a line is asked for), the document viewer for HWP / Word / Excel /
+         * A tap on a PC file: the video player for videos, the music player for music, the page itself for HTML (its source when a line is asked for), the document viewer for HWP / Word / Excel /
          * PowerPoint, an app on the phone for other office documents ([modified] keeps the cached copies current), this viewer for the rest. [line] > 0: a text file opens scrolled to that line.
          */
         fun open(context: Context, path: String, name: String, size: Long, line: Int = 0, modified: String = "") {
             when (ExternalDocs.route(name)) {
                 OpenRoute.VIDEO -> context.startActivity(VideoPlayerActivity.intent(context, path, name, size))
+                OpenRoute.AUDIO -> context.startActivity(AudioPlayerActivity.intent(context, path, name, size, modified))
                 OpenRoute.HTML -> context.startActivity(if (line > 0) intent(context, path, name, size).putExtra(EXTRA_LINE, line)
                     else HtmlViewerActivity.intent(context, path, size))
                 OpenRoute.EXTERNAL -> {

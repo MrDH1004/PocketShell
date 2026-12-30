@@ -19,7 +19,13 @@ import android.util.Log
 class TailscaleControl(private val app: Application, private val enabled: () -> Boolean) : Application.ActivityLifecycleCallbacks {
     private val main = Handler(Looper.getMainLooper())
     private var started = 0
-    private val disconnect = Runnable { log("off after leaving: sent=${send(app, connect = false)}") }
+    private val disconnect: Runnable = object : Runnable {
+        override fun run() {
+            // Music from the PC plays on after leaving: the VPN stays until it ends.
+            if (com.neststudio.pocketshell.ui.AudioService.running != null) main.postDelayed(this, OFF_DELAY_MS)
+            else log("off after leaving: sent=${send(app, connect = false)}")
+        }
+    }
 
     private fun log(what: String) = com.neststudio.pocketshell.DiagLog.add("tailscale: $what")
 

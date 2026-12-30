@@ -11,6 +11,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
 import com.neststudio.pocketshell.R
+import com.neststudio.pocketshell.core.AudioFiles
 import com.neststudio.pocketshell.core.ExternalDocs
 import com.neststudio.pocketshell.core.FilePreview
 import com.neststudio.pocketshell.net.ApiClient
@@ -31,17 +32,18 @@ object ExternalOpen {
     private const val PROGRESS_TICK_MS = 200L
     private const val SHOW_PROGRESS_AFTER_MS = 300L
     private const val STORE_QUERY = "Collabora Office"
+    private const val STORE_QUERY_MUSIC = "VLC"
 
     fun open(activity: AppCompatActivity, api: ApiClient, path: String, name: String, size: Long, modified: String) {
-        val mime = ExternalDocs.mime(name) ?: "application/octet-stream"
-        if (!canOpen(activity, mime)) return noApp(activity)
+        val mime = ExternalDocs.mime(name) ?: AudioFiles.mime(name) ?: "application/octet-stream"
+        if (!canOpen(activity, mime)) return noApp(activity, mime)
         download(activity, api, path, name, size, modified, R.string.files_open_external) { launch(activity, it, mime) }
     }
 
     /** A copy already on the phone, in another app. */
     fun openFile(activity: AppCompatActivity, file: File) {
         val mime = ExternalDocs.mime(file.name) ?: "application/octet-stream"
-        if (canOpen(activity, mime)) launch(activity, file, mime) else noApp(activity)
+        if (canOpen(activity, mime)) launch(activity, file, mime) else noApp(activity, mime)
     }
 
     /** The PC file as a cached copy (downloaded unless this version is there already), then [ready] with it. */
@@ -116,22 +118,23 @@ object ExternalOpen {
         try {
             activity.startActivity(viewIntent(uri, mime))
         } catch (e: ActivityNotFoundException) {
-            noApp(activity)
+            noApp(activity, mime)
         }
     }
 
-    private fun noApp(activity: AppCompatActivity) {
+    private fun noApp(activity: AppCompatActivity, mime: String) {
+        val music = mime.startsWith("audio/")
         if (activity.isFinishing) return
         AlertDialog.Builder(activity)
             .setTitle(R.string.files_open_external)
-            .setMessage(R.string.files_no_app)
-            .setPositiveButton(R.string.files_no_app_store) { _, _ -> openStore(activity) }
+            .setMessage(if (music) R.string.files_no_app_music else R.string.files_no_app)
+            .setPositiveButton(R.string.files_no_app_store) { _, _ -> openStore(activity, if (music) STORE_QUERY_MUSIC else STORE_QUERY) }
             .setNegativeButton(R.string.cancel, null)
             .show()
     }
 
-    private fun openStore(activity: AppCompatActivity) {
-        val q = Uri.encode(STORE_QUERY)
+    private fun openStore(activity: AppCompatActivity, query: String) {
+        val q = Uri.encode(query)
         try {
             activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://search?q=$q&c=apps")))
         } catch (e: ActivityNotFoundException) {

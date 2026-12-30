@@ -353,6 +353,7 @@ class FileBrowserActivity : AppCompatActivity() {
         FileCategory.IMAGE -> R.drawable.ic_image
         FileCategory.ARCHIVE -> R.drawable.ic_archive
         FileCategory.MEDIA -> R.drawable.ic_movie
+        FileCategory.AUDIO -> R.drawable.ic_music
         FileCategory.TEXT, FileCategory.OTHER -> R.drawable.ic_file
     }
 

@@ -16,10 +16,11 @@ object TerminalLinks {
 
     private val WIN_PATH = Regex("""(?<![\w\\/])[A-Za-z]:[\\/][^\s'"<>`|*?:]+(?::\d+(?::\d+)?)?""")
 
-    /** File types a bare name (no folder) is a link for: documents, images, videos. */
+    /** File types a bare name (no folder) is a link for: documents, images, videos, music. */
     private val NAME_TYPES = setOf(
         "md", "markdown", "txt", "log", "csv", "pdf", "png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "heif",
-        "mp4", "mov", "mkv", "webm", "doc", "docx", "xls", "xlsx", "xlsm", "ppt", "pptx", "hwp", "hwpx", "odt", "ods", "odp", "rtf",
+        "mp4", "mov", "mkv", "webm", "mp3", "m4a", "m4b", "aac", "wav", "flac", "ogg", "oga", "opus", "amr", "mka", "weba", "wma",
+        "doc", "docx", "xls", "xlsx", "xlsm", "ppt", "pptx", "hwp", "hwpx", "odt", "ods", "odp", "rtf",
     )
 
     /** More types a relative path with a folder (`src/app.kt`) is a link for. */

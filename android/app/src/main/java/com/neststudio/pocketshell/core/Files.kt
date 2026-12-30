@@ -181,7 +181,7 @@ object FilePreview {
         return when {
             ext in IMAGE -> if (size <= MAX_IMAGE_BYTES) PreviewKind.IMAGE else PreviewKind.NONE
             ext == "pdf" -> if (size <= MAX_PDF_BYTES) PreviewKind.PDF else PreviewKind.NONE
-            ext in BINARY -> PreviewKind.NONE
+            ext in BINARY || AudioFiles.isAudio(name) -> PreviewKind.NONE
             size <= MAX_TEXT_BYTES -> PreviewKind.TEXT
             else -> PreviewKind.NONE
         }
@@ -224,8 +224,35 @@ object FilePreview {
         if (total > 0) "${(done * 100 / total).coerceIn(0, 100)}% · ${humanSize(done)} / ${humanSize(total)}" else humanSize(done)
 }
 
+/**
+ * Music files, played in the app and streamed from the PC. The value is the type another app on the phone is asked with.
+ * [PLAYABLE]: containers Media3 reads with sound Android decodes (developer.android.com, "Supported formats" of both).
+ */
+object AudioFiles {
+    private val PLAYABLE = mapOf(
+        "mp3" to "audio/mpeg", "m4a" to "audio/mp4", "m4b" to "audio/mp4", "aac" to "audio/aac", "wav" to "audio/x-wav",
+        "flac" to "audio/flac", "ogg" to "audio/ogg", "oga" to "audio/ogg", "opus" to "audio/ogg", "amr" to "audio/amr",
+        "mka" to "audio/x-matroska", "weba" to "audio/webm",
+    )
+
+    /** Music the phone has no reader or decoder for: the player screen says so and offers another app; previous / next pass over it. */
+    private val OTHER = mapOf(
+        "wma" to "audio/x-ms-wma", "aif" to "audio/x-aiff", "aiff" to "audio/x-aiff", "ape" to "audio/x-ape",
+        "wv" to "audio/x-wavpack", "mpc" to "audio/x-musepack", "dsf" to "audio/x-dsf", "dff" to "audio/x-dff",
+        "mid" to "audio/midi", "midi" to "audio/midi",
+    )
+
+    fun mime(name: String): String? = FilePreview.extension(name).let { PLAYABLE[it] ?: OTHER[it] }
+
+    fun isAudio(name: String): Boolean = mime(name) != null
+
+    /** The folder's playable music in the browser's order (previous / next, playing on). */
+    fun inFolder(entries: List<FileEntry>, sort: FileSort, reverse: Boolean): List<FileEntry> =
+        sort.apply(entries.filter { !it.dir && FilePreview.extension(it.name) in PLAYABLE }, reverse)
+}
+
 /** Where a tap on a PC file goes. */
-enum class OpenRoute { VIEWER, VIDEO, HTML, DOCUMENT, EXTERNAL }
+enum class OpenRoute { VIEWER, VIDEO, AUDIO, HTML, DOCUMENT, EXTERNAL }
 
 /**
  * Office documents: downloaded into the app cache, then shown by the app itself ([viewer]) or, for the kinds it can not draw
@@ -261,6 +288,7 @@ object ExternalDocs {
 
     fun route(name: String): OpenRoute = when {
         FilePreview.isVideo(name) -> OpenRoute.VIDEO
+        AudioFiles.isAudio(name) -> OpenRoute.AUDIO
         HtmlPage.isPage(name) -> OpenRoute.HTML
         viewer(name) != null -> OpenRoute.DOCUMENT
         mime(name) != null -> OpenRoute.EXTERNAL
@@ -295,7 +323,7 @@ object ExternalDocs {
 }
 
 /** What a browser row shows for an entry (icon). */
-enum class FileCategory { FOLDER, CODE, IMAGE, TEXT, ARCHIVE, MEDIA, OTHER }
+enum class FileCategory { FOLDER, CODE, IMAGE, TEXT, ARCHIVE, MEDIA, AUDIO, OTHER }
 
 object FileKinds {
     private val CODE = setOf(
@@ -305,12 +333,13 @@ object FileKinds {
     )
     private val TEXT = setOf("txt", "md", "markdown", "log", "csv", "tsv", "rst", "cfg", "conf", "env", "properties", "gitignore")
     private val ARCHIVE = setOf("zip", "7z", "rar", "gz", "tar", "tgz", "bz2", "xz", "apk", "aab", "jar", "msi", "iso")
-    private val MEDIA = setOf("mp3", "mp4", "mov", "avi", "mkv", "wav", "flac", "ogg", "webm", "m4a")
+    private val MEDIA = setOf("mp4", "m4v", "mov", "avi", "mkv", "webm", "3gp")
     private val IMAGE = setOf("png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "heif", "svg", "ico")
 
     fun category(e: FileEntry): FileCategory {
         if (e.dir) return FileCategory.FOLDER
         val ext = FilePreview.extension(e.name).ifEmpty { e.name.removePrefix(".").lowercase(Locale.ROOT) }
+        if (AudioFiles.isAudio(e.name)) return FileCategory.AUDIO
         return when (ext) {
             in IMAGE -> FileCategory.IMAGE
             in CODE -> FileCategory.CODE

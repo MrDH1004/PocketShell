@@ -13,6 +13,9 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- Music from the PC with the screen off (AudioService) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- In-app voice input (VoiceDictation): tap to start, listens through pauses until tapped again. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
@@ -31,6 +34,11 @@
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="content" android:mimeType="application/*" />
+        </intent>
+        <!-- 다른 앱으로 열기 for music -->
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="content" android:mimeType="audio/*" />
         </intent>
 
     </queries>
@@ -158,6 +166,22 @@
             android:name=".ui.VideoPlayerActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode"
             android:exported="false" />
+
+        <!-- PC music, streamed by AudioService. -->
+        <activity
+            android:name=".ui.AudioPlayerActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode"
+            android:exported="false" />
+
+        <!-- Not exported: the system's media controls reach the session itself, and nothing else should start the player. -->
+        <service
+            android:name=".ui.AudioService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaSessionService" />
+            </intent-filter>
+        </service>
 
         <!-- PC 화면 (view only): rotates with the phone without restarting the stream. -->
         <activity

@@ -1,13 +1,19 @@
 package com.neststudio.pocketshell
 
+import com.neststudio.pocketshell.core.AudioFiles
+import com.neststudio.pocketshell.core.ExternalDocs
+import com.neststudio.pocketshell.core.FileCategory
 import com.neststudio.pocketshell.core.FileEntry
+import com.neststudio.pocketshell.core.FileKinds
 import com.neststudio.pocketshell.core.FileListing
 import com.neststudio.pocketshell.core.FilePreview
 import com.neststudio.pocketshell.core.FileSearchResult
 import com.neststudio.pocketshell.core.FileSort
 import com.neststudio.pocketshell.core.ImageNav
+import com.neststudio.pocketshell.core.OpenRoute
 import com.neststudio.pocketshell.core.PcPath
 import com.neststudio.pocketshell.core.PreviewKind
+import com.neststudio.pocketshell.core.TerminalLinks
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -80,6 +86,40 @@ class FilesTest {
         assertFalse(FilePreview.isVideo("song.mp3"))
         assertFalse(FilePreview.isVideo("mp4"))
         assertFalse(FilePreview.isVideo("notes.txt"))
+    }
+
+    @Test
+    fun musicFilesOpenInThePlayer() {
+        val playable = listOf("a.mp3", "A.MP3", "b.m4a", "b.M4B", "c.aac", "d.wav", "e.Flac", "f.ogg", "f.oga", "g.opus", "h.amr", "i.mka", "j.weba")
+        for (n in playable + listOf("k.wma", "l.aiff", "m.ape", "n.mid")) {
+            assertEquals(n, OpenRoute.AUDIO, ExternalDocs.route(n))
+            assertEquals(n, PreviewKind.NONE, FilePreview.kind(n, 100))
+            assertEquals(n, FileCategory.AUDIO, FileKinds.category(FileEntry(n, false, 1, "")))
+            assertTrue(n, AudioFiles.mime(n)!!.startsWith("audio/"))
+        }
+        for (n in listOf("mp3", "a.mp3.txt", "a.mp4", "a.m3u", "a")) assertFalse(n, AudioFiles.isAudio(n))
+    }
+
+    @Test
+    fun musicFolderKeepsPlayableFilesInBrowserOrder() {
+        val entries = listOf(
+            FileEntry("10 last.mp3", false, 10, "2026-01-03"),
+            FileEntry("album.mp3", true, 0, ""), // a folder named like a song
+            FileEntry("2 first.FLAC", false, 30, "2026-01-01"),
+            FileEntry("cover.jpg", false, 5, "2026-01-05"),
+            FileEntry("old.wma", false, 5, "2026-01-06"), // the phone can not play it
+            FileEntry("a.ogg", false, 20, "2026-01-02"),
+        )
+        fun names(sort: FileSort, reverse: Boolean) = AudioFiles.inFolder(entries, sort, reverse).map { it.name }
+        assertEquals(listOf("2 first.FLAC", "10 last.mp3", "a.ogg"), names(FileSort.NAME, false))
+        assertEquals(listOf("a.ogg", "10 last.mp3", "2 first.FLAC"), names(FileSort.NAME, true))
+        assertEquals(listOf("10 last.mp3", "a.ogg", "2 first.FLAC"), names(FileSort.MODIFIED, false))
+        assertEquals(listOf("2 first.FLAC", "a.ogg", "10 last.mp3"), names(FileSort.SIZE, false))
+    }
+
+    @Test
+    fun musicNamesAreTerminalLinks() {
+        assertEquals(listOf("song.mp3", "out/voice.wav"), TerminalLinks.all("saved song.mp3 and out/voice.wav").map { it.url })
     }
 
     @Test

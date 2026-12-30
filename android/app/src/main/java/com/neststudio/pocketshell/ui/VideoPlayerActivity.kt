@@ -18,6 +18,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -140,7 +141,10 @@ class VideoPlayerActivity : AppCompatActivity() {
         }
         // The app's own client: pinned PC certificate, no trust-all. The token rides on every (Range) request.
         val source = OkHttpDataSource.Factory(api.http).setDefaultRequestProperties(api.authHeaders())
-        val p = ExoPlayer.Builder(this).build()
+        val p = ExoPlayer.Builder(this)
+            // Other sound (a call, the music player) and the video take turns.
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
+            .build()
         p.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
                 val unsupported = error.errorCode in UNSUPPORTED_CODES
@@ -211,7 +215,7 @@ class VideoPlayerActivity : AppCompatActivity() {
         private const val STATE_PLAYING = "playing"
 
         /** The phone cannot read the container or decode the streams: downloading and another app may still work. */
-        private val UNSUPPORTED_CODES = setOf(
+        internal val UNSUPPORTED_CODES = setOf(
             PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
             PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
             PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
