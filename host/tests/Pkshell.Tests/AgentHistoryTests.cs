@@ -74,6 +74,29 @@ public class AgentHistoryTests
     }
 
     [Fact]
+    public void AConversationBelongsWhereItWasStarted()
+    {
+        var tmp = Path.Combine(Path.GetTempPath(), "pkshell-hist-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var claude = Path.Combine(tmp, "claude");
+            var dir = Directory.CreateDirectory(Path.Combine(claude, "projects", "C--work-app")).FullName;
+            // A tool's input with a Git Bash "cwd", and a cd out of the project later on.
+            File.WriteAllLines(Path.Combine(dir, "a.jsonl"), [
+                """{"type":"mode"}""",
+                """{"type":"assistant","message":{"input":{"cwd":"/c/work/app"}}}""",
+                """{"type":"user","cwd":"C:\\work\\app"}""",
+                """{"type":"user","cwd":"D:\\elsewhere"}""",
+            ]);
+            File.WriteAllLines(Path.Combine(dir, "b.jsonl"), ["""{"type":"user","cwd":"C:\\work\\app\\src"}"""]);
+            var found = AgentHistory.Find(@"C:\work\app", claude, Path.Combine(tmp, "codex"));
+            Assert.Equal([dir], found);
+            Assert.Equal(2, AgentHistory.Count(found));
+        }
+        finally { if (Directory.Exists(tmp)) Directory.Delete(tmp, true); }
+    }
+
+    [Fact]
     public void NothingWithoutDataFolders() =>
         Assert.Empty(AgentHistory.Find(@"C:\work\app", @"C:\nope\claude-" + Guid.NewGuid(), @"C:\nope\codex-" + Guid.NewGuid()));
 }

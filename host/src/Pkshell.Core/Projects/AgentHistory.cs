@@ -13,8 +13,6 @@ namespace Pkshell.Core.Projects;
 /// </summary>
 public static class AgentHistory
 {
-    private static readonly Regex CwdField = new("\"cwd\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"", RegexOptions.CultureInvariant);
-
     /// <summary>Claude Code's data folder (CLAUDE_CONFIG_DIR, else %USERPROFILE%\.claude).</summary>
     public static string ClaudeDir() =>
         Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR") is { Length: > 0 } d ? d
@@ -64,21 +62,30 @@ public static class AgentHistory
         return found;
     }
 
+    /// <summary>Conversations in what <see cref="Find"/> returned: a Claude project folder holds one file each.</summary>
+    public static int Count(IEnumerable<string> found) => found.Sum(p =>
+    {
+        try { return Directory.Exists(p) ? Math.Max(1, Directory.EnumerateFiles(p, "*.jsonl").Count()) : 1; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return 1; }
+    });
+
     private static IEnumerable<string> SafeDirs(string dir)
     {
         try { return Directory.GetDirectories(dir); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Warn($"agent history: cannot list {dir}: {ex.Message}"); return Array.Empty<string>(); }
     }
 
+    /// <summary>
+    /// Where each conversation in the folder was started: the first line with a "cwd" of its own. Later ones can be
+    /// elsewhere (cd), and a tool's input can hold any "cwd", so neither says whose conversation it is.
+    /// </summary>
     private static HashSet<string> ClaudeCwds(string dir)
     {
         var cwds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         try
         {
-            foreach (var f in Directory.EnumerateFiles(dir, "*.jsonl", SearchOption.AllDirectories))
-                foreach (var line in File.ReadLines(f))
-                    foreach (Match m in CwdField.Matches(line))
-                        if (Unescape(m.Groups[1].Value) is { } c) cwds.Add(c);
+            foreach (var f in Directory.EnumerateFiles(dir, "*.jsonl"))
+                if (File.ReadLines(f).Select(OwnCwd).FirstOrDefault(c => c != null) is { } cwd) cwds.Add(cwd);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -86,6 +93,18 @@ public static class AgentHistory
             cwds.Add("?"); // unreadable: never counts as this folder's
         }
         return cwds;
+    }
+
+    private static string? OwnCwd(string line)
+    {
+        if (!line.Contains("\"cwd\"", StringComparison.Ordinal)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(line);
+            return doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("cwd", out var c)
+                   && c.ValueKind == JsonValueKind.String ? c.GetString() : null;
+        }
+        catch (JsonException) { return null; } // a half-written line
     }
 
     private static string? CodexCwd(string file)
@@ -100,12 +119,6 @@ public static class AgentHistory
                    && p.TryGetProperty("cwd", out var c) && c.ValueKind == JsonValueKind.String ? c.GetString() : null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { return null; }
-    }
-
-    private static string? Unescape(string jsonBody)
-    {
-        try { return JsonSerializer.Deserialize<string>("\"" + jsonBody + "\""); }
-        catch (JsonException) { return null; }
     }
 
     /// <summary>Moves each item to the Recycle Bin. Returns the ones that could not be moved, with the reason.</summary>

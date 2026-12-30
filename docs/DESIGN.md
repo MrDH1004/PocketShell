@@ -188,7 +188,7 @@ Session { id: string(12 hex), kind: "host"|"external"|"history"|"recent",
 - 시나리오는 AC 번호별 함수. Android 렌더링은 `android` 모듈 JVM 단위테스트(`gradlew test`)가 담당하고, QA 드라이버는 adb 기기가 연결돼 있으면 APK 설치·실행 스모크까지 수행.
 
 ## 10. 호스트 구현 확정 사항 (계약 보충, host 구현 기준)
-- 폴더 삭제: 허용 조건과 옮기는 방법은 17.2절(0.2.224+). 폴더를 옮긴 뒤 그 폴더의 AI 대화 기록도 휴지통으로 보낸다(`AgentHistory`): Claude Code `<CLAUDE_CONFIG_DIR 또는 ~\.claude>\projects\<폴더 경로의 영숫자 외 문자를 '-'로>`와 그 이름에 `-`가 붙은 하위 폴더용 항목 중, *.jsonl에 기록된 cwd가 모두 이 폴더 안인 것(cwd 기록이 없으면 이름이 정확히 같을 때만), Codex `<CODEX_HOME 또는 ~\.codex>\sessions|archived_sessions\**\*.jsonl` 중 첫 줄(session_meta)의 cwd가 이 폴더 안인 것. 못 옮긴 항목이 있으면 500 + 개수. 세션 목록의 `folderDeletable:true`(프로젝트 루트 바로 아래 폴더, external 제외)는 0.2.224 전 폰만 본다. PocketShell이 만든 폴더라는 뜻이 아니다.
+- 폴더 삭제: 허용 조건과 옮기는 방법은 17.2절(0.2.224+). 폴더를 옮긴 뒤 그 폴더의 AI 대화 기록도 휴지통으로 보낸다(`AgentHistory`): Claude Code `<CLAUDE_CONFIG_DIR 또는 ~\.claude>\projects\<폴더 경로의 영숫자 외 문자를 '-'로>`와 그 이름에 `-`가 붙은 하위 폴더용 항목 중, 각 *.jsonl의 대화를 시작한 cwd(줄 자체의 첫 cwd)가 모두 이 폴더 안인 것(cwd 기록이 없으면 이름이 정확히 같을 때만), Codex `<CODEX_HOME 또는 ~\.codex>\sessions|archived_sessions\**\*.jsonl` 중 첫 줄(session_meta)의 cwd가 이 폴더 안인 것. 못 옮긴 항목이 있으면 500 + 개수. 세션 목록의 `folderDeletable:true`(프로젝트 루트 바로 아래 폴더, external 제외)는 0.2.224 전 폰만 본다. PocketShell이 만든 폴더라는 뜻이 아니다.
 - 폰 세션 목록 길게 누르기(`SessionActions`): 실행 중 host = 세션 종료 / 세션 삭제 / (가능하면) 세션과 폴더 삭제, 기록 = 기록 삭제 / 세션과 폴더 삭제, PC 콘솔 = 세션 종료만. 모두 확인 창을 거친다.
 - 응답 코드: 성공 GET/POST = 200 + JSON(`POST /api/sessions`, resume, adopt 포함). `DELETE /api/sessions/{id}`, `DELETE /api/devices/{id}` = 204(본문 없음). 없음 = 404, history가 아닌 세션 resume = 409, 셸 실행 실패 등 = 400. 오류 본문 `{"error":"..."}`.
 - local 토큰 전용 엔드포인트(`pair/start`, `devices`)에 기기 토큰으로 접근하면 401(403 아님).

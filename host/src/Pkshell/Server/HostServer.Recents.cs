@@ -264,7 +264,7 @@ public sealed partial class HostServer
                     path, reason, files = c.Files, bytes = c.Bytes, complete = c.Complete,
                     repo = c.Repos.Count > 0 || GitWorktrees.Head(path) != null,
                     git = FolderCleanup.Git(path, c, ProcessGitRunner.Instance),
-                    conversations = AgentHistory.Find(path, AgentHistory.ClaudeDir(), AgentHistory.CodexDir()).Count,
+                    conversations = AgentHistory.Count(AgentHistory.Find(path, AgentHistory.ClaudeDir(), AgentHistory.CodexDir())),
                 });
             });
         });
