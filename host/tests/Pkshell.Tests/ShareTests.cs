@@ -129,6 +129,9 @@ public class ShareTests
     [InlineData("GET", "/ws/screen", false, false)]
     [InlineData("GET", "/ws/screen", true, false)]
     [InlineData("GET", "/api/devices", false, false)]
+    [InlineData("POST", "/api/recents/check", false, false)] // 최근 정리: owner devices only
+    [InlineData("POST", "/api/recents/clean", false, false)]
+    [InlineData("POST", "/api/recents/restore", false, false)]
     [InlineData("GET", "/api/sessions/s1x", false, false)]
     public void GuestReachesOnlyItsSession(string method, string path, bool readOnly, bool allowed)
     {

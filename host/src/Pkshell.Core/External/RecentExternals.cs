@@ -25,6 +25,11 @@ public sealed class RecentExternals
         public string Cwd { get; set; } = "";
         public string? Agent { get; set; }
         public string LastSeen { get; set; } = "";
+        /// <summary>An AI showed in the window's title although no CLI of ours was found (WSL, ssh).</summary>
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+        public bool AiSeen { get; set; }
+
+        internal string? FilterAgent => Agent ?? (AiSeen ? "ai" : null);
     }
 
     private readonly string _path;
@@ -70,6 +75,20 @@ public sealed class RecentExternals
         return title[i..].Trim();
     }
 
+    /// <summary>The status glyph Claude Code and Codex keep in front of the window title ("✳ name", braille spinner).</summary>
+    public static bool IsAiTitle(string? title) =>
+        title is { Length: > 2 } && title[1] == ' ' && (title[0] == '\u2733' || title[0] is >= '\u2801' and <= '\u28FF');
+
+    /// <summary>
+    /// The PC window (open or closed) runs or once ran an AI CLI. Only those are listed (0.2.223+); plain windows are
+    /// still recorded and come back with "AI 없는 PC 창 보기".
+    /// </summary>
+    public bool HadAi(SessionDto s)
+    {
+        if (s.Agent != null || s.AiSeen) return true;
+        lock (_gate) return _entries.TryGetValue(s.Kind == Kind ? s.Id : KeyFor(s), out var e) && e.FilterAgent != null;
+    }
+
     /// <summary>Command typed into the reopened shell to continue the folder's last AI conversation, or null.</summary>
     public static string? ResumeCommand(string? agent) => agent switch
     {
@@ -102,7 +121,7 @@ public sealed class RecentExternals
                 if (string.IsNullOrWhiteSpace(s.Cwd)) continue;
                 var id = KeyFor(s);
                 _entries.TryGetValue(id, out var e);
-                if (!_keep(s.Cwd, s.Agent ?? e?.Agent))
+                if (!_keep(s.Cwd, s.Agent ?? e?.FilterAgent ?? (s.AiSeen ? "ai" : null)))
                 {
                     // not useful (yet): an AI CLI starting later or a cd into a project records it then
                     if (e != null) { _entries.Remove(id); dirty = true; }
@@ -124,6 +143,7 @@ public sealed class RecentExternals
                 // The console may cd elsewhere; an AI CLI seen once stays remembered (reopening continues it).
                 if (!string.Equals(e.Cwd, s.Cwd, StringComparison.OrdinalIgnoreCase)) { e.Cwd = s.Cwd; dirty = true; }
                 if (s.Agent != null && !string.Equals(e.Agent, s.Agent, StringComparison.Ordinal)) { e.Agent = s.Agent; dirty = true; }
+                if (s.AiSeen && !e.AiSeen && e.Agent == null) { e.AiSeen = true; dirty = true; }
                 e.LastSeen = now;
             }
             if (_alive.Any(id => !aliveIds.Contains(id))) dirty = true; // closed: persist its last-seen time
@@ -143,7 +163,7 @@ public sealed class RecentExternals
                 .Select(e => new SessionDto
                 {
                     Id = e.Id, Kind = Kind, Title = e.Title, Shell = e.Shell, Cwd = e.Cwd, State = "exited",
-                    CreatedAt = e.LastSeen, LastActivity = e.LastSeen, Agent = e.Agent,
+                    CreatedAt = e.LastSeen, LastActivity = e.LastSeen, Agent = e.Agent, AiSeen = e.FilterAgent != null,
                 })
                 .ToList();
         }
@@ -154,7 +174,7 @@ public sealed class RecentExternals
         lock (_gate)
         {
             if (!_entries.TryGetValue(id, out var e)) return null;
-            return new Entry { Id = e.Id, Title = e.Title, Shell = e.Shell, Cwd = e.Cwd, Agent = e.Agent, LastSeen = e.LastSeen };
+            return new Entry { Id = e.Id, Title = e.Title, Shell = e.Shell, Cwd = e.Cwd, Agent = e.Agent, LastSeen = e.LastSeen, AiSeen = e.AiSeen };
         }
     }
 
@@ -176,13 +196,13 @@ public sealed class RecentExternals
 
     /// <summary>
     /// Every closed console is kept (0.2.97+; before, only the newest per folder), up to the newest
-    /// <see cref="MaxEntries"/>.
+    /// <see cref="MaxEntries"/>; windows without an AI go first.
     /// </summary>
     private bool Trim()
     {
         var closed = _entries.Values.Where(e => !_alive.Contains(e.Id)).ToList();
         if (closed.Count <= MaxEntries) return false;
-        foreach (var e in closed.OrderByDescending(e => e.LastSeen, StringComparer.Ordinal).Skip(MaxEntries).ToList())
+        foreach (var e in closed.OrderByDescending(e => e.FilterAgent != null).ThenByDescending(e => e.LastSeen, StringComparer.Ordinal).Skip(MaxEntries).ToList())
             _entries.Remove(e.Id);
         return true;
     }
@@ -214,7 +234,7 @@ public sealed class RecentExternals
     /// </summary>
     private void RemoveUnwanted()
     {
-        var drop = _entries.Values.Where(e => !_keep(e.Cwd, e.Agent)).Select(e => e.Id).ToList();
+        var drop = _entries.Values.Where(e => !_keep(e.Cwd, e.FilterAgent)).Select(e => e.Id).ToList();
         if (drop.Count == 0) return;
         int total = _entries.Count;
         var backup = $"{_path}.bak-{DateTime.Now:yyyyMMdd-HHmmss}";

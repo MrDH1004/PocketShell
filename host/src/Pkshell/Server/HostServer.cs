@@ -181,6 +181,8 @@ public sealed partial class HostServer : IDisposable
         _sessions = NewSessionManager();
         _externals = new ExternalConsoles(Brand.HelperNextTo(_exe), Path.Combine(_home, "external-scrollback")) { TabNames = TerminalTabs.Read };
         _recent = new RecentExternals(RecentExternals.FileIn(_home), RecentFilter.ForThisPc(_home));
+        _hidden = new HiddenRecents(_home);
+        _created = new CreatedFolders(_home);
         _ = Task.Run(() => WatchRecentAsync(_bgCts.Token));
         _ = Task.Run(() => WatchAgentsAsync(_bgCts.Token));
         _ = Task.Run(() => WatchGuestsAsync(_bgCts.Token));
@@ -559,10 +561,11 @@ public sealed partial class HostServer : IDisposable
     /// <summary>How many people a session is shared with (guests that can connect + open invitations).</summary>
     private int ShareCount(string sessionId) => _auth.Devices.Guests(sessionId).Count + _shareInvites.Open(sessionId).Count;
 
-    /// <summary>Keeps the 최근 list current while no phone is polling: a light console snapshot every 20 s.</summary>
+    /// <summary>Keeps the 최근 list current while no phone is polling: a light console snapshot every 10 s
+    /// (short: an AI CLI must be seen at least once for its window to count as an AI window).</summary>
     private async Task WatchRecentAsync(CancellationToken ct)
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(20));
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(10));
         try
         {
             do
@@ -603,11 +606,8 @@ public sealed partial class HostServer : IDisposable
     {
         var e = _recent.Get(id);
         if (e == null) return Error(404, "session not found");
-        if (!Directory.Exists(e.Cwd))
-        {
-            _recent.Remove(id);
-            return Error(400, $"폴더가 없습니다: {e.Cwd}");
-        }
+        // The entry stays: the list leaves it out while the folder is gone, and a drive may come back.
+        if (!Directory.Exists(e.Cwd)) return Error(400, $"폴더가 없습니다: {e.Cwd}");
         try
         {
             var s = _sessions.Create(new CreateSessionRequest { Shell = e.Shell.Length > 0 ? e.Shell : null, Cwd = e.Cwd, Title = e.Title });
@@ -1086,6 +1086,7 @@ public sealed partial class HostServer : IDisposable
             _recent.Observe(externals);
             list.AddRange(externals);
             list.AddRange(_recent.Closed());
+            KeepListed(list, plain: ctx.Request.Query["plain"].ToString() == "1" || ExternalConsoles.IncludeAll);
             var roots = ProjectStore.Load(_home).Roots;
             if (roots.Count > 0)
             {
@@ -1109,7 +1110,7 @@ public sealed partial class HostServer : IDisposable
                 s.Branch = head.Branch;
                 s.Worktree = head.Worktree;
             }
-            return Json(new { sessions = list, favorites = Favorites.Load(_home) });
+            return Json(new { sessions = list, favorites = Favorites.Load(_home), recentClean = true });
         });
 
         // Starred project folders: shown above 최근 on the phone app and the web app.
@@ -1329,7 +1330,12 @@ public sealed partial class HostServer : IDisposable
             }
             try
             {
-                Directory.CreateDirectory(dir);
+                if (!existed)
+                {
+                    if (NewFolder.Create(dir)) _created.Add(dir, "project"); // 최근 정리 may recycle what PocketShell made itself
+                    else if (!Directory.Exists(dir)) return Error(400, $"같은 이름의 파일이 있습니다: {dir}");
+                    else existed = true;
+                }
                 var s = _sessions.Create(new CreateSessionRequest { Cwd = dir, Title = name, Cols = req.Cols, Rows = req.Rows });
                 s.WriteWhenSized(Encoding.UTF8.GetBytes(agent.Command + "\r")); // once the phone / PC tab sizes settle
                 Log.Info($"project: {(existed ? "opened" : "created")} {dir} with {agent.Id} (session {s.Id}) by {AuthOf(ctx).DeviceId ?? "local"}");
@@ -1749,6 +1755,7 @@ public sealed partial class HostServer : IDisposable
                         if (dest == null) return Error(400, "대상 폴더 경로가 필요합니다");
                         if (!string.IsNullOrWhiteSpace(req.Name) && ProjectFiles.ValidateName(req.Name) is { } bad) return Error(400, bad);
                         var made = FileOps.MakeDir(dest, req.Name);
+                        _created.Add(made, "folder");
                         Log.Info($"files: new folder {made} by {who}");
                         return Json(new FileOpResult(1, [made], []));
                     }
@@ -1834,6 +1841,7 @@ public sealed partial class HostServer : IDisposable
         });
 
         MapChats(app);
+        MapRecents(app);
 
         app.MapPost("/api/external/{pid:int}/adopt", (int pid) =>
         {

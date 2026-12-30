@@ -59,13 +59,18 @@ public sealed class SessionDto
     [System.Text.Json.Serialization.JsonIgnore]
     public string? AgentPreview { get; set; }
 
+    /// <summary>PC windows: an AI CLI runs or ran in it, as far as this snapshot tells (its title counts too, for one
+    /// inside WSL or ssh). Not part of the session JSON.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool AiSeen { get; set; }
+
     public SessionDto Clone() => new()
     {
         Id = Id, Kind = Kind, Title = Title, Shell = Shell, Cwd = Cwd, State = State,
         CreatedAt = CreatedAt, LastActivity = LastActivity, Cols = Cols, Rows = Rows,
         Clients = Clients.Select(c => new ClientDto { Id = c.Id, Type = c.Type, Cols = c.Cols, Rows = c.Rows }).ToList(),
         Pid = Pid, ResumedFrom = ResumedFrom, Agent = Agent,
-        AgentState = AgentState, AgentStateSince = AgentStateSince, Prompt = Prompt, FolderDeletable = FolderDeletable,
+        AgentState = AgentState, AgentStateSince = AgentStateSince, Prompt = Prompt, FolderDeletable = FolderDeletable, AiSeen = AiSeen,
     };
 
     /// <summary>Copies a tracker's state into this snapshot.</summary>

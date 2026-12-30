@@ -113,7 +113,7 @@ public static class FileOps
             target = Path.Combine(dir, name);
             if (File.Exists(target) || Directory.Exists(target)) throw new FileExistsException(name);
         }
-        Directory.CreateDirectory(target);
+        if (!Projects.NewFolder.Create(target)) throw new FileExistsException(Path.GetFileName(target)); // taken in the meantime
         return target;
     }
 

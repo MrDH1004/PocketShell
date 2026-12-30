@@ -76,7 +76,7 @@ public sealed class ExternalConsoles : IDisposable
     public Func<IReadOnlyDictionary<long, IReadOnlyList<string>>>? TabNames { get; set; }
 
     /// <summary>PKSHELL_EXTERNAL_ALL=1 lists every top-level shell console (used by QA, whose test console has no launcher parent).</summary>
-    private static readonly bool IncludeAll = Pkshell.Core.Util.EnvVars.Get("EXTERNAL_ALL") == "1";
+    public static readonly bool IncludeAll = Pkshell.Core.Util.EnvVars.Get("EXTERNAL_ALL") == "1";
 
     public static List<ProcEntry> SnapshotProcesses()
     {
@@ -114,9 +114,9 @@ public sealed class ExternalConsoles : IDisposable
 
     /// <summary>
     /// AI CLIs that run as a Node script (node.exe), told apart by the script path in the command line.
-    /// Qwen Code: npm's qwen.cmd runs `node …\node_modules\@qwen-code\qwen-code\cli-entry.js`.
+    /// Claude Code installed with npm starts the same way (npm's codex starts codex.exe). Qwen Code: npm's qwen.cmd runs `node …\node_modules\@qwen-code\qwen-code\cli-entry.js`.
     /// </summary>
-    private static readonly (string Marker, string Agent)[] NodeAgents = { ("@qwen-code", "qwen") };
+    private static readonly (string Marker, string Agent)[] NodeAgents = { ("@qwen-code", "qwen"), (@"@anthropic-ai\claude-code\", "claude") };
 
     /// <summary>Command line of a process, or null (no access / gone). Replaceable for tests.</summary>
     public static Func<int, string?> CommandLineOf { get; set; } = ReadCommandLine;
@@ -128,7 +128,7 @@ public sealed class ExternalConsoles : IDisposable
         var cmd = CommandLineOf(p.Pid);
         if (cmd == null) return null;
         foreach (var (marker, a) in NodeAgents)
-            if (cmd.Contains(marker, StringComparison.OrdinalIgnoreCase)) return a;
+            if (cmd.Replace('/', '\\').Contains(marker, StringComparison.OrdinalIgnoreCase)) return a;
         return null;
     }
 
@@ -309,6 +309,7 @@ public sealed class ExternalConsoles : IDisposable
                 Rows = info.Rows,
                 Pid = info.Pid,
                 Agent = cand.Agent,
+                AiSeen = cand.Agent != null || RecentExternals.IsAiTitle(info.Title) || RecentExternals.IsAiTitle(title),
             });
         }
         lock (_cacheGate)
@@ -371,7 +372,14 @@ public sealed class ExternalConsoles : IDisposable
     public void WatchNewAgents()
     {
         var candidates = FindCandidates(SnapshotProcesses(), Environment.ProcessId, IncludeAll);
-        if (candidates.Any(c => c.Agent != null && !_bridges.ContainsKey(c.Proc.Pid))) List();
+        List<SessionDto> known;
+        lock (_cacheGate) known = _cache;
+        // A window already open on a phone has a bridge before its AI starts: the last listing decides, not the bridge.
+        if (candidates.Any(c => c.Agent != null && (!_bridges.ContainsKey(c.Proc.Pid) || known.FirstOrDefault(s => s.Pid == c.Proc.Pid)?.Agent == null)))
+        {
+            lock (_cacheGate) _cacheTime = DateTime.MinValue;
+            List();
+        }
     }
 
     /// <summary>Sends input to a console that is already being read (watched or open on a phone). False if it is not.</summary>
@@ -396,7 +404,11 @@ public sealed class ExternalConsoles : IDisposable
     public List<string?> AgentStates()
     {
         var list = new List<string?>();
-        foreach (var (_, bridge) in _bridges) list.Add(bridge.WithAgentState(new SessionDto()).AgentState);
+        List<SessionDto> cache;
+        lock (_cacheGate) cache = _cache;
+        // Not a plain window that is only being looked at.
+        foreach (var (pid, bridge) in _bridges)
+            if ((cache.FirstOrDefault(s => s.Pid == pid) ?? bridge.Info).Agent != null) list.Add(bridge.WithAgentState(new SessionDto()).AgentState);
         return list;
     }
 
