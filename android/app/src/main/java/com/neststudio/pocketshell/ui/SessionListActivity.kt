@@ -171,7 +171,7 @@ class SessionListActivity : AppCompatActivity() {
         val columns = WideScreen.columns(this)
         list.layoutManager = GridLayoutManager(this, columns).apply {
             spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
-                override fun getSpanSize(position: Int) = if (adapter.getItemViewType(position) != 1) columns else 1
+                override fun getSpanSize(position: Int) = if (adapter.getItemViewType(position) in listOf(1, 3)) 1 else columns
             }
         }
         if (columns > 1) {
@@ -1143,6 +1143,23 @@ private class SessionAdapter(
         list = recyclerView
         // Rows animate themselves (see [reveal]); the stock fades would fight them.
         recyclerView.itemAnimator = null
+        // A sideways swipe is not a tap: without this it would open the session of a card that does not slide.
+        val slop = android.view.ViewConfiguration.get(recyclerView.context).scaledTouchSlop
+        recyclerView.addOnItemTouchListener(object : RecyclerView.SimpleOnItemTouchListener() {
+            private var downX = 0f
+            private var downY = 0f
+            override fun onInterceptTouchEvent(rv: RecyclerView, e: android.view.MotionEvent): Boolean {
+                if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+                    downX = e.x
+                    downY = e.y
+                }
+                if (e.actionMasked != android.view.MotionEvent.ACTION_MOVE) return false
+                val dx = e.x - downX
+                if (kotlin.math.abs(dx) <= 2 * slop || kotlin.math.abs(dx) < 1.5f * kotlin.math.abs(e.y - downY)) return false
+                val row = rv.findChildViewUnder(downX, downY) as? SwipeRevealLayout
+                return row == null || !row.swipeable || (dx > 0 && !row.isOpen)
+            }
+        })
         // Scrolling away from a swiped row closes it.
         recyclerView.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrollStateChanged(rv: RecyclerView, newState: Int) {
@@ -1267,6 +1284,7 @@ private class SessionAdapter(
         }
         card.findViewById<View>(R.id.stateDot).visibility = if (selecting) View.GONE else View.VISIBLE
         card.setBackgroundResource(if (selecting && on) R.drawable.bg_card_selected else R.drawable.bg_card)
+        card.isSelected = selecting && on // for screen readers
         card.alpha = if (selecting && blocked) 0.5f else 1f
         box.swipeable = c != null && !selecting && !blocked
         box.setOpen(box.swipeable && c?.openId == s.id, animate = false)

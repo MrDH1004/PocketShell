@@ -113,7 +113,7 @@ public sealed partial class HostServer
             // What the lists show: a script's plain PC window does not make its folder a project.
             AndReal(PastSessions().Where(s => s.Kind != RecentExternals.Kind || _recent.HadAi(s)).Select(s => s.Cwd)),
             AndReal(Favorites.Load(_home)),
-            running.Select(s => (s.Cwd, s.Title.Length > 0 ? s.Title : $"PC 창 ({s.Shell})")).ToList(),
+            running.Select(s => (s.Cwd, s.Kind == "external" ? $"PC 창 {SessionName(s)}" : SessionName(s))).ToList(),
             AndReal(_schedules.List().Select(e => e.Folder))));
     }
 

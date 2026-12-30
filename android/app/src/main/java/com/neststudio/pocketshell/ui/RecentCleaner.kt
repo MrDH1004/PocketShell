@@ -206,7 +206,7 @@ class RecentCleaner(
         val box = Box()
         var folder: RecentFolder? = null
         val dialog = AlertDialog.Builder(activity)
-            .setTitle(activity.getString(R.string.delete_folder_title, s.displayTitle))
+            .setTitle(R.string.delete_folder_action) // the path is below: a long name would push the question out of the title
             .setView(box.scroll)
             .setPositiveButton(R.string.delete_folder_action) { _, _ -> folder?.let(::deleteFolder) }
             .setNegativeButton(R.string.cancel, null)
