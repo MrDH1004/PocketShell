@@ -175,6 +175,14 @@
             android:textSize="12sp" />
     </LinearLayout>
 
+    <!-- Compressions and extractions running on the PC (ArchiveJobsBar, item_archive_job). -->
+    <LinearLayout
+        android:id="@+id/archiveJobs"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:visibility="gone" />
+
     <!-- Copied or cut items waiting to be pasted (FileClipboard): shown in any folder of the same PC. -->
     <LinearLayout
         android:id="@+id/pasteBar"

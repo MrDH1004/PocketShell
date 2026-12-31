@@ -97,6 +97,9 @@ public sealed class AgentEventDto
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? Preview { get; set; }
     public string Time { get; set; } = "";
+    /// <summary>Set when only this device is told (archive jobs). Not sent.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? DeviceId { get; set; }
 }
 
 /// <summary>

@@ -176,6 +176,8 @@ class AgentWatchService : Service() {
     private fun announce(p: Pairing, e: AgentEvent) {
         if (e.state != AgentState.WAITING && e.state != AgentState.DONE) return
         if (Foreground.isViewing(p.id, e.sessionId)) return // already looking at it
+        val archive = e.sessionId.startsWith(ARCHIVE_PREFIX)
+        if (archive && com.neststudio.pocketshell.ui.ArchiveJobsBar.visiblePc == p.id) return // the file browser shows it
         val prefs = UiPrefs(this)
         if (prefs.isMuted(p.id, e.sessionId)) return
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -187,7 +189,7 @@ class AgentWatchService : Service() {
         val scheduled = e.sessionId.startsWith(SCHEDULE_PREFIX)
         // An answer of a 챗 (host ≥ 0.2.216, session id "chat-<id>"): named after the chat, opens it, no terminal reply.
         val chat = e.sessionId.startsWith(CHAT_PREFIX)
-        val name = if (scheduled || chat) e.title.ifBlank { e.displayTitle } else e.displayTitle // the project folder, like the session list
+        val name = if (scheduled || chat || archive) e.title.ifBlank { e.displayTitle } else e.displayTitle // the project folder, like the session list
         // A permission prompt: 허용 / 항상 허용 / 거부 answer it in place, checked by the PC against the prompt shown here.
         // Not for a session shared with this phone (the PC refuses guests' answers).
         val permission = e.prompt?.takeIf { waiting && it.answerable && p.share == null }
@@ -210,7 +212,7 @@ class AgentWatchService : Service() {
             // Its own group: Android otherwise bundles it with the ongoing "waiting" notification and hides the buttons.
             .setGroup("agent-$id")
             .setContentIntent(openIntent(p, e, id))
-        if (scheduled || chat) {
+        if (scheduled || chat || archive) {
             b.setStyle(NotificationCompat.BigTextStyle().bigText(text))
             if (chat && waiting) {
                 b.setContentTitle(getString(R.string.notify_chat_approval_title, name))
@@ -261,6 +263,14 @@ class AgentWatchService : Service() {
             val stack = arrayOf(
                 Intent(this, PcListActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
                 com.neststudio.pocketshell.ui.ScheduleActivity.intent(this).putExtra(com.neststudio.pocketshell.ui.ScheduleActivity.EXTRA_PC_ID, p.id),
+            )
+            return PendingIntent.getActivities(this, id, stack, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        }
+        if (e.sessionId.startsWith(ARCHIVE_PREFIX)) {
+            val stack = arrayOf(
+                Intent(this, PcListActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
+                Intent(this, SessionListActivity::class.java),
+                com.neststudio.pocketshell.ui.FileBrowserActivity.atIntent(this, p.id, p.displayName, e.cwd),
             )
             return PendingIntent.getActivities(this, id, stack, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         }
@@ -373,6 +383,9 @@ class AgentWatchService : Service() {
 
         /** Session id of a 챗: a finished answer, or a request that waits for 승인 (option 0 = 승인). */
         const val CHAT_PREFIX = "chat-"
+
+        /** Session id of a finished 압축 / 압축 풀기 (only the phone that started it is told). */
+        const val ARCHIVE_PREFIX = "arc-"
 
         fun notificationId(pcId: String, sessionId: String): Int = ("$pcId/$sessionId").hashCode() or 0x10000
 

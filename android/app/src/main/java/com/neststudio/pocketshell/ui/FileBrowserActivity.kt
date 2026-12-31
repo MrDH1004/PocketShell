@@ -112,6 +112,9 @@ class FileBrowserActivity : AppCompatActivity() {
     private var returning: FolderPlaces.Place? = null
     /** Folder whose entries are listed now. */
     private var loaded: String? = null
+    /** What the PC can compress and extract; null (nothing offered) until it answered, and on an older one. */
+    private var archives: com.neststudio.pocketshell.core.ArchiveSupport? = null
+    private lateinit var archiveJobs: ArchiveJobsBar
     private var baseTitle: CharSequence? = null
     private lateinit var pasteBar: View
     private lateinit var pasteText: TextView
@@ -146,6 +149,8 @@ class FileBrowserActivity : AppCompatActivity() {
         WideScreen.limitWidth(findViewById(R.id.list), 840)
         findViewById<View>(R.id.root).applySystemInsets(includeIme = false)
 
+        // From an archive job's notification: that PC, at the folder with the result.
+        intent.getStringExtra(EXTRA_PC_ID)?.let { id -> (application as PkshellApp).run { if (store.get(id) != null) select(id) } }
         val apiClient = (application as PkshellApp).api()
         pcMode = intent.getBooleanExtra(EXTRA_PC, false)
         pickOnly = pcMode && intent.getBooleanExtra(EXTRA_PICK, false)
@@ -161,7 +166,7 @@ class FileBrowserActivity : AppCompatActivity() {
         sessionRoot = root
         val saved = savedInstanceState?.getString(STATE_PATH)
         if (saved != null) root = savedInstanceState.getString(STATE_ROOT) ?: root
-        current = saved?.takeIf { pcMode || PcPath.inside(it, root) } ?: root
+        current = saved?.takeIf { pcMode || PcPath.inside(it, root) } ?: intent.getStringExtra(EXTRA_AT) ?: root
         if (saved == null) lastPlace()
         history.restore(savedInstanceState?.getStringArrayList(STATE_BACK), savedInstanceState?.getStringArrayList(STATE_FORWARD))
 
@@ -218,6 +223,7 @@ class FileBrowserActivity : AppCompatActivity() {
         selectAction(MENU_CUT, R.string.files_cut, R.drawable.ic_cut, true)
         selectAction(MENU_DELETE, R.string.files_delete, R.drawable.ic_delete, true)
         selectAction(MENU_RENAME, R.string.files_rename, R.drawable.ic_edit, false)
+        selectAction(MENU_COMPRESS, R.string.arc_compress, R.drawable.ic_archive, false)
         selectAction(MENU_MORE, R.string.files_more, R.drawable.ic_more_vert, false)
         selectAction(MENU_SELECT_ALL, R.string.files_select_all, R.drawable.ic_check, false)
         toolbar.setOnMenuItemClickListener {
@@ -239,6 +245,7 @@ class FileBrowserActivity : AppCompatActivity() {
                 MENU_CUT -> toClipboard(cut = true)
                 MENU_DELETE -> confirmDelete()
                 MENU_RENAME -> selectedEntries().singleOrNull()?.let { rename(it) }
+                MENU_COMPRESS -> compress()
                 MENU_MORE -> selectedEntries().singleOrNull()?.let { e -> clearSelection(); fileActions(e) }
                 MENU_SELECT_ALL -> {
                     for (i in 0 until adapter.count) adapter.getItem(i)?.let { e -> selected.add(e.name) }
@@ -315,11 +322,13 @@ class FileBrowserActivity : AppCompatActivity() {
                 }
             }
         })
+        archiveJobs = ArchiveJobsBar(this, api, pcId, findViewById(R.id.archiveJobs)) { dir -> if (dir.trimEnd('\\').equals(current.trimEnd('\\'), ignoreCase = true)) load() }
         load()
     }
 
     override fun onResume() {
         super.onResume()
+        if (::archiveJobs.isInitialized) archiveJobs.resume()
         if (::pasteBar.isInitialized) updatePasteBar() // copied or cut in another browser screen
         // Back from the lock screen or another app the listing may have failed while the network (Tailscale) was off:
         // load again now, and once more whenever the phone's network changes while this screen is shown.
@@ -359,6 +368,7 @@ class FileBrowserActivity : AppCompatActivity() {
     override fun onPause() {
         if (::list.isInitialized) rememberPlace()
         watchNetwork(false)
+        if (::archiveJobs.isInitialized) archiveJobs.pause()
         super.onPause()
     }
 
@@ -399,16 +409,6 @@ class FileBrowserActivity : AppCompatActivity() {
         if (atTop) return placePaths[e.name].orEmpty()
         val time = runCatching { RelativeTime.format(Instant.parse(e.modified), Instant.now(), ZoneId.systemDefault()) }.getOrDefault("")
         return if (e.dir) time else listOf(FilePreview.humanSize(e.size), time).filter { it.isNotEmpty() }.joinToString(" · ")
-    }
-
-    private fun iconFor(c: FileCategory): Int = when (c) {
-        FileCategory.FOLDER -> R.drawable.ic_folder
-        FileCategory.CODE -> R.drawable.ic_code
-        FileCategory.IMAGE -> R.drawable.ic_image
-        FileCategory.ARCHIVE -> R.drawable.ic_archive
-        FileCategory.MEDIA -> R.drawable.ic_movie
-        FileCategory.AUDIO -> R.drawable.ic_music
-        FileCategory.TEXT, FileCategory.OTHER -> R.drawable.ic_file
     }
 
     /** Breadcrumbs: root > a > b; every segment except the last jumps there. */
@@ -588,6 +588,17 @@ class FileBrowserActivity : AppCompatActivity() {
         swipe.isRefreshing = true
         val dir = current
         lifecycleScope.launch {
+            if (archives == null && !pickOnly && !pickFiles) {
+                try {
+                    archives = api.archiveSupport()
+                    updateMode()
+                } catch (e: IOException) {
+                    // the listing below says what is wrong; asked again with the next folder
+                } catch (e: JSONException) {
+                }
+            }
+        }
+        lifecycleScope.launch {
             try {
                 if (atTop) {
                     val places = api.places()
@@ -631,6 +642,7 @@ class FileBrowserActivity : AppCompatActivity() {
     }
 
     private fun preview(e: FileEntry) {
+        if (archives?.canExtract(e.name) == true) return startActivity(ArchiveActivity.intent(this, PcPath.child(current, e.name)))
         FileViewerActivity.open(this, PcPath.child(current, e.name), e.name.substringAfterLast('\\'), e.size, modified = e.modified)
     }
 
@@ -685,6 +697,7 @@ class FileBrowserActivity : AppCompatActivity() {
             action(R.drawable.ic_copy, R.string.files_duplicate) { duplicate(e) }
             action(R.drawable.ic_copy, R.string.files_copy) { selectOnly(e); toClipboard(cut = false) }
             action(R.drawable.ic_cut, R.string.files_cut) { selectOnly(e); toClipboard(cut = true) }
+            if (archives != null) action(R.drawable.ic_archive, R.string.arc_compress) { selectOnly(e); compress() }
             action(R.drawable.ic_delete, R.string.files_delete) { selectOnly(e); confirmDelete() }
             action(R.drawable.ic_check, R.string.files_select) { toggle(e) }
             action(R.drawable.ic_file, R.string.files_more) { details(e) }
@@ -724,6 +737,7 @@ class FileBrowserActivity : AppCompatActivity() {
         // Entered from the toolbar with nothing picked yet: only "select all" applies.
         for (id in intArrayOf(MENU_DOWNLOAD, MENU_COPY, MENU_CUT, MENU_DELETE)) menu.findItem(id)?.isVisible = n > 0
         menu.findItem(MENU_RENAME)?.isVisible = n == 1
+        menu.findItem(MENU_COMPRESS)?.isVisible = n > 0 && archives != null
         menu.findItem(MENU_CHAT)?.isVisible = selectedEntries().any { !it.dir }
         menu.findItem(MENU_MORE)?.isVisible = n == 1
         menu.findItem(MENU_SEARCH)?.let { it.isVisible = !selecting || it.isActionViewExpanded }
@@ -788,6 +802,26 @@ class FileBrowserActivity : AppCompatActivity() {
             }
             .setNegativeButton(R.string.cancel, null)
             .show()
+    }
+
+    /** 압축: name and format, then a job on the PC; the archive appears in this folder. */
+    private fun compress() {
+        val formats = archives?.create.orEmpty()
+        val paths = selectedPaths()
+        if (paths.isEmpty() || formats.isEmpty()) return
+        val dir = current
+        val name = com.neststudio.pocketshell.core.ArchiveNames.suggest(dir, selected.toList(), all.firstOrNull { it.name == selected.first() })
+        ArchiveDialogs.compress(this, name, formats) { chosen, format ->
+            clearSelection()
+            lifecycleScope.launch {
+                try {
+                    api.compress(paths, dir, chosen, format)
+                    archiveJobs.watch()
+                } catch (e: IOException) {
+                    opFailed(e.message.orEmpty(), getString(R.string.arc_failed, getString(R.string.arc_compress)))
+                }
+            }
+        }
     }
 
     private fun rename(e: FileEntry) {
@@ -906,9 +940,9 @@ class FileBrowserActivity : AppCompatActivity() {
         }
     }
 
-    private fun opFailed(text: String) {
+    private fun opFailed(text: String, title: String = getString(R.string.files_op_failed)) {
         if (isFinishing) return
-        AlertDialog.Builder(this).setTitle(R.string.files_op_failed).setMessage(text).setPositiveButton(R.string.confirm, null).show()
+        AlertDialog.Builder(this).setTitle(title).setMessage(text).setPositiveButton(R.string.confirm, null).show()
     }
 
     /** PC mode: 터미널 or an AI CLI found on the PC, then back to the session list, which opens it. */
@@ -1209,6 +1243,24 @@ class FileBrowserActivity : AppCompatActivity() {
         private const val MENU_SELECT = 15
         private const val MENU_CHAT = 16
         private const val MENU_HOME = 17
+        private const val MENU_COMPRESS = 18
+        private const val EXTRA_PC_ID = "pcId"
+        private const val EXTRA_AT = "at"
+
+        fun iconFor(c: FileCategory): Int = when (c) {
+            FileCategory.FOLDER -> R.drawable.ic_folder
+            FileCategory.CODE -> R.drawable.ic_code
+            FileCategory.IMAGE -> R.drawable.ic_image
+            FileCategory.ARCHIVE -> R.drawable.ic_archive
+            FileCategory.MEDIA -> R.drawable.ic_movie
+            FileCategory.AUDIO -> R.drawable.ic_music
+            FileCategory.TEXT, FileCategory.OTHER -> R.drawable.ic_file
+        }
+
+        /** The PC browser of [pcId] at the folder [at] (an archive job's notification). */
+        fun atIntent(context: Context, pcId: String, title: String, at: String): Intent =
+            pcIntent(context, title).putExtra(EXTRA_PC_ID, pcId).putExtra(EXTRA_AT, at)
+
         private const val NL = "\n"
         private const val EXTRA_PC = "pc"
         private const val EXTRA_PICK = "pick"

@@ -271,7 +271,7 @@ class ApiClient(
      * as there is one, or after [waitSeconds]; [client] must allow a read that long.
      */
     suspend fun events(after: Long, waitSeconds: Int, client: OkHttpClient): AgentEvents =
-        AgentEvents.parse(request("GET", "/api/events?after=$after&wait=$waitSeconds&chats=1", client = client))
+        AgentEvents.parse(request("GET", "/api/events?after=$after&wait=$waitSeconds&chats=1&archives=1", client = client))
 
     /** `GET /api/sessions/{id}/chat` (host ≥ 0.2.192): the AI CLI's conversation after [since] (null = its tail). */
     suspend fun chat(id: String, since: String?): com.neststudio.pocketshell.core.ChatPage {
@@ -467,6 +467,37 @@ class ApiClient(
         if (name != null) body.put("name", name)
         val slow = http.newBuilder().readTimeout(10, TimeUnit.MINUTES).build() // a big folder copy takes a while
         return com.neststudio.pocketshell.core.FileOpResult.parse(request("POST", "/api/files/op", body, client = slow))
+    }
+
+    /** `GET /api/archive` (DESIGN §18), or null on a PC that does not have it yet. */
+    suspend fun archiveSupport(): com.neststudio.pocketshell.core.ArchiveSupport? = try {
+        com.neststudio.pocketshell.core.ArchiveSupport.parse(request("GET", "/api/archive"))
+    } catch (e: ApiException) {
+        if (e.code == 404) null else throw e
+    }
+
+    /** What the archive [path] holds. The PC reads a big TAR.GZ for up to 20 s. */
+    suspend fun archiveContents(path: String): com.neststudio.pocketshell.core.ArchiveContents =
+        com.neststudio.pocketshell.core.ArchiveContents.parse(request("GET", "/api/archive/list?path=${q(path)}", client = http.newBuilder().readTimeout(60, TimeUnit.SECONDS).build()))
+
+    /** Starts a compression of [paths] into [dest]\\[name].[format] on the PC (a taken name gets " (2)"). */
+    suspend fun compress(paths: List<String>, dest: String, name: String, format: String) {
+        request("POST", "/api/archive/compress", JSONObject().put("paths", org.json.JSONArray(paths)).put("dest", dest).put("name", name).put("format", format), once = true)
+    }
+
+    /** Starts an extraction into a new folder in [dest], or with [conflict] ("skip" | "rename" | "overwrite") into [dest] itself. */
+    suspend fun extractArchive(path: String, dest: String, conflict: String?) {
+        val body = JSONObject().put("path", path).put("dest", dest)
+        if (conflict != null) body.put("conflict", conflict)
+        request("POST", "/api/archive/extract", body, once = true)
+    }
+
+    /** This phone's jobs on the PC: running ones and those whose end was not shown yet. */
+    suspend fun archiveJobs(): List<com.neststudio.pocketshell.core.ArchiveJob> = com.neststudio.pocketshell.core.ArchiveJob.parseList(request("GET", "/api/archive/jobs"))
+
+    /** Stops a running job; a finished one is taken off the list. */
+    suspend fun removeArchiveJob(id: String) {
+        request("DELETE", "/api/archive/jobs/${q(id)}")
     }
 
     /** A TCP connection from the PC to [target]:[targetPort] for the web view (blocking, host ≥ 0.2.81). */

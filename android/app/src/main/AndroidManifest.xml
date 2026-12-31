@@ -119,6 +119,11 @@
             android:name=".ui.FileBrowserActivity"
             android:exported="false" />
 
+        <!-- Contents of a PC archive, 압축 풀기 -->
+        <activity
+            android:name=".ui.ArchiveActivity"
+            android:exported="false" />
+
         <!-- 챗 (general chat): typing stays above the keyboard -->
         <activity
             android:name=".ui.AiChatActivity"

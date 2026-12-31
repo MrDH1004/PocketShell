@@ -158,7 +158,8 @@ public sealed partial class HostServer : IDisposable
     private List<string> PublicHosts() => _binds.Where(ip => !IPAddress.IsLoopback(ip)).Select(ip => ip.ToString()).ToList();
 
     /// <summary>Running sessions an update would end (shells held by a holder process keep running through it).</summary>
-    private int RunningSessions() => _sessions.BlockingUpdate;
+    /// <remarks>An archive job counts too: an update waits for it instead of throwing its work away.</remarks>
+    private int RunningSessions() => _sessions.BlockingUpdate + _archives.Active;
 
     private SessionManager NewSessionManager() => new(_home, new Pkshell.Core.Pty.HolderPtyLauncher(Brand.HelperNextTo(_exe)));
 
@@ -183,6 +184,7 @@ public sealed partial class HostServer : IDisposable
         _recent = new RecentExternals(RecentExternals.FileIn(_home), RecentFilter.ForThisPc(_home));
         _hidden = new HiddenRecents(_home);
         _created = new CreatedFolders(_home);
+        _archives = new Pkshell.Core.Files.Archives.ArchiveJobs(_home, ArchiveEnded);
         _ = Task.Run(() => WatchRecentAsync(_bgCts.Token));
         _ = Task.Run(() => WatchAgentsAsync(_bgCts.Token));
         _ = Task.Run(() => WatchGuestsAsync(_bgCts.Token));
@@ -305,6 +307,7 @@ public sealed partial class HostServer : IDisposable
         _bgCts.Cancel();
         _bgCts.Dispose();
         // Null when RunAsync never got far enough to create them.
+        _archives?.Dispose();
         _recent?.Flush();
         _update?.Dispose();
         _stats.Dispose();
@@ -807,14 +810,17 @@ public sealed partial class HostServer : IDisposable
         if (!_update.HasNewer) return (400, new { error = "no update available", update = _update.Status });
         var running = _sessions.All.Where(s => s.IsRunning && !s.SurvivesHost).Select(s => s.Snapshot()).ToList();
         int working = running.Count(s => s.AgentState == AgentStates.Working);
+        var archives = _archives.ActiveNames; // a forced apply stops these too
+        int stops = running.Count + archives.Count;
         object Refused(string error) => new
         {
             error,
-            runningSessions = running.Count,
+            runningSessions = stops,
             workingAgents = working,
-            sessions = running.Select(s => new { id = s.Id, title = s.Title, agent = s.Agent, agentState = s.AgentState }),
+            sessions = running.Select(s => new { id = s.Id, title = s.Title, agent = s.Agent, agentState = s.AgentState })
+                .Concat(archives.Select(a => new { id = "archive", title = "압축 작업: " + a, agent = (string?)null, agentState = (string?)null })),
         };
-        if (running.Count > 0 && !force) return (409, Refused($"{running.Count} host session(s) running; close them or use force"));
+        if (stops > 0 && !force) return (409, Refused($"{running.Count} host session(s) and {archives.Count} archive job(s) running; close them or use force"));
         if (working > 0 && !killWorking) return (409, Refused($"{working} AI session(s) are in the middle of a turn; wait for them or confirm with killWorking"));
         if (Interlocked.CompareExchange(ref _applyBusy, 1, 0) != 0) return (200, _update.Status);
         _ = Task.Run(() => ApplyFlowAsync(force));
@@ -879,6 +885,7 @@ public sealed partial class HostServer : IDisposable
             // Release session files (output.vt is held open) so the new process can load the sessions directory.
             // Shells in holder processes keep running and the new process reattaches them; with force, shells running
             // in this process are terminated here.
+            _archives.StopAll(); // force: half-written archives are removed before the new process looks for leftovers
             _sessions.Detach();
             released = true;
             if (running > 0) Log.Info($"update: force -> terminated {running} session(s)");
@@ -1041,7 +1048,11 @@ public sealed partial class HostServer : IDisposable
             var auth = AuthOf(ctx);
             // Finished chat answers only for an app that knows them (chats=1): an older one would show them as a session.
             bool chats = ctx.Request.Query["chats"].ToString() == "1";
-            bool Want(AgentEventDto e) => auth.IsGuest ? e.SessionId == auth.SharedSession : chats || !e.SessionId.StartsWith(ChatEventPrefix, StringComparison.Ordinal);
+            // The same for archive jobs (archives=1), and only the phone that started one is told.
+            bool archives = ctx.Request.Query["archives"].ToString() == "1";
+            bool Want(AgentEventDto e) => auth.IsGuest ? e.SessionId == auth.SharedSession
+                : e.SessionId.StartsWith(ArchiveEventPrefix, StringComparison.Ordinal) ? archives && e.DeviceId == auth.DeviceId
+                : chats || !e.SessionId.StartsWith(ChatEventPrefix, StringComparison.Ordinal);
             // First call (after < 0): only tell where the log is now, never replay old events.
             var events = after < 0 ? new List<AgentEventDto>() : await _events.WaitAfterAsync(after, TimeSpan.FromSeconds(wait), ctx.RequestAborted, Want);
             return Json(new { epoch = _events.Epoch, seq = _events.LastSeq, events });
@@ -1830,6 +1841,7 @@ public sealed partial class HostServer : IDisposable
 
         MapChats(app);
         MapRecents(app);
+        MapArchives(app);
         MapFolders(app);
 
         app.MapPost("/api/external/{pid:int}/adopt", (int pid) =>

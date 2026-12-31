@@ -71,7 +71,7 @@ Session { id: string(12 hex), kind: "host"|"external"|"history"|"recent",
   - `GET /api/files/content?path=` → 파일 바이트(range 지원). 폰: 텍스트(≤2MB, UTF-8→CP949) / 이미지 미리보기, 다운로드는 SAF CreateDocument.
   - `PUT /api/files/content?path=&expected=<sha256>[&force=1]` (0.2.196+, 본문 = 저장할 바이트 그대로): 폰 파일 보기의 텍스트 편집 저장. 경로 규칙은 읽기/업로드와 같은 `ProjectFiles.Normalize`(절대 경로). 있는 파일만(폴더·없는 파일은 404, 새로 만들지 않음), 본문·기존 파일 모두 ≤1MB(413), 본문은 엄격한 UTF-8이어야 함(400). `expected`(폰이 불러온 바이트의 SHA-256)가 지금 파일과 다르면 409 `{error, code:"changed", sha256:<지금 값>}`, 아무것도 쓰지 않음. `force=1`이면 비교 없이 덮어씀(폰이 확인을 받은 뒤에만). 쓰기는 같은 폴더의 임시 파일(`.<이름>.<guid>.pkedit`)에 쓰고 flush 후 `File.Replace`(속성·ACL 유지)로 교체, 실패하면 원본 그대로 + 임시 파일 삭제. 읽기 전용 파일은 403. 응답 `{path, sha256, size, modified}`. host.log에 `files: edited …`. 공유 게스트는 403(`ShareAccess`에 없음). 폰: UTF-8(BOM 유무 그대로)·줄바꿈(CRLF/LF, 섞이면 많은 쪽) 유지, 바이너리·UTF-8 아님·1MB 초과는 편집 막음, 409면 다시 불러오기(편집 버림) / 내 텍스트 복사 / 덮어쓰기(확인 후) 선택, 저장 안 한 채 뒤로 가면 확인. 저장 응답을 못 받았을 때(once) 다시 저장해 409가 오고 그 sha256이 보낸 바이트와 같으면 저장된 것으로 본다.
   - `POST /api/files/upload?dir=&name=[&overwrite=1]` (본문 = 파일, ≤1GB, 임시파일 후 이동) → 있으면 409.
-  - `POST /api/files/op` (0.2.76+) body `{op, paths?, dest?, name?}` → `{done, paths, errors}`: `copy`/`move`는 paths를 dest 폴더로(같은 이름이 있으면 Explorer식 새 이름 "a - 복사본.txt"·"a (2).txt", 덮어쓰기 없음, 폴더를 자기 안으로는 거절, 다른 드라이브 폴더 이동은 복사 후 삭제, 정션은 건너뜀), `delete`는 휴지통(`RecycleBin.Send`), `rename`은 paths[0]을 name으로(있으면 409, 대소문자만 바꾸기 가능), `mkdir`은 dest에 name(없으면 "새 폴더", 겹치면 "새 폴더 (2)"). 항목별 실패는 errors에. 폰은 길게 눌러 선택 모드, 복사·잘라내기는 앱 안 클립보드(같은 PC만)에 두고 다른 폴더에서 붙여넣기.
+  - `POST /api/files/op` (0.2.76+) body `{op, paths?, dest?, name?}` → `{done, paths, errors}`: `copy`/`move`는 paths를 dest 폴더로(같은 이름이 있으면 Explorer식 새 이름 "a - 복사본.txt"·"a (2).txt", 덮어쓰기 없음, 폴더를 자기 안으로는 거절, 다른 드라이브 폴더 이동은 복사 후 삭제, 정션은 건너뜀), `delete`는 휴지통(`RecycleBin.Send`), `rename`은 paths[0]을 name으로(있으면 409, 대소문자만 바꾸기 가능), `mkdir`은 dest에 name(없으면 "새 폴더", 겹치면 "새 폴더 (2)"). 항목별 실패는 errors에. 압축·압축 풀기는 18절. 폰은 길게 눌러 선택 모드, 복사·잘라내기는 앱 안 클립보드(같은 PC만)에 두고 다른 폴더에서 붙여넣기.
 - 웹 보기(0.2.81+): PC가 닿는 웹(회사 내부망, PC 자신의 localhost)을 폰 앱 안에서 연다.
   - 호스트 `wss://…/ws/tunnel?host=H&port=P`: 기기 토큰 인증(다른 API와 같음), PC에서 H:P로 TCP 연결 후 바이트를 그대로 이진 메시지로 중계. 연결 실패는 업그레이드 전에 502 + 이유. 열림·닫힘(주고받은 바이트)을 host.log에 남김. 페어링한 기기는 이미 PC 셸이 있으므로 새 권한은 아님.
   - 주소 표시(0.2.223+): 찾기는 모두 `TerminalLinks.web`(줄 단위, 한글 조사·짝 안 맞는 괄호·문장 부호 제외). 터미널은 **그릴 때만** 칠함(`TerminalLinkRanges` → `TerminalRenderer`, 배경 밝기에 따라 두 파랑 + 밑줄, 커서 칸 제외). PC로 오가는 데이터와 화면 버퍼는 그대로. 칠할 칸은 `ScreenLinks`(순수 함수)가 찾음: 터미널 줄바꿈, 프로그램이 직접 끊은 줄(오른쪽 끝 4칸 안에서 끝나고 다음 줄이 주소 조각으로 보일 때만), 표 칸. 누르기도 같은 결과를 써서 파란 칸 = 열리는 칸. `TerminalLinkMarker`가 화면 글이 바뀔 때만 다시 찾고 최근 400줄의 결과를 기억(스크롤마다 정규식을 돌리면 프레임이 10 → 40 ms, 기억하면 13~16 ms: 줄마다 주소 2개, 디버그 빌드). 나머지 화면은 `WebLinks`(색, 한 번 누르기, 길게 누르기 = 열기/복사). 주소 3000개가 넘는 글은 보이는 줄 근처만 표시.
@@ -384,3 +384,34 @@ Claude 챗만. 세션(터미널)의 권한·빠른 승인·목록과는 따로�
 - 옮기기(`SafeRecycle`): 휴지통으로만. 휴지통이 꺼졌거나 용량보다 크거나 사용 중인 파일이 있으면 거절하고, 셸이 완전 삭제로 바꾸려 하면 중단한다. 확인부터 옮기기 직전까지 같은 폴더인지 파일 id로 다시 본다.
 - 옮긴 뒤 그 폴더의 Claude·Codex 대화도 휴지통으로(10절 `AgentHistory`), 지난 기록은 목록에서, 즐겨찾기에서도 뺀다.
 - 폰: 항목 메뉴의 "세션과 폴더 삭제"는 폴더가 있는 모든 항목에 있고(PC 창 제외), 지울 수 없으면 이유를 보여 준다.
+
+## 18. 압축과 압축 풀기
+- 도구: ZIP은 .NET `System.IO.Compression`, TAR·TAR.GZ는 `System.Formats.Tar`+`GZipStream`, 7z·RAR은 Windows의 `System32\tar.exe`(전체 경로만, PATH의 tar는 안 씀). 추가 라이브러리·동봉 도구 없음. 코드 `Pkshell.Core/Files/Archives`, 라우트 `HostServer.Archives.cs`.
+- `tar.exe`는 변환기로만 쓴다: 만들 때는 호스트가 쓴 pax TAR을 표준 입력으로 받아 7z를 표준 출력으로(`-cf - --format 7zip @-`), 풀 때는 `@<압축 파일>`을 pax TAR로 표준 출력에. 파일 목록·출력 경로를 넘기지 않으므로 항목 이름이 옵션이 될 수 없고 디스크에 직접 쓰지 않는다. 이름 검사·쓰기·한도는 모두 호스트가 한다. 7z·RAR 서명으로 시작하는 파일만 넘긴다(libarchive의 mtree 형식은 PC의 다른 파일을 내용으로 가리킬 수 있음).
+- PC마다 다른 기능: 첫 요청 때 한 번 임시 폴더에서 7z 만들기·읽기, 내장 RAR 5 표본 읽기를 해 보고 되는 것만 알린다. 7z 압축 수준은 1(글 256 MB 기준 기본값보다 약 10배 빠르고 11% 큼).
+- 형식은 확장자가 아니라 첫 바이트로 판단.
+
+### 18.1 API (게스트 불가: ShareAccess 목록 밖)
+- `GET /api/archive` → `{create:["zip","7z","tar.gz"], extract:[".zip",".tar",".tar.gz",".tgz",".7z",".rar"]}`(되는 것만). 404면 구버전 호스트: 폰은 기능을 숨긴다.
+- `GET /api/archive/list?path=` → `{path, format, files, folders, size, packedSize, entries:[{name, dir, size}](앞 3,000개), more, partial, problem}`. TAR.GZ는 목차가 없어 다 읽어야 하므로 20초에서 멈추고 `partial`. `problem` = 풀지 않을 이유. 열 수 없으면 422 `{error, code}`.
+- `POST /api/archive/compress {paths, dest, name, format}`, `POST /api/archive/extract {path, dest, conflict?}` → 작업. `conflict`가 없으면 dest 안의 새 폴더(이름 = 압축 파일 이름, 안에 폴더 하나뿐이면 그 폴더), `rename`·`skip`·`overwrite`면 dest에 바로.
+- `GET /api/archive/jobs` → 그 기기가 시작한 작업 `{id, kind, name, dir, state:queued|running|done|failed|cancelled, phase:preparing|working|finishing, done, total, items, result, error, code, notes(앞 200개), noteCount}`. `DELETE /api/archive/jobs/{id}`: 진행 중이면 취소, 끝났으면 목록에서 뺀다(폰이 결과를 보여 준 뒤).
+- 작업(`ArchiveJobs`)은 폰 연결과 무관. 동시에 2개, 나머지는 대기(최대 20개). 끝난 작업은 24시간 보관. 진행 = 읽은(압축)·쓴(풀기) 바이트, TAR·TAR.GZ 풀기는 압축 파일에서 읽은 위치.
+- 10초 넘게 걸린 작업의 끝은 `/api/events`에 `sessionId "arc-<id>"`, 요청에 `archives=1`이 있고 시작한 기기일 때만.
+- 업데이트: 작업 중이면 실행 중 세션처럼 기다리거나 거절(409)하고, 강제면 작업을 취소하고 정리한 뒤 교체한다.
+
+### 18.2 쓰기와 안전 규칙
+- 결과 폴더 안의 `.psh-<guid>.part` 폴더에 쓰고, 다 읽고 검사한 뒤 이름을 바꿔 옮긴다. 이름이 있으면 " (2)". 취소·실패·호스트 종료 때 이 폴더만 지운다. 폴더 경로를 데이터 폴더의 `archive-staging.txt`에 적어 두고, 강제 종료로 남은 것은 다음 시작 때 지운다. 원본은 읽기만 한다.
+- 압축 파일 전체를 거절(`unsafe`): 절대 경로, `..`, 드라이브·UNC·`:`(ADS), Windows 예약 이름, 밖을 가리키는 링크, 128단계보다 깊은 폴더, 100만 개 초과. 링크는 만들지 않는다: 안쪽 심볼릭 링크는 빼고 알림, 하드 링크는 복사. Windows가 못 쓰는 글자와 끝의 점·공백은 `_`, 대소문자만 다르거나 겹치는 이름은 " (2)"로 바꾸고 알림.
+- 용량: 목록 크기와 빈 공간을 먼저 비교하고, 쓰는 동안 32 MB마다 다시 본다. 드라이브의 5%(최대 1 GB)는 남긴다. 목록보다 많이 나오면 중단. TAR 이름 기록이 1 MB를 넘으면 거절(메모리).
+- ZIP은 CRC-32를 직접 비교한다(.NET 8은 하지 않음). 7z·RAR은 tar.exe 종료 코드, TAR.GZ는 끝까지 읽어 확인. 끝 표시 없는 TAR은 알림.
+- UTF-8 표시가 없는 ZIP 이름: 올바른 UTF-8이면 UTF-8, 아니면 CP949.
+- 기존 폴더에 풀 때 그 안의 링크 폴더는 따라 쓰지 않는다.
+- 압축: 정션·심볼릭 링크 제외, 잠긴 파일 제외 — 둘 다 결과에 이름을 알린다. 읽는 도중 오류는 전체 실패. 빈 폴더 유지.
+- 인터넷에서 받은 표시(Zone.Identifier 3·4)는 푼 파일에도 붙인다.
+- 한계: 암호, 분할 압축, TAR.XZ·BZ2·ZST는 지원하지 않음. 7z·RAR 안에 PC의 ANSI 코드 페이지에 없는 글자(한국어 Windows에서 이모지)가 있으면 tar.exe가 멈추므로 이유를 알리고 거절하고, 압축은 ZIP을 권한다. 7z 목록은 악센트 글자가 비슷한 글자로 보일 수 있다(푼 이름은 정확함).
+
+### 18.3 폰
+- 탐색기: 선택 모드 ⋮와 항목 메뉴의 "압축"(이름·형식), 압축 파일을 누르면 `ArchiveActivity`(목록, 압축 풀기, 다운로드). 진행은 탐색기 아래 `ArchiveJobsBar`(줄마다 취소, 최대 3줄), 화면을 떠났다 돌아오면 끝난 결과를 보여 준다. 빠지거나 바뀐 항목은 대화상자.
+- 알림을 누르면 PC 탐색기가 결과 폴더에서 열린다. 탐색기가 보이는 동안은 알림 없음.
+- 확인: `ArchiveTests`, `ArchivesTest`, 개발 호스트에 `qa/archive_check.py <포트> <데이터 폴더> <빈 작업 폴더> [MB] [파일 수]`.
