@@ -120,7 +120,7 @@ object PcLinks {
         val entry = found.entry!!
         if (entry.dir) activity.startActivity(FileBrowserActivity.intent(activity, path, entry.name))
         else if (FileKinds.category(entry) == FileCategory.ARCHIVE && opensArchive(api, entry.name)) {
-            if (!activity.isFinishing) activity.startActivity(ArchiveActivity.linkIntent(activity, PcPath.child(PcPath.parentOrTop(path), entry.name)))
+            if (!activity.isFinishing) activity.startActivity(ArchiveActivity.linkIntent(activity, PcPath.child(PcPath.parentOrTop(path), entry.name), entry.size, entry.modified))
         } else FileViewerActivity.open(activity, PcPath.child(PcPath.parentOrTop(path), entry.name), entry.name, entry.size, found.file.line ?: 0, entry.modified)
     }
 

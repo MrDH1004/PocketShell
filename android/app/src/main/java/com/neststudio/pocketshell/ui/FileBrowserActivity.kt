@@ -642,7 +642,7 @@ class FileBrowserActivity : AppCompatActivity() {
     }
 
     private fun preview(e: FileEntry) {
-        if (archives?.canExtract(e.name) == true) return startActivity(ArchiveActivity.intent(this, PcPath.child(current, e.name)))
+        if (archives?.canExtract(e.name) == true) return startActivity(ArchiveActivity.intent(this, PcPath.child(current, e.name), e.size, e.modified))
         FileViewerActivity.open(this, PcPath.child(current, e.name), e.name.substringAfterLast('\\'), e.size, modified = e.modified)
     }
 

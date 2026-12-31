@@ -15,6 +15,7 @@ internal object PathLinks {
         "md", "markdown", "txt", "log", "csv", "pdf", "png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "heif", "svg", "html", "htm",
         "mp4", "m4v", "3gp", "mov", "mkv", "webm", "mp3", "m4a", "m4b", "aac", "wav", "flac", "ogg", "oga", "opus", "amr", "mka", "weba", "wma",
         "doc", "docx", "xls", "xlsx", "xlsm", "ppt", "pptx", "hwp", "hwpx", "odt", "ods", "odp", "rtf",
+        "zip", "7z", "rar", "tar", "tgz", "gz",
     )
 
     /** More types a relative path with a folder (`src/app.kt`) is a link for. */
@@ -26,7 +27,7 @@ internal object PathLinks {
 
     /** Every type that ends a file name inside a longer run of text (`a.zip를`, `a.exe(3MB)`). */
     private val KNOWN = PATH_TYPES + setOf(
-        "exe", "dll", "msi", "apk", "aab", "zip", "7z", "rar", "gz", "tar", "jar", "iso", "bin", "dat", "db", "sqlite", "lnk", "url",
+        "exe", "dll", "msi", "apk", "aab", "jar", "iso", "bin", "dat", "db", "sqlite", "lnk", "url",
         "tsv", "jsonl", "ndjson", "geojson", "ipynb", "vue", "svelte", "scss", "less", "lua", "dart", "swift", "cc", "cjs", "properties",
         "csproj", "sln", "vcxproj", "props", "targets", "lock", "env", "unity", "prefab", "asset", "meta", "fbx", "glb", "stl", "psd",
         "ico", "tif", "tiff", "avif", "ttf", "otf", "woff", "woff2", "avi", "aif", "aiff", "ape", "srt", "vtt", "smi", "tex", "pem", "reg",

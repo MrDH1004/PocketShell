@@ -65,7 +65,16 @@ class ArchiveActivity : AppCompatActivity() {
             setNavigationContentDescription(R.string.back)
             setNavigationOnClickListener { finish() }
             menu.add(0, 1, 0, R.string.files_download).setIcon(R.drawable.ic_download).setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS)
-            setOnMenuItemClickListener { TailscaleControl.holdForPicker(); saveDownload.launch(PcPath.name(path)); true }
+            menu.add(0, 2, 1, R.string.files_open_external) // also for what the PC cannot open (a password)
+            if (ChatWith.offered(this@ArchiveActivity)) menu.add(0, 3, 2, R.string.chatwith)
+            setOnMenuItemClickListener {
+                when (it.itemId) {
+                    1 -> { TailscaleControl.holdForPicker(); saveDownload.launch(PcPath.name(path)) }
+                    2 -> ExternalOpen.open(this@ArchiveActivity, api, path, PcPath.name(path), intent.getLongExtra(EXTRA_SIZE, 0), intent.getStringExtra(EXTRA_MODIFIED).orEmpty())
+                    3 -> ChatWith.start(this@ArchiveActivity, ChatWith.Item.PcFiles(listOf(path)))
+                }
+                true
+            }
         }
         message = findViewById(R.id.message)
         extract = findViewById(R.id.extract)
@@ -156,10 +165,13 @@ class ArchiveActivity : AppCompatActivity() {
         private const val EXTRA_PATH = "path"
         private const val EXTRA_DEST = "dest"
         private const val EXTRA_LINK = "link"
+        private const val EXTRA_SIZE = "size"
+        private const val EXTRA_MODIFIED = "modified"
 
-        fun intent(context: Context, path: String): Intent = Intent(context, ArchiveActivity::class.java).putExtra(EXTRA_PATH, path)
+        fun intent(context: Context, path: String, size: Long, modified: String): Intent = Intent(context, ArchiveActivity::class.java)
+            .putExtra(EXTRA_PATH, path).putExtra(EXTRA_SIZE, size).putExtra(EXTRA_MODIFIED, modified)
 
         /** From a path in a terminal or chat: no file browser below. */
-        fun linkIntent(context: Context, path: String): Intent = intent(context, path).putExtra(EXTRA_LINK, true)
+        fun linkIntent(context: Context, path: String, size: Long, modified: String): Intent = intent(context, path, size, modified).putExtra(EXTRA_LINK, true)
     }
 }

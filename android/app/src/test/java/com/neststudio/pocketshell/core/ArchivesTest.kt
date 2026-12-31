@@ -61,6 +61,15 @@ class ArchivesTest {
     }
 
     @Test
+    fun archiveNamesInTextAreLinks() {
+        fun links(s: String) = TerminalLinks.all(s).map { it.url }
+        assertEquals(listOf(".\\pack.zip"), links("created .\\pack.zip"))
+        assertEquals(listOf("dist/app-1.2.tar.gz"), links("wrote dist/app-1.2.tar.gz (3 MB)"))
+        assertEquals(listOf("결과.7z"), links("결과.7z를 만들었습니다"))
+        assertEquals(emptyList<String>(), links("the .zip format, 7z and gzip, v1.7"))
+    }
+
+    @Test
     fun aFailedJobsEventSaysSo() {
         fun failed(extra: String) = AgentEvents.parse("""{"epoch":"e","seq":1,"events":[{"seq":1,"sessionId":"arc-1","title":"a.zip","state":"done"$extra}]}""").events.single().failed
         assertTrue(failed(""","failed":true"""))
