@@ -76,7 +76,7 @@ sid = s.get("id") or s["session"]["id"]
 seq = call("GET", "/api/events", tb)[1]["seq"]
 polled = []
 poll = threading.Thread(target=lambda: polled.append((call("GET", f"/api/events?after={seq}&wait=45", tb), time.time())))
-with connect(f"wss://127.0.0.1:{PORT}/ws/sessions/{sid}?client=android", ssl=CTX, additional_headers={"Authorization": "Bearer " + ta}) as ws:
+with connect(f"wss://127.0.0.1:{PORT}/ws/sessions/{sid}?client=qa", ssl=CTX, additional_headers={"Authorization": "Bearer " + ta}) as ws:
     poll.start()
     time.sleep(1)
     ok("terminal socket = connected", row(a)["connected"])
