@@ -29,16 +29,20 @@ import java.util.Locale
 /**
  * In-app voice input: tap the mic to start, tap again to stop ([Dictation] keeps it going through pauses). The mic
  * turns red and pulses while listening; the words heard so far show in a small strip under the top bar. Everything
- * heard is handed to [deliver] once, when it stops.
+ * heard is handed to [deliver] once, when it stops. With [ended] (the prompt mic) that is told instead, always once,
+ * with how it ended; [idleLabel] and [hint] are then its own button text and first line of the strip.
  */
 class VoiceDictation(
     private val activity: Activity,
     private val button: ImageButton,
     private val anchor: View,
+    private val idleLabel: Int = R.string.voice_input,
+    private val hint: Int = R.string.voice_listening,
+    private val ended: ((Dictation.Heard) -> Unit)? = null,
     private val deliver: (String) -> Unit,
 ) : RecognitionListener {
     private val main = Handler(Looper.getMainLooper())
-    private val logic = Dictation()
+    private val logic = Dictation(keepUnconfirmed = ended != null)
     private var recognizer: SpeechRecognizer? = null
     private var pulse: ObjectAnimator? = null
     private var popup: PopupWindow? = null
@@ -50,8 +54,9 @@ class VoiceDictation(
     private var segmentedRun = false
     /** A recognizer run is in progress (between startListening and its result / error). */
     private var running = false
-    private val finishNow = Runnable { complete() }
-    private val expire = Runnable { if (logic.state == Dictation.State.LISTENING) stop() }
+    private val finishNow = Runnable { complete(stopEnd, answered = false) }
+    private val expire = Runnable { if (logic.state == Dictation.State.LISTENING) stop(Dictation.End.LIMIT) }
+    private var stopEnd = Dictation.End.USER
     private val restart = Runnable { listen() }
     private val muteTones = Runnable { if (active) mute(true) }
 
@@ -71,23 +76,33 @@ class VoiceDictation(
     }
 
     /** User tapped stop: the run in progress gets a moment to return its last words. */
-    fun stop() {
+    fun stop() = stop(Dictation.End.USER)
+
+    private fun stop(end: Dictation.End) {
         if (logic.state != Dictation.State.LISTENING) return
+        stopEnd = end
         logic.stop()
         main.removeCallbacks(restart)
         if (!running) {
-            complete() // between two runs: nothing more to wait for
+            complete(stopEnd) // between two runs: nothing more to wait for
             return
         }
         recognizer?.stopListening()
-        main.postDelayed(finishNow, STOP_WAIT_MS)
+        main.postDelayed(finishNow, if (ended != null) SEND_WAIT_MS else STOP_WAIT_MS)
     }
 
     /** Leaving the screen / another session: ends at once, still handing over what was heard. */
     fun cancel() {
         if (!active) return
         recognizer?.cancel()
-        complete()
+        complete(Dictation.End.LEFT)
+    }
+
+    /** The user threw the recording away: nothing is handed over. */
+    fun discard() {
+        if (!active) return
+        recognizer?.cancel()
+        complete(null)
     }
 
     fun release() {
@@ -124,7 +139,7 @@ class VoiceDictation(
     private fun runEnded(error: Int?) {
         running = false
         if (logic.state == Dictation.State.STOPPING) {
-            complete()
+            complete(stopEnd)
             return
         }
         if (logic.state != Dictation.State.LISTENING) return
@@ -137,27 +152,29 @@ class VoiceDictation(
                 if (!clean) recognizer?.cancel()
                 main.postDelayed(restart, if (clean) RESTART_MS else RESTART_AFTER_ERROR_MS)
             }
-            Dictation.Next.FINISH -> complete()
+            Dictation.Next.FINISH -> complete(Dictation.End.LIMIT)
             Dictation.Next.FAIL -> {
-                complete()
+                complete(Dictation.End.FAILED)
                 android.widget.Toast.makeText(activity, activity.getString(R.string.voice_failed, error ?: 0), android.widget.Toast.LENGTH_LONG).show()
             }
         }
     }
 
-    private fun complete() {
+    /** [end] null = discarded. Not [answered]: the recognizer did not finish in time, its words may be cut short. */
+    private fun complete(end: Dictation.End?, answered: Boolean = true) {
         if (!active) return
         main.removeCallbacks(finishNow)
         main.removeCallbacks(expire)
         main.removeCallbacks(restart)
         main.removeCallbacks(muteTones)
-        val text = logic.finish()
+        val heard = logic.finish(end ?: Dictation.End.LEFT).let { if (answered) it else it.copy(complete = false) }
         running = false
         recognizer?.cancel()
         mute(false)
         showRecording(false)
-        Log.i(TAG, "finished after $runs run(s), ${text.length} chars")
-        if (text.isNotEmpty()) deliver(text)
+        Log.i(TAG, "finished after $runs run(s), ${heard.text.length} chars, end=$end, complete=${heard.complete}")
+        if (end == null) return
+        if (ended != null) ended.invoke(heard) else if (heard.text.isNotEmpty()) deliver(heard.text)
     }
 
     private fun mute(on: Boolean) {
@@ -186,10 +203,10 @@ class VoiceDictation(
                 repeatCount = ValueAnimator.INFINITE
                 start()
             }
-            showTranscript(activity.getString(R.string.voice_listening))
+            showTranscript(activity.getString(hint))
         } else {
             button.imageTintList = ColorStateList.valueOf(activity.getColor(R.color.keybar_text))
-            button.contentDescription = activity.getString(R.string.voice_input)
+            button.contentDescription = activity.getString(idleLabel)
             popup?.dismiss()
         }
     }
@@ -218,7 +235,7 @@ class VoiceDictation(
     private fun live() {
         if (!active) return
         val t = logic.text()
-        showTranscript(t.ifEmpty { activity.getString(R.string.voice_listening) })
+        showTranscript(t.ifEmpty { activity.getString(hint) })
     }
 
     private fun firstResult(b: Bundle?): String =
@@ -268,6 +285,8 @@ class VoiceDictation(
     companion object {
         private const val TAG = "PshVoice"
         private const val STOP_WAIT_MS = 2000L
+        /** The prompt mic sends what comes back, so it waits longer for the final words. */
+        private const val SEND_WAIT_MS = 5000L
         private const val RESTART_MS = 100L
         private const val RESTART_AFTER_ERROR_MS = 500L
         private const val FIRST_TONE_MS = 800L

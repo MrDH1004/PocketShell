@@ -154,8 +154,16 @@ class TerminalActivity : AppCompatActivity() {
     /** In-app voice input (tap to start, tap to stop); the system popup above stays the fallback without the mic permission. */
     private var dictation: VoiceDictation? = null
     private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) dictation?.start() else startVoiceInput()
+        when {
+            !granted -> startVoiceInput()
+            micForPrompt -> promptMic?.start()
+            else -> dictation?.start()
+        }
     }
+    /** The mic above the AI CLI's prompt, which also sends; null when watching only. */
+    private var promptMic: PromptMic? = null
+    /** The permission was asked for [promptMic]. */
+    private var micForPrompt = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -237,6 +245,10 @@ class TerminalActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, backToTerminal)
         dictation = VoiceDictation(this, findViewById(R.id.voiceButton), findViewById(R.id.topBar)) { insertText(it) }
         findViewById<View>(R.id.voiceButton).setOnClickListener { onVoiceButton() }
+        if (!readOnly) {
+            promptMic = PromptMic(this, zoom, terminalView, promptMicHost)
+            savedInstanceState?.getString(STATE_HELD_VOICE)?.let { promptMic?.hold(it, com.neststudio.pocketshell.core.VoiceSend.Why.LEFT) }
+        }
         findViewById<View>(R.id.pasteImageButton).setOnClickListener {
             if (!pastingImage) {
                 com.neststudio.pocketshell.net.TailscaleControl.holdForPicker()
@@ -330,7 +342,10 @@ class TerminalActivity : AppCompatActivity() {
         zoom.visibility = if (on) View.GONE else View.VISIBLE
         findViewById<View>(R.id.keyBarScroll).visibility = if (on) View.GONE else View.VISIBLE
         if (!readOnly) listOf(R.id.keyboardButton, R.id.voiceButton).forEach { findViewById<View>(it).visibility = if (on) View.GONE else View.VISIBLE }
-        if (on) dictation?.cancel()
+        if (on) {
+            dictation?.cancel()
+            promptMic?.leave()
+        }
         applyFitButton()
         showQuickReplies(quickShown()) // a permission banner also shows in the chat view
         val imm = getSystemService(InputMethodManager::class.java)
@@ -375,6 +390,7 @@ class TerminalActivity : AppCompatActivity() {
         super.onPause()
         resumed = false
         dictation?.cancel()
+        promptMic?.leave()
         rememberScreen()
         com.neststudio.pocketshell.notify.Foreground.leave(pcId, sessionId)
         statePoll?.cancel()
@@ -612,6 +628,7 @@ class TerminalActivity : AppCompatActivity() {
     override fun onDestroy() {
         super.onDestroy()
         dictation?.release()
+        promptMic?.release()
         main.removeCallbacksAndMessages(null)
         connection?.disconnect()
     }
@@ -913,6 +930,7 @@ class TerminalActivity : AppCompatActivity() {
                 }
                 is ServerMessage.ReplayEnd -> {
                     replaying = false
+                    promptMic?.onScreenChanged()
                     setStatus("연결됨 · 화면 ${viewCols}×${viewRows}")
                 }
                 is ServerMessage.Exit -> {
@@ -983,6 +1001,7 @@ class TerminalActivity : AppCompatActivity() {
     }
 
     private fun switchTo(s: SessionInfo) {
+        promptMic?.leave()
         dictation?.cancel() // the words heard so far belong to the session they were spoken to
         sessionId = s.id
         sessionKind = s.kind
@@ -1147,13 +1166,40 @@ class TerminalActivity : AppCompatActivity() {
         val d = dictation ?: return
         when {
             d.active -> d.stop()
+            promptMic?.active == true -> Toast.makeText(this, R.string.voice_send_busy, Toast.LENGTH_SHORT).show()
+            else -> startMic(forPrompt = false)
+        }
+    }
+
+    private fun startMic(forPrompt: Boolean) {
+        micForPrompt = forPrompt
+        when {
             !SpeechRecognizer.isRecognitionAvailable(this) -> startVoiceInput()
-            checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED -> d.start()
+            checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED ->
+                if (forPrompt) promptMic?.start() else dictation?.start()
             else -> {
                 com.neststudio.pocketshell.net.TailscaleControl.holdForPicker()
                 micPermission.launch(android.Manifest.permission.RECORD_AUDIO)
             }
         }
+    }
+
+    private val promptMicHost = object : PromptMic.Host {
+        override val session get() = sessionId
+        override val connected get() = connection?.isOpen == true && !replaying
+        override val running get() = sessionKind != SessionInfo.KIND_HISTORY && this@TerminalActivity.session.isRunning
+        override val agent get() = lastSnapshot?.takeIf { it.id == sessionId && it.state == SessionInfo.STATE_RUNNING }?.agent
+        override val asking get() = askedPrompt != null
+        override val scrolledBack get() = scroll > 0
+        override val busy get() = dictation?.active == true
+        override fun requestStart() = startMic(forPrompt = true)
+        override fun write(bytes: ByteArray) = this@TerminalActivity.session.write(bytes, 0, bytes.size)
+        override fun paste(text: String) { terminalView.mEmulator?.paste(text) }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        promptMic?.held?.let { outState.putString(STATE_HELD_VOICE, it) }
     }
 
     private fun startVoiceInput() {
@@ -1487,7 +1533,10 @@ class TerminalActivity : AppCompatActivity() {
     // ---------------------------------------------------------------- Termux callbacks
 
     private val sessionClient = object : TerminalSessionClient {
-        override fun onTextChanged(changedSession: RemoteTerminalSession) = terminalView.onScreenUpdated()
+        override fun onTextChanged(changedSession: RemoteTerminalSession) {
+            terminalView.onScreenUpdated()
+            promptMic?.onScreenChanged()
+        }
         override fun onTitleChanged(changedSession: RemoteTerminalSession) {}
         override fun onSessionFinished(finishedSession: RemoteTerminalSession) {}
         override fun onCopyTextToClipboard(session: RemoteTerminalSession, text: String?) {
@@ -1739,6 +1788,7 @@ class TerminalActivity : AppCompatActivity() {
         private const val NL = "\n"
         private const val SNIPPET_EDIT = 10_000
         private const val SNIPPET_NONE = 10_001
+        private const val STATE_HELD_VOICE = "heldVoice"
         private const val STATE_POLL_MS = 2000L
         private const val ENTER_DELAY_MS = 150L
         private const val AGENT_LIST_POLL_MS = 50L
