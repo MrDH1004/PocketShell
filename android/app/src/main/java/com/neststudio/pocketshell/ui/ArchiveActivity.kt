@@ -135,7 +135,11 @@ class ArchiveActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val error = try {
                 api.extractArchive(path, dest, conflict)
-                finish() // the browser below shows the progress
+                // The browser shows the progress: the one below, or after a link one at the chosen folder.
+                if (intent.getBooleanExtra(EXTRA_LINK, false)) (application as PkshellApp).pairing()?.let {
+                    startActivity(FileBrowserActivity.atIntent(this@ArchiveActivity, it.id, it.displayName, dest))
+                }
+                finish()
                 return@launch
             } catch (e: IOException) {
                 e.message.orEmpty()
@@ -151,7 +155,11 @@ class ArchiveActivity : AppCompatActivity() {
     companion object {
         private const val EXTRA_PATH = "path"
         private const val EXTRA_DEST = "dest"
+        private const val EXTRA_LINK = "link"
 
         fun intent(context: Context, path: String): Intent = Intent(context, ArchiveActivity::class.java).putExtra(EXTRA_PATH, path)
+
+        /** From a path in a terminal or chat: no file browser below. */
+        fun linkIntent(context: Context, path: String): Intent = intent(context, path).putExtra(EXTRA_LINK, true)
     }
 }

@@ -581,7 +581,7 @@ public class ArchiveTests : IDisposable
         });
         Assert.True(SpinWait.SpinUntil(() => job.Bytes == 1, 5000));
         _jobs.StopAll();
-        Assert.Equal(ArchiveJob.Cancelled, job.State);
+        Assert.Equal((ArchiveJob.Failed, ArchiveException.Interrupted), (job.State, job.Code));
         Assert.Empty(Directory.GetFileSystemEntries(dest));
 
         var left = new Staging(dest, Path.Combine(_home, "archive-staging.txt")).Path; // killed: never disposed
@@ -591,6 +591,38 @@ public class ArchiveTests : IDisposable
         new ArchiveJobs(_home).CleanLeftovers();
         Assert.Equal([mine], Directory.GetFileSystemEntries(dest));
         Assert.Equal("", File.ReadAllText(Path.Combine(_home, "archive-staging.txt")).Trim());
+    }
+
+    [Fact]
+    public void AJobCutOffByARestartIsToldOnceAndAnEndNotShownIsKept()
+    {
+        using var go = new ManualResetEventSlim();
+        var done = Pack("zip", "a", Dir("dest"), FileAt("a.txt"));
+        var cut = _jobs.Start(ArchiveJob.Extract, "b.zip", _root, "phone", j => go.Wait(j.Token));
+        Assert.True(SpinWait.SpinUntil(() => cut.State == ArchiveJob.Running, 5000));
+
+        // Killed: nothing of the first host runs any more, only its files are there.
+        var told = new List<ArchiveJob>();
+        using (var next = new ArchiveJobs(_home, told.Add))
+        {
+            var job = Assert.Single(next.List("phone"));
+            Assert.Equal((cut.Id, ArchiveJob.Failed, ArchiveException.Interrupted, true), (job.Id, job.State, job.Code, job.IsOver));
+            Assert.Equal((done.Id, ArchiveJob.Done, done.Result), (next.List(null)[0].Id, next.List(null)[0].State, next.List(null)[0].Result));
+            Assert.Equal(0, next.Active);
+            next.TellInterrupted();
+            Assert.Equal([cut.Id], told.Select(j => j.Id));
+        }
+        using var third = new ArchiveJobs(_home, told.Add);
+        third.TellInterrupted();
+        Assert.Single(told);
+        Assert.True(third.Remove(cut.Id, "phone"));
+        Assert.Empty(new ArchiveJobs(_home).List("phone"));
+        go.Set();
+        Wait(cut);
+        _jobs.StopAll();
+
+        File.WriteAllText(Path.Combine(_home, "archive-jobs.json"), "[{");
+        Assert.Empty(new ArchiveJobs(_home).List(null)); // broken file: starts empty
     }
 
     [Fact]

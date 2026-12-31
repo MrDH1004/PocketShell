@@ -597,6 +597,7 @@
     <string name="outbox_queued">연결이 끊겨 보낼 메시지에 넣음. 다시 연결되면 순서대로 보냄(⋮ 보낼 메시지)</string>
     <string name="notify_permission_title">%1$s · 권한 요청</string>
     <string name="notify_answer_not_sent_title">%1$s · 답을 보내지 않음</string>
+    <string name="notify_failed_title">%1$s · 작업 실패</string>
     <string name="notify_done_title">%1$s · 작업 끝남</string>
     <string name="notify_waiting_text">승인을 기다리고 있습니다</string>
     <string name="notify_done_text">작업을 마치고 다음 입력을 기다립니다</string>

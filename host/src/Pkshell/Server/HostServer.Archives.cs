@@ -15,7 +15,7 @@ public sealed partial class HostServer
     private static readonly TimeSpan ArchiveNotifyAfter = TimeSpan.FromSeconds(10);
 
     private ArchiveJobs _archives = null!;
-    private int _archivesCleaned;
+    private bool _archivesCleaned;
 
     private sealed class CompressRequest
     {
@@ -35,19 +35,23 @@ public sealed partial class HostServer
         public string? Conflict { get; set; }
     }
 
+    /// <summary>
+    /// Called when the port is ours: a second host started by mistake never gets here, so it cannot take the running
+    /// one's jobs for leftovers. Cleaning up is for the first time only; a rolled back update comes here again.
+    /// </summary>
+    private void RecoverArchives()
+    {
+        try
+        {
+            if (!_archivesCleaned && _archives.CleanLeftovers() is > 0 and var n) Log.Info($"archive: removed {n} unfinished result(s) of an earlier run");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Warn($"archive: cleaning up: {ex.Message}"); }
+        _archivesCleaned = true;
+        _archives.TellInterrupted();
+    }
+
     private void MapArchives(WebApplication app)
     {
-        // Leftovers of a killed host; once, and not while an updating predecessor may still be stopping its jobs.
-        if (Interlocked.Exchange(ref _archivesCleaned, 1) == 0)
-            _ = Task.Run(() =>
-            {
-                try
-                {
-                    if (_archives.CleanLeftovers() is > 0 and var n) Log.Info($"archive: removed {n} unfinished result(s) of an earlier run");
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Warn($"archive: cleaning up: {ex.Message}"); }
-            });
-
         // What this PC can do. An older host answers 404: the phone then hides the commands.
         app.MapGet("/api/archive", async () =>
         {
@@ -120,11 +124,12 @@ public sealed partial class HostServer
     {
         Log.Info($"archive: {job.Kind} {job.Name}: {job.State}, {job.Items} file(s), {job.Notes.Count} note(s){(job.Result != null ? " -> " + job.Result : "")}{(job.Error != null ? ": " + job.Error : "")}");
         if (job.State == ArchiveJob.Done && job.Result != null) _chatRunner.NoteUserFile(job.Result);
-        if (job.State == ArchiveJob.Cancelled || job.Owner == null || job.Ended - job.Started < ArchiveNotifyAfter) return;
+        if (job.State == ArchiveJob.Cancelled || job.Owner == null || (job.Ended - job.Started < ArchiveNotifyAfter && job.Code != ArchiveException.Interrupted)) return;
         var what = job.Kind == ArchiveJob.Compress ? "압축" : "압축 풀기";
         _events.Add(new AgentEventDto
         {
             SessionId = ArchiveEventPrefix + job.Id, Title = job.Name, Cwd = job.Dir, State = AgentStates.Done, DeviceId = job.Owner,
+            Failed = job.State == ArchiveJob.Failed ? true : null,
             Preview = job.State == ArchiveJob.Failed ? $"{what} 실패: {job.Error}"
                 : $"{what} 완료 · 파일 {job.Items}개" + (job.Notes.Count > 0 ? $" · 확인할 항목 {job.Notes.Count}개" : ""),
             Time = Ids.IsoNow(),

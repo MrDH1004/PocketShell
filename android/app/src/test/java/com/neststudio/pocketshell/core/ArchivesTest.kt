@@ -59,4 +59,11 @@ class ArchivesTest {
         assertEquals("w", ArchiveNames.suggest("C:\\w", listOf("a", "b"), null))
         assertEquals("C", ArchiveNames.suggest("C:\\", listOf("a", "b"), null))
     }
+
+    @Test
+    fun aFailedJobsEventSaysSo() {
+        fun failed(extra: String) = AgentEvents.parse("""{"epoch":"e","seq":1,"events":[{"seq":1,"sessionId":"arc-1","title":"a.zip","state":"done"$extra}]}""").events.single().failed
+        assertTrue(failed(""","failed":true"""))
+        assertFalse(failed(""))
+    }
 }

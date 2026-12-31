@@ -6,7 +6,9 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.neststudio.pocketshell.R
+import com.neststudio.pocketshell.core.FileCategory
 import com.neststudio.pocketshell.core.FileEntry
+import com.neststudio.pocketshell.core.FileKinds
 import com.neststudio.pocketshell.core.LinkHistory
 import com.neststudio.pocketshell.core.LinkTarget
 import com.neststudio.pocketshell.core.LinkTargets
@@ -49,10 +51,10 @@ object PcLinks {
             if (activity.isFinishing) return@launch
             when {
                 ask -> WebLinks.menu(activity, found?.file?.path ?: link.url) {
-                    if (found?.entry != null) show(activity, found) else open(activity, api, link, folders = folders)
+                    if (found?.entry != null) activity.lifecycleScope.launch { show(activity, api, found) } else open(activity, api, link, folders = folders)
                 }
                 found?.file == null -> Toast.makeText(activity, R.string.files_no_folder, Toast.LENGTH_LONG).show()
-                found.entry != null -> show(activity, found)
+                found.entry != null -> show(activity, api, found)
                 found.error != null -> Toast.makeText(activity, ErrorText.of(activity, R.string.term_link_failed, found.error), Toast.LENGTH_LONG).show()
                 else -> missing(activity, found.file.path)
             }
@@ -113,11 +115,22 @@ object PcLinks {
         Result.failure(e)
     }
 
-    private fun show(activity: AppCompatActivity, found: Found) {
+    private suspend fun show(activity: AppCompatActivity, api: ApiClient, found: Found) {
         val path = found.file!!.path
         val entry = found.entry!!
         if (entry.dir) activity.startActivity(FileBrowserActivity.intent(activity, path, entry.name))
-        else FileViewerActivity.open(activity, PcPath.child(PcPath.parentOrTop(path), entry.name), entry.name, entry.size, found.file.line ?: 0, entry.modified)
+        else if (FileKinds.category(entry) == FileCategory.ARCHIVE && opensArchive(api, entry.name)) {
+            if (!activity.isFinishing) activity.startActivity(ArchiveActivity.linkIntent(activity, PcPath.child(PcPath.parentOrTop(path), entry.name)))
+        } else FileViewerActivity.open(activity, PcPath.child(PcPath.parentOrTop(path), entry.name), entry.name, entry.size, found.file.line ?: 0, entry.modified)
+    }
+
+    /** False on an older PC, for a kind it does not read, and when it does not answer: the viewer offers 다른 앱으로 열기. */
+    private suspend fun opensArchive(api: ApiClient, name: String): Boolean = try {
+        api.archiveSupport()?.canExtract(name) == true
+    } catch (e: IOException) {
+        false
+    } catch (e: org.json.JSONException) {
+        false
     }
 
     private fun missing(activity: AppCompatActivity, path: String) {

@@ -268,6 +268,7 @@ public sealed partial class HostServer : IDisposable
                 _app = app;
                 if (_stopRequested) app.Lifetime.StopApplication(); // stop arrived while the listeners were starting
                 StartDiscovery();
+                _ = Task.Run(RecoverArchives);
                 Log.Info($"{Brand.Name} {Version} serving https/wss on port {_port}: {string.Join(", ", _binds)}");
                 await app.WaitForShutdownAsync();
                 StopDiscovery();

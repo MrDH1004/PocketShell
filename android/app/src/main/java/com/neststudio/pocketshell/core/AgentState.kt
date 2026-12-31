@@ -92,6 +92,8 @@ data class AgentEvent(
     val preview: String? = null,
     /** The session's folder (hosts from 0.2.85; "" before). */
     val cwd: String = "",
+    /** An archive job ("arc-…") that failed or was interrupted. */
+    val failed: Boolean = false,
 ) {
     /** Notification name: the project folder like the session list, else the title. */
     val displayTitle: String get() = SessionInfo.projectName(cwd) ?: title.ifBlank { sessionId }
@@ -118,6 +120,7 @@ data class AgentEvents(val epoch: String, val seq: Long, val events: List<AgentE
                     prompt = AgentPrompt.fromJson(e.optJSONObject("prompt")),
                     preview = if (e.isNull("preview")) null else e.optString("preview").ifBlank { null },
                     cwd = e.optString("cwd", ""),
+                    failed = e.optBoolean("failed"),
                 )
             }
             return AgentEvents(o.optString("epoch", ""), o.optLong("seq", 0), events)

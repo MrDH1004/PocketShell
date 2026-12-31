@@ -6,7 +6,7 @@ namespace Pkshell.Core.Files.Archives;
 /// <summary>An archive job or listing that cannot go on; the message is shown on the phone as it is.</summary>
 public sealed class ArchiveException(string code, string message, Exception? inner = null) : Exception(message, inner)
 {
-    public const string Encrypted = "encrypted", Damaged = "damaged", Unsafe = "unsafe", Unsupported = "unsupported", Space = "space", Failed = "failed";
+    public const string Encrypted = "encrypted", Damaged = "damaged", Unsafe = "unsafe", Unsupported = "unsupported", Space = "space", Failed = "failed", Interrupted = "interrupted";
 
     public string Code { get; } = code;
 }
@@ -18,6 +18,10 @@ public sealed class ArchiveNotes
     private readonly List<string> _list = [];
 
     public int Count { get; private set; }
+
+    public ArchiveNotes() { }
+
+    internal ArchiveNotes(IEnumerable<string> kept, int count) => (_list, Count) = ([.. kept], count);
 
     public void Add(string note)
     {
@@ -241,9 +245,8 @@ internal sealed class Staging : IDisposable
     }
 
     /// <summary>Deletes what earlier runs left. A folder on a drive that is not there now stays listed.</summary>
-    public static int CleanLeftovers(string ledger)
+    public static int CleanLeftovers(string ledger, List<string> left)
     {
-        var left = ReadLedger(ledger);
         var done = left.Where(p => !IsStaging(p) || (Directory.Exists(System.IO.Path.GetPathRoot(p)) && Remove(p))).ToList();
         if (done.Count > 0) Edit(ledger, l => l.RemoveAll(done.Contains));
         return done.Count;
@@ -274,7 +277,7 @@ internal sealed class Staging : IDisposable
         }
     }
 
-    private static List<string> ReadLedger(string ledger)
+    public static List<string> ReadLedger(string ledger)
     {
         lock (Gate) return File.Exists(ledger) ? [.. File.ReadAllLines(ledger).Where(l => l.Length > 0)] : [];
     }

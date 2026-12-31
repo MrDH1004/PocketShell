@@ -203,7 +203,7 @@ class AgentWatchService : Service() {
         val quiet = prefs.quietNow()
         val b = NotificationCompat.Builder(this, if (quiet) CHANNEL_QUIET else CHANNEL_AGENT)
             .setSmallIcon(R.drawable.ic_notify)
-            .setContentTitle(getString(if (waiting) R.string.notify_waiting_title else R.string.notify_done_title, name))
+            .setContentTitle(getString(if (waiting) R.string.notify_waiting_title else if (e.failed) R.string.notify_failed_title else R.string.notify_done_title, name))
             .setContentText(text.lineSequence().firstOrNull().orEmpty())
             .setSubText(p.displayName)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)

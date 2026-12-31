@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text.Json;
 using Pkshell.Core.Util;
 
 namespace Pkshell.Core.Files.Archives;
@@ -26,6 +27,18 @@ public sealed class ArchiveJob
         Token = _cts.Token;
     }
 
+    /// <summary>A job of an earlier run of the host. One that was not over then never will be.</summary>
+    internal ArchiveJob(SavedJob saved) : this(saved.View.Kind, saved.View.Name, saved.View.Dir, saved.Owner, CancellationToken.None)
+    {
+        var v = saved.View;
+        (Id, Started, Told, State, Phase, Result, Error, Code) = (v.Id, saved.Started, saved.Told, v.State, v.Phase, v.Result, v.Error, v.Code);
+        (Bytes, Total, Items, Notes) = (v.Done, v.Total, v.Items, new ArchiveNotes(v.Notes, v.NoteCount));
+        if (saved.Ended == null) Interrupt();
+        Ended = saved.Ended ?? DateTime.UtcNow;
+    }
+
+    internal void Interrupt() => (State, Error, Code) = (Failed, "작업 중에 PC의 PocketShell이 종료되어 중단됨", ArchiveException.Interrupted);
+
     public string Id { get; } = Guid.NewGuid().ToString("N");
     public string Kind { get; }
     /// <summary>The archive's name.</summary>
@@ -43,6 +56,10 @@ public sealed class ArchiveJob
     public string? Error { get; internal set; }
     public string? Code { get; internal set; }
     public ArchiveNotes Notes { get; } = new();
+    /// <summary>Its end was announced (the "ended" callback ran).</summary>
+    internal bool Told { get; set; }
+    /// <summary>Stopped by the user, not by the host going away.</summary>
+    internal bool ByUser { get; private set; }
     public bool IsOver => Ended != null;
 
     /// <summary>Bytes to go through, 0 when unknown.</summary>
@@ -52,14 +69,22 @@ public sealed class ArchiveJob
     internal CancellationToken Token { get; }
     internal string? Ledger { get; init; }
 
-    internal void Cancel() => _cts.Cancel();
+    internal void Cancel()
+    {
+        ByUser = true;
+        _cts.Cancel();
+    }
 
     public ArchiveJobView View() => new(Id, Kind, Name, Dir, State, Phase, Bytes, Total, Items, Result, Error, Code, Notes.ToList(), Notes.Count);
 }
 
+/// <summary>A job as archive-jobs.json keeps it.</summary>
+internal sealed record SavedJob(ArchiveJobView View, string? Owner, DateTime Started, DateTime? Ended, bool Told);
+
 /// <summary>
 /// Compressions and extractions on the PC, independent of the phone's connection: <see cref="Parallel"/> at a time, the
-/// others wait. A finished job is kept until its phone has shown it (<see cref="Remove"/>) or for <see cref="Keep"/>.
+/// others wait. A finished job is kept until its phone has shown it (<see cref="Remove"/>) or for <see cref="Keep"/>,
+/// also over a restart of the host: a job that a restart cut off is told as interrupted, not lost.
 /// </summary>
 public sealed class ArchiveJobs : IDisposable
 {
@@ -71,6 +96,9 @@ public sealed class ArchiveJobs : IDisposable
     private readonly ConcurrentDictionary<string, Task> _tasks = new();
     private readonly SemaphoreSlim _slots = new(Parallel, Parallel);
     private readonly string _ledger;
+    private readonly List<string> _left;
+    private readonly string _file;
+    private readonly object _saving = new();
     private readonly Action<ArchiveJob> _ended;
     private CancellationTokenSource _stop = new();
 
@@ -79,7 +107,15 @@ public sealed class ArchiveJobs : IDisposable
     public ArchiveJobs(string home, Action<ArchiveJob>? ended = null)
     {
         _ledger = Path.Combine(home, "archive-staging.txt");
+        _left = Staging.ReadLedger(_ledger);
+        _file = Path.Combine(home, "archive-jobs.json");
         _ended = ended ?? (_ => { });
+        try
+        {
+            if (File.Exists(_file))
+                foreach (var s in JsonSerializer.Deserialize<List<SavedJob>>(File.ReadAllText(_file), Json.Options) ?? []) _jobs[s.View.Id] = new ArchiveJob(s);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or NullReferenceException) { Log.Warn($"archive: {_file}: {ex.Message}"); }
     }
 
     /// <summary>File endings this PC can extract, and the formats it can make.</summary>
@@ -102,8 +138,33 @@ public sealed class ArchiveJobs : IDisposable
 
     public List<string> ActiveNames => [.. _jobs.Values.Where(j => !j.IsOver).Select(j => j.Name)];
 
-    /// <summary>Removes what a killed host left half-written.</summary>
-    public int CleanLeftovers() => Staging.CleanLeftovers(_ledger);
+    /// <summary>Removes what a killed host left half-written (as noted when this one started: never a job of this run).</summary>
+    public int CleanLeftovers() => Staging.CleanLeftovers(_ledger, _left);
+
+    /// <summary>Announces the jobs that the end of a host cut off.</summary>
+    public void TellInterrupted()
+    {
+        foreach (var job in _jobs.Values.Where(j => j is { IsOver: true, Told: false, Code: ArchiveException.Interrupted }).ToList()) Tell(job);
+    }
+
+    private void Tell(ArchiveJob job)
+    {
+        job.Told = true;
+        Save();
+        _ended(job);
+    }
+
+    private void Save()
+    {
+        lock (_saving)
+        {
+            try
+            {
+                AtomicFile.WriteAllText(_file, JsonSerializer.Serialize(_jobs.Values.Select(j => new SavedJob(j.View(), j.Owner, j.Started, j.Ended, j.Told)).ToList(), Json.Options));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Warn($"archive: {_file}: {ex.Message}"); }
+        }
+    }
 
     /// <summary>The device's own jobs, oldest first.</summary>
     public List<ArchiveJob> List(string? owner)
@@ -116,7 +177,11 @@ public sealed class ArchiveJobs : IDisposable
     public bool Remove(string id, string? owner)
     {
         if (!_jobs.TryGetValue(id, out var job) || job.Owner != owner) return false;
-        if (job.IsOver) _jobs.TryRemove(id, out _);
+        if (job.IsOver)
+        {
+            _jobs.TryRemove(id, out _);
+            Save();
+        }
         else job.Cancel();
         return true;
     }
@@ -133,6 +198,7 @@ public sealed class ArchiveJobs : IDisposable
         if (Active >= Parallel + MaxWaiting) throw new ArchiveException(ArchiveException.Failed, "기다리는 압축 작업이 너무 많음");
         var job = new ArchiveJob(kind, name, dir, owner, _stop.Token) { Ledger = _ledger };
         _jobs[job.Id] = job;
+        Save();
         _tasks[job.Id] = Task.Factory.StartNew(() => Run(job, work), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         return job;
     }
@@ -155,6 +221,11 @@ public sealed class ArchiveJobs : IDisposable
         {
             if (ex is not OperationCanceledException) Log.Info($"archive: cancelled {job.Name} ({ex.Message})");
             state = ArchiveJob.Cancelled;
+            if (!job.ByUser)
+            {
+                job.Interrupt();
+                state = job.State;
+            }
         }
         catch (ArchiveException ex)
         {
@@ -167,8 +238,9 @@ public sealed class ArchiveJobs : IDisposable
         }
         job.State = state;
         job.Ended = DateTime.UtcNow;
+        if (job.Code == ArchiveException.Interrupted) Save(); // announced by the next start: this one is going away
+        else Tell(job);
         _tasks.TryRemove(job.Id, out _);
-        _ended(job);
     }
 
     /// <summary>Cancels everything and waits until the half-written files are gone.</summary>

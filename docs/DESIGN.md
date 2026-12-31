@@ -396,8 +396,8 @@ Claude 챗만. 세션(터미널)의 권한·빠른 승인·목록과는 따로�
 - `GET /api/archive/list?path=` → `{path, format, files, folders, size, packedSize, entries:[{name, dir, size}](앞 3,000개), more, partial, problem}`. TAR.GZ는 목차가 없어 다 읽어야 하므로 20초에서 멈추고 `partial`. `problem` = 풀지 않을 이유. 열 수 없으면 422 `{error, code}`.
 - `POST /api/archive/compress {paths, dest, name, format}`, `POST /api/archive/extract {path, dest, conflict?}` → 작업. `conflict`가 없으면 dest 안의 새 폴더(이름 = 압축 파일 이름, 안에 폴더 하나뿐이면 그 폴더), `rename`·`skip`·`overwrite`면 dest에 바로.
 - `GET /api/archive/jobs` → 그 기기가 시작한 작업 `{id, kind, name, dir, state:queued|running|done|failed|cancelled, phase:preparing|working|finishing, done, total, items, result, error, code, notes(앞 200개), noteCount}`. `DELETE /api/archive/jobs/{id}`: 진행 중이면 취소, 끝났으면 목록에서 뺀다(폰이 결과를 보여 준 뒤).
-- 작업(`ArchiveJobs`)은 폰 연결과 무관. 동시에 2개, 나머지는 대기(최대 20개). 끝난 작업은 24시간 보관. 진행 = 읽은(압축)·쓴(풀기) 바이트, TAR·TAR.GZ 풀기는 압축 파일에서 읽은 위치.
-- 10초 넘게 걸린 작업의 끝은 `/api/events`에 `sessionId "arc-<id>"`, 요청에 `archives=1`이 있고 시작한 기기일 때만.
+- 작업(`ArchiveJobs`)은 폰 연결과 무관. 동시에 2개, 나머지는 대기(최대 20개). 끝난 작업은 폰이 보여 줄 때까지 24시간 보관. 목록은 `archive-jobs.json`에 두어 호스트를 다시 시작해도 남고, 그때 진행 중이던 작업은 `failed` + `code "interrupted"`로 바뀌어 새 호스트가 알린다(강제 업데이트로 멈춘 작업도 같음). 남은 조각 정리는 포트를 잡은 뒤에만: 실수로 띄운 두 번째 호스트가 실행 중인 작업을 건드리지 않게. 진행 = 읽은(압축)·쓴(풀기) 바이트, TAR·TAR.GZ 풀기는 압축 파일에서 읽은 위치.
+- 10초 넘게 걸린 작업의 끝은 `/api/events`에 `sessionId "arc-<id>"`, 요청에 `archives=1`이 있고 시작한 기기일 때만. 실패·중단이면 `failed: true`(알림 제목 "작업 실패").
 - 업데이트: 작업 중이면 실행 중 세션처럼 기다리거나 거절(409)하고, 강제면 작업을 취소하고 정리한 뒤 교체한다.
 
 ### 18.2 쓰기와 안전 규칙
@@ -409,9 +409,9 @@ Claude 챗만. 세션(터미널)의 권한·빠른 승인·목록과는 따로�
 - 기존 폴더에 풀 때 그 안의 링크 폴더는 따라 쓰지 않는다.
 - 압축: 정션·심볼릭 링크 제외, 잠긴 파일 제외 — 둘 다 결과에 이름을 알린다. 읽는 도중 오류는 전체 실패. 빈 폴더 유지.
 - 인터넷에서 받은 표시(Zone.Identifier 3·4)는 푼 파일에도 붙인다.
-- 한계: 암호, 분할 압축, TAR.XZ·BZ2·ZST는 지원하지 않음. 작업 목록은 메모리에만 있어, 호스트가 강제 종료되면 진행 중이던 작업은 결과 안내 없이 사라진다(남은 조각은 지움). 7z·RAR 안에 PC의 ANSI 코드 페이지에 없는 글자(한국어 Windows에서 이모지)가 있으면 tar.exe가 멈추므로 이유를 알리고 거절하고, 압축은 ZIP을 권한다. 7z 목록은 악센트 글자가 비슷한 글자로 보일 수 있다(푼 이름은 정확함).
+- 한계: 암호, 분할 압축, TAR.XZ·BZ2·ZST는 지원하지 않음. 7z·RAR 안에 PC의 ANSI 코드 페이지에 없는 글자(한국어 Windows에서 이모지)가 있으면 tar.exe가 멈추므로 이유를 알리고 거절하고, 압축은 ZIP을 권한다. 7z 목록은 악센트 글자가 비슷한 글자로 보일 수 있다(푼 이름은 정확함).
 
 ### 18.3 폰
-- 탐색기: 선택 모드 ⋮와 항목 메뉴의 "압축"(이름·형식), 압축 파일을 누르면 `ArchiveActivity`(목록, 압축 풀기, 다운로드). 진행은 탐색기 아래 `ArchiveJobsBar`(줄마다 취소, 최대 3줄), 화면을 떠났다 돌아오면 끝난 결과를 보여 준다. 빠지거나 바뀐 항목은 대화상자.
+- 탐색기: 선택 모드 ⋮와 항목 메뉴의 "압축"(이름·형식), 압축 파일을 누르면 `ArchiveActivity`(목록, 압축 풀기, 다운로드). 터미널·챗의 압축 파일 경로를 눌러도 같은 화면이 열리고(`PcLinks`), 풀기를 시작하면 그 폴더의 PC 탐색기로 간다. PC가 기능이 없거나 못 읽는 형식이면 전처럼 파일 보기의 "다른 앱으로 열기". 진행은 탐색기 아래 `ArchiveJobsBar`(줄마다 취소, 최대 3줄), 화면을 떠났다 돌아오면 끝난 결과를 보여 준다. 빠지거나 바뀐 항목은 대화상자.
 - 알림을 누르면 PC 탐색기가 결과 폴더에서 열린다. 탐색기가 보이는 동안은 알림 없음.
 - 확인: `ArchiveTests`, `ArchivesTest`, 개발 호스트에 `qa/archive_check.py <포트> <데이터 폴더> <빈 작업 폴더> [MB] [파일 수]`.
