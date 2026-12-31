@@ -178,7 +178,7 @@ public static class Program
         e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
 
     private static readonly string[] ListHeader = { "KIND", "ID", "TITLE", "SHELL", "CWD", "STATE", "LAST ACTIVITY" };
-    private static readonly string[] DevicesHeader = { "ID", "NAME", "CREATED", "REVOKED" };
+    private static readonly string[] DevicesHeader = { "ID", "NAME", "CREATED", "REVOKED", "CONNECTED", "LAST SEEN" };
 
     private static async Task<int> ListCmd(ApiClient api)
     {
@@ -346,8 +346,13 @@ public static class Program
     {
         var r = await api.SendAsync(HttpMethod.Get, "api/devices");
         var rows = new List<string[]> { DevicesHeader };
-        foreach (var d in r.GetProperty("devices").EnumerateArray())
-            rows.Add(new[] { Str(d, "id"), Str(d, "name"), Str(d, "createdAt"), d.GetProperty("revoked").GetBoolean() ? "yes" : "no" });
+        foreach (var d in Pkshell.Core.Auth.DeviceList.Order(Pkshell.Core.Auth.DeviceList.Parse(r)))
+            rows.Add(new[]
+            {
+                d.Id, d.Name + (d.Guest ? " (guest)" : ""), Local(d.Created), d.Revoked ? "yes" : "no", d.Connected ? "yes" : "no",
+                d.Connected ? "now" : d.LastSeen == null ? "unknown" : Local(d.LastSeen),
+            });
+        static string Local(DateTimeOffset? t) => t?.ToLocalTime().ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture) ?? "";
         PrintTable(rows);
         return 0;
     }

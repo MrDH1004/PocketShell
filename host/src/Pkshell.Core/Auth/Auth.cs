@@ -22,6 +22,9 @@ public sealed class DeviceRecord
     /// <summary>Guest only: the shared session's name when it was shared (shown in lists).</summary>
     public string? SessionTitle { get; set; }
 
+    /// <summary>Last request or connection (ISO UTC); null = none since the host records it (0.2.230). Written to disk now and then.</summary>
+    public string? LastSeenAt { get; set; }
+
     public bool IsGuest => SessionId != null;
 
     /// <summary>Not revoked and, for a guest, not past its end.</summary>
@@ -37,6 +40,8 @@ public sealed class DeviceStore
     private readonly object _gate = new();
     private readonly Func<DateTimeOffset> _clock;
     private List<DeviceRecord> _devices;
+    /// <summary>A <see cref="DeviceRecord.LastSeenAt"/> changed since the last write.</summary>
+    private bool _seenDirty;
 
     public DeviceStore(string? path, Func<DateTimeOffset>? clock = null)
     {
@@ -129,6 +134,29 @@ public sealed class DeviceStore
         return ended;
     }
 
+    /// <summary>The device is here now. Kept in memory; <see cref="FlushSeen"/> writes it.</summary>
+    public void Touch(string id)
+    {
+        lock (_gate)
+        {
+            var d = _devices.FirstOrDefault(x => x.Id == id);
+            if (d == null) return;
+            d.LastSeenAt = Ids.IsoUtc(_clock());
+            _seenDirty = true;
+        }
+    }
+
+    /// <summary>Writes the last-seen times if any changed. Returns whether it wrote.</summary>
+    public bool FlushSeen()
+    {
+        lock (_gate)
+        {
+            if (!_seenDirty) return false;
+            Save();
+            return true;
+        }
+    }
+
     public bool Revoke(string id)
     {
         lock (_gate)
@@ -171,12 +199,14 @@ public sealed class DeviceStore
     {
         if (_path == null) return;
         AtomicFile.WriteAllText(_path, JsonSerializer.Serialize(_devices, Json.Indented));
+        _seenDirty = false;
     }
 
     private static DeviceRecord Copy(DeviceRecord d) => new()
     {
         Id = d.Id, Name = d.Name, TokenSha256 = d.TokenSha256, CreatedAt = d.CreatedAt, Revoked = d.Revoked,
         SessionId = d.SessionId, ReadOnly = d.ReadOnly, ExpiresAt = d.ExpiresAt, SessionTitle = d.SessionTitle,
+        LastSeenAt = d.LastSeenAt,
     };
 }
 

@@ -154,6 +154,10 @@
             android:windowSoftInputMode="adjustResize" />
 
         <activity
+            android:name=".ui.DevicesActivity"
+            android:exported="false" />
+
+        <activity
             android:name=".ui.ScheduleActivity"
             android:exported="false" />
 

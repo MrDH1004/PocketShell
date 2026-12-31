@@ -129,6 +129,9 @@ public class ShareTests
     [InlineData("GET", "/ws/screen", false, false)]
     [InlineData("GET", "/ws/screen", true, false)]
     [InlineData("GET", "/api/devices", false, false)]
+    [InlineData("GET", "/api/devices", true, false)]
+    [InlineData("DELETE", "/api/devices/d1", false, false)]
+    [InlineData("DELETE", "/api/devices/d1", true, false)]
     [InlineData("POST", "/api/recents/check", false, false)] // 최근 정리: owner devices only
     [InlineData("POST", "/api/folders/check", false, false)]
     [InlineData("POST", "/api/folders/delete", false, false)]

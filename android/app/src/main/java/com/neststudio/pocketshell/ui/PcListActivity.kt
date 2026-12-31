@@ -173,15 +173,15 @@ class PcListActivity : AppCompatActivity() {
     }
 
     private fun showActions(p: Pairing) {
+        val actions = listOfNotNull<Pair<Int, () -> Unit>>(
+            if (p.share == null) R.string.devices_title to { startActivity(DevicesActivity.intent(this, p.id)) } else null,
+            R.string.pcs_actions_alias to { editAlias(p) },
+            R.string.pcs_actions_hosts to { editHosts(p) },
+            R.string.pcs_actions_remove to { confirmRemove(p) },
+        )
         AlertDialog.Builder(this)
             .setTitle(p.displayName)
-            .setItems(arrayOf(getString(R.string.pcs_actions_alias), getString(R.string.pcs_actions_hosts), getString(R.string.pcs_actions_remove))) { _, which ->
-                when (which) {
-                    0 -> editAlias(p)
-                    1 -> editHosts(p)
-                    else -> confirmRemove(p)
-                }
-            }
+            .setItems(actions.map { getString(it.first) }.toTypedArray()) { _, which -> actions[which].second() }
             .show()
     }
 

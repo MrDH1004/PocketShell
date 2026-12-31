@@ -593,6 +593,9 @@ class ApiClient(
         }
     }
 
+    /** Raw `GET /api/devices` JSON ([com.neststudio.pocketshell.core.DeviceList]). */
+    suspend fun devices(): String = request("GET", "/api/devices")
+
     /** Raw `GET /api/info` JSON (`{name, version, fp, port, hosts, update?}`). */
     suspend fun info(): String = request("GET", "/api/info")
 

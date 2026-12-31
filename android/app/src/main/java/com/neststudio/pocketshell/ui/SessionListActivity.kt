@@ -136,12 +136,13 @@ class SessionListActivity : AppCompatActivity() {
         toolbar.menu.add(0, MENU_REFRESH, 0, R.string.refresh)
         toolbar.menu.add(0, MENU_PC_SCREEN, 0, R.string.pc_screen)
         toolbar.menu.add(0, MENU_SCHEDULES, 0, R.string.schedules_title)
+        toolbar.menu.add(0, MENU_DEVICES, 0, R.string.devices_title)
         toolbar.menu.add(0, MENU_SHOW_HIDDEN, 0, R.string.show_hidden).setCheckable(true).setChecked(UiPrefs(this).showHidden)
         toolbar.menu.add(0, MENU_SETTINGS, 1, R.string.settings_title)
         appUpdate.addMenuItems(toolbar.menu, 1)
         toolbar.menu.add(0, MENU_UNPAIR, 2, R.string.unpair)
         if (BuildConfig.DEBUG) toolbar.menu.add(0, MENU_DEBUG_UPDATE_URL, 5, R.string.update_debug_url)
-        if (guest != null) listOf(MENU_MODE, MENU_PC_BROWSER, MENU_WEB, MENU_PC_SCREEN, MENU_SCHEDULES, MENU_SHOW_HIDDEN).forEach { toolbar.menu.removeItem(it) }
+        if (guest != null) listOf(MENU_MODE, MENU_PC_BROWSER, MENU_WEB, MENU_PC_SCREEN, MENU_SCHEDULES, MENU_DEVICES, MENU_SHOW_HIDDEN).forEach { toolbar.menu.removeItem(it) }
         toolbar.setOnMenuItemClickListener {
             if (appUpdate.onMenuItem(it) || cleaner?.onMenuItem(it) == true) return@setOnMenuItemClickListener true
             when (it.itemId) {
@@ -150,6 +151,7 @@ class SessionListActivity : AppCompatActivity() {
                 MENU_WEB -> startActivity(WebActivity.intent(this))
                 MENU_PC_SCREEN -> startActivity(ScreenActivity.intent(this))
                 MENU_SCHEDULES -> startActivity(ScheduleActivity.intent(this))
+                MENU_DEVICES -> app.pairing()?.let { p -> startActivity(DevicesActivity.intent(this, p.id)) }
                 MENU_REFRESH -> refresh()
                 MENU_SHOW_HIDDEN -> {
                     it.isChecked = !it.isChecked
@@ -1032,6 +1034,7 @@ class SessionListActivity : AppCompatActivity() {
         const val MENU_SCHEDULES = 10
         const val MENU_MODE = 11
         const val MENU_SHOW_HIDDEN = 12
+        const val MENU_DEVICES = 13
         const val HOST_RESTART_WAIT_MS = 5000L
         const val AUTO_REFRESH_MS = 5000L
         const val LOAD_REFRESH_MS = 2000L

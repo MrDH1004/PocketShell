@@ -102,7 +102,7 @@ internal sealed class TrayApp : ApplicationContext
         menu.Items.AddRange(new ToolStripItem[]
         {
             _status, _remoteStop, new ToolStripSeparator(),
-            pair, new ToolStripMenuItem("프로젝트 폴더…", null, (_, _) => ShowProjects()), _updateNow, new ToolStripSeparator(),
+            pair, new ToolStripMenuItem("연결된 기기…", null, (_, _) => ShowDevices()), new ToolStripMenuItem("프로젝트 폴더…", null, (_, _) => ShowProjects()), _updateNow, new ToolStripSeparator(),
             _serverToggle, settings, help, new ToolStripSeparator(),
             new ToolStripMenuItem("종료 (서버도 중지)", null, async (_, _) => await ExitAsync()),
         });
@@ -361,6 +361,26 @@ internal sealed class TrayApp : ApplicationContext
         _pinForm.FormClosed += (_, _) => _pinForm = null;
         _pinForm.Show();
         _pinForm.Activate();
+    }
+
+    private DevicesForm? _devicesForm;
+
+    private void ShowDevices()
+    {
+        if (!_server.IsRunning)
+        {
+            _icon.ShowBalloonTip(3000, Brand.Name, "서버가 중지되어 있습니다. 먼저 서버를 시작하세요.", ToolTipIcon.Warning);
+            return;
+        }
+        if (_devicesForm is { IsDisposed: false })
+        {
+            _devicesForm.Activate();
+            return;
+        }
+        _devicesForm = new DevicesForm(_home, _server.Port);
+        _devicesForm.FormClosed += (_, _) => _devicesForm = null;
+        _devicesForm.Show();
+        _devicesForm.Activate();
     }
 
     private FeedbackForm? _feedbackForm;

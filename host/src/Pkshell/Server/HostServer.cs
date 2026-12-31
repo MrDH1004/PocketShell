@@ -97,6 +97,8 @@ public sealed partial class HostServer : IDisposable
     private readonly IReadOnlyList<string> _serveArgs;
     private readonly int _discoveryPort;
     private readonly ConcurrentDictionary<WsConn, byte> _conns = new();
+    /// <summary>Devices waiting in the event long poll (the phone's notification service), with what ends the wait.</summary>
+    private readonly ConcurrentDictionary<CancellationTokenSource, string> _polls = new();
 
     private SessionManager _sessions = null!;
     private ExternalConsoles _externals = null!;
@@ -275,6 +277,7 @@ public sealed partial class HostServer : IDisposable
                 if (_web != null) await _web.StopAllAsync(); // free the web view ports (an update's new process takes them)
                 _app = null;
                 await app.DisposeAsync();
+                FlushDevicesSeen(); // before a handoff: the new process reads the file
                 if (_stopRequested) break;
                 if (_rebindPending && !_handoffPending)
                 {
@@ -465,10 +468,12 @@ public sealed partial class HostServer : IDisposable
     private async Task WatchGuestsAsync(CancellationToken ct)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(15));
+        int ticks = 0;
         try
         {
             while (await timer.WaitForNextTickAsync(ct))
             {
+                if (++ticks % 20 == 0 && _app != null) FlushDevicesSeen(); // every 5 minutes
                 try { await EndGuestsAsync(_auth.Devices.PruneGuests(sid => !SessionAlive(sid)), "share ended"); }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception)
                 {
@@ -557,9 +562,40 @@ public sealed partial class HostServer : IDisposable
     private async Task EndGuestsAsync(IReadOnlyCollection<string> deviceIds, string reason)
     {
         if (deviceIds.Count == 0) return;
+        int closed = await CutOffAsync(deviceIds, reason);
+        Log.Info($"share: {reason} for {deviceIds.Count} guest(s) (closed {closed} connection(s))");
+    }
+
+    /// <summary>Closes what these devices have open (sockets with 4401, event polls); returns how many.</summary>
+    private async Task<int> CutOffAsync(IReadOnlyCollection<string> deviceIds, string reason)
+    {
+        var polls = _polls.Where(p => deviceIds.Contains(p.Value)).Select(p => p.Key).ToList();
+        foreach (var p in polls)
+        {
+            try { p.Cancel(); }
+            catch (ObjectDisposedException) { /* it has just ended by itself */ }
+        }
         var victims = _conns.Keys.Where(c => c.DeviceId != null && deviceIds.Contains(c.DeviceId)).ToList();
         await Task.WhenAll(victims.Select(c => c.CloseAsync(4401, reason)));
-        Log.Info($"share: {reason} for {deviceIds.Count} guest(s) (closed {victims.Count} connection(s))");
+        return polls.Count + victims.Count;
+    }
+
+    /// <summary>Devices with something open right now: a terminal / screen / web tunnel socket or a waiting event poll.</summary>
+    private HashSet<string> ConnectedDevices()
+    {
+        var ids = _conns.Keys.Where(c => c.DeviceId != null && c.Ws.State == WebSocketState.Open).Select(c => c.DeviceId!).ToHashSet(StringComparer.Ordinal);
+        ids.UnionWith(_polls.Values);
+        return ids;
+    }
+
+    /// <summary>
+    /// Last-seen times to devices.json. Only while serving: during an update handoff the new process owns the file.
+    /// </summary>
+    private void FlushDevicesSeen()
+    {
+        foreach (var id in ConnectedDevices()) _auth.Devices.Touch(id);
+        try { _auth.Devices.FlushSeen(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Warn($"cannot write last-seen times: {ex.Message}"); }
     }
 
     /// <summary>How many people a session is shared with (guests that can connect + open invitations).</summary>
@@ -1014,7 +1050,11 @@ public sealed partial class HostServer : IDisposable
             return;
         }
         ctx.Items["auth"] = auth;
-        await next();
+        if (auth.DeviceId == null) { await next(); return; }
+        _auth.Devices.Touch(auth.DeviceId);
+        if (!isWs) { await next(); return; }
+        try { await next(); }
+        finally { _auth.Devices.Touch(auth.DeviceId); } // it was here until the socket closed
     }
 
     private static AuthResult AuthOf(HttpContext ctx) => (AuthResult)ctx.Items["auth"]!;
@@ -1055,8 +1095,25 @@ public sealed partial class HostServer : IDisposable
                 : e.SessionId.StartsWith(ArchiveEventPrefix, StringComparison.Ordinal) ? archives && e.DeviceId == auth.DeviceId
                 : chats || !e.SessionId.StartsWith(ChatEventPrefix, StringComparison.Ordinal);
             // First call (after < 0): only tell where the log is now, never replay old events.
-            var events = after < 0 ? new List<AgentEventDto>() : await _events.WaitAfterAsync(after, TimeSpan.FromSeconds(wait), ctx.RequestAborted, Want);
-            return Json(new { epoch = _events.Epoch, seq = _events.LastSeq, events });
+            if (after < 0) return Json(new { epoch = _events.Epoch, seq = _events.LastSeq, events = new List<AgentEventDto>() });
+            using var poll = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
+            if (auth.DeviceId != null && wait > 0) _polls[poll] = auth.DeviceId;
+            try
+            {
+                // Revoked between AuthMiddleware and registration: see HandleWs.
+                if (auth.DeviceId != null && !_auth.Devices.IsActive(auth.DeviceId)) return Error(401, "unauthorized");
+                var events = await _events.WaitAfterAsync(after, TimeSpan.FromSeconds(wait), poll.Token, Want);
+                return Json(new { epoch = _events.Epoch, seq = _events.LastSeq, events });
+            }
+            catch (OperationCanceledException) when (!ctx.RequestAborted.IsCancellationRequested)
+            {
+                return Error(401, "unauthorized"); // the device was revoked while waiting
+            }
+            finally
+            {
+                _polls.TryRemove(poll, out _);
+                if (auth.DeviceId != null) _auth.Devices.Touch(auth.DeviceId);
+            }
         });
 
         app.MapGet("/api/update", () => Json(_update.Status));
@@ -1970,9 +2027,20 @@ public sealed partial class HostServer : IDisposable
 
         app.MapGet("/api/devices", (HttpContext ctx) =>
         {
-            if (!AuthOf(ctx).IsLocal) return Error(401, "local token required");
-            var list = _auth.Devices.List().Select(d => new { d.Id, d.Name, d.CreatedAt, d.Revoked }).ToList();
-            return Json(new { devices = list });
+            // Paired devices may look (0.2.230; guests get 403 from AuthMiddleware); cutting one off stays with the PC itself.
+            var self = AuthOf(ctx).DeviceId;
+            var live = ConnectedDevices();
+            var now = Ids.IsoNow();
+            var list = _auth.Devices.List().Select(d =>
+            {
+                bool connected = !d.Revoked && live.Contains(d.Id);
+                return new
+                {
+                    d.Id, d.Name, d.CreatedAt, d.Revoked, connected, lastSeenAt = connected ? now : d.LastSeenAt,
+                    self = d.Id == self, guest = d.IsGuest, d.SessionTitle, d.ExpiresAt,
+                };
+            }).ToList();
+            return Json(new { now, devices = list }); // now: "3분 전" by the PC's clock, not the phone's
         });
 
         app.MapDelete("/api/devices/{id}", async (HttpContext ctx, string id) =>
@@ -1980,9 +2048,8 @@ public sealed partial class HostServer : IDisposable
             if (!AuthOf(ctx).IsLocal) return Error(401, "local token required");
             if (!_auth.Devices.Revoke(id)) return Error(404, "device not found");
             _remote.EndForDevice(id); // before the sockets close: no more input from it from now on
-            var victims = _conns.Keys.Where(c => c.DeviceId == id).ToList();
-            await Task.WhenAll(victims.Select(c => c.CloseAsync(4401, "device revoked")));
-            Log.Info($"device revoked: {id} (closed {victims.Count} connection(s))");
+            int closed = await CutOffAsync([id], "device revoked");
+            Log.Info($"device revoked: {id} (closed {closed} connection(s))");
             return Results.NoContent();
         });
     }
