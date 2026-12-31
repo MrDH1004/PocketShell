@@ -713,9 +713,11 @@ class TerminalActivity : AppCompatActivity() {
         sheet.show()
     }
 
-    /** Opens the file browser at the session's current folder (asked fresh: the shell may have cd'd). */
+    /** Opens the file browser where it was left in this session; the first time at its current folder (asked fresh). */
     private fun openFiles() = withSessionFolder { cwd ->
-        startActivity(FileBrowserActivity.intent(this@TerminalActivity, cwd, titleView.text.toString()))
+        // A PC console's id is its process number, used again by other windows later: its folder tells them apart.
+        val key = if (sessionId.startsWith("ext-")) "$sessionId $cwd" else sessionId
+        startActivity(FileBrowserActivity.sessionIntent(this@TerminalActivity, key, cwd, titleView.text.toString()))
     }
 
     /** The session's project changes (git), for the folder the shell is in now. */

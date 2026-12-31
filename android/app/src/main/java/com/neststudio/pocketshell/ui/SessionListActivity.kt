@@ -146,7 +146,7 @@ class SessionListActivity : AppCompatActivity() {
             if (appUpdate.onMenuItem(it) || cleaner?.onMenuItem(it) == true) return@setOnMenuItemClickListener true
             when (it.itemId) {
                 MENU_MODE -> switchMode(if (tab == TAB_CHATS) TAB_SESSIONS else TAB_CHATS)
-                MENU_PC_BROWSER -> pcBrowser.launch(FileBrowserActivity.pcIntent(this, app.pairing()?.displayName.orEmpty()))
+                MENU_PC_BROWSER -> pcBrowser.launch(FileBrowserActivity.pcBrowserIntent(this, app.pairing()?.displayName.orEmpty()))
                 MENU_WEB -> startActivity(WebActivity.intent(this))
                 MENU_PC_SCREEN -> startActivity(ScreenActivity.intent(this))
                 MENU_SCHEDULES -> startActivity(ScheduleActivity.intent(this))

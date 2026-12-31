@@ -29,10 +29,12 @@ import com.neststudio.pocketshell.core.FileKinds
 import com.neststudio.pocketshell.core.FileOpResult
 import com.neststudio.pocketshell.core.FilePreview
 import com.neststudio.pocketshell.core.FolderHistory
+import com.neststudio.pocketshell.core.FolderPlaces
 import com.neststudio.pocketshell.core.FileSort
 import com.neststudio.pocketshell.core.PcPath
 import com.neststudio.pocketshell.core.ProjectAgent
 import com.neststudio.pocketshell.core.RelativeTime
+import com.neststudio.pocketshell.data.FolderPlacesStore
 import com.neststudio.pocketshell.data.UiPrefs
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import androidx.appcompat.widget.SearchView
@@ -63,6 +65,9 @@ import java.time.Instant
  * parent, back / forward go through visited folders, search filters the folder by name, sort is remembered. Tap a
  * folder to open it, a file to preview it; long-press for the command sheet (open, new session here, view, download,
  * rename, copy, cut, delete, select, copy path/name). Toolbar: upload a phone file here.
+ *
+ * The top arrow closes it from any folder; the phone's back goes back a step (or up). [sessionIntent] and
+ * [pcBrowserIntent] open it where it was left.
  *
  * PC mode ([pcIntent]): starts at "내 PC" (well-known folders and drives, path "") and may go anywhere; a folder can
  * be opened as a new session there (terminal or an AI CLI), handed back to the caller as the result.
@@ -98,6 +103,15 @@ class FileBrowserActivity : AppCompatActivity() {
     /** Selection mode entered from the toolbar: stays on with nothing selected. */
     private var picking = false
     private var pcId = ""
+    private lateinit var list: ListView
+    /** Where this browser's last folder is kept (one per session, one for the whole PC); null = opened at a given folder. */
+    private var rememberKey: String? = null
+    /** The session's own folder; [root] can be another one when the shell moved since the last visit. */
+    private var sessionRoot = ""
+    /** The last visit's place, until it is shown. */
+    private var returning: FolderPlaces.Place? = null
+    /** Folder whose entries are listed now. */
+    private var loaded: String? = null
     private var baseTitle: CharSequence? = null
     private lateinit var pasteBar: View
     private lateinit var pasteText: TextView
@@ -143,7 +157,12 @@ class FileBrowserActivity : AppCompatActivity() {
             return
         }
         api = apiClient
-        current = savedInstanceState?.getString(STATE_PATH)?.takeIf { pcMode || PcPath.inside(it, root) } ?: root
+        rememberKey = intent.getStringExtra(EXTRA_REMEMBER)?.let { "${(application as PkshellApp).pairing()?.id}/$it" }
+        sessionRoot = root
+        val saved = savedInstanceState?.getString(STATE_PATH)
+        if (saved != null) root = savedInstanceState.getString(STATE_ROOT) ?: root
+        current = saved?.takeIf { pcMode || PcPath.inside(it, root) } ?: root
+        if (saved == null) lastPlace()
         history.restore(savedInstanceState?.getStringArrayList(STATE_BACK), savedInstanceState?.getStringArrayList(STATE_FORWARD))
 
         toolbar = findViewById(R.id.toolbar)
@@ -152,7 +171,7 @@ class FileBrowserActivity : AppCompatActivity() {
         baseTitle = toolbar.title
         pcId = (application as PkshellApp).pairing()?.id.orEmpty()
         toolbar.setNavigationIcon(R.drawable.ic_arrow_back)
-        toolbar.setNavigationOnClickListener { if (selecting) clearSelection() else goUpOrFinish() }
+        toolbar.setNavigationOnClickListener { if (selecting) clearSelection() else finish() }
         prefs = UiPrefs(this)
         sort = FileSort.of(prefs.fileSort)
         sortReverse = prefs.fileSortReverse
@@ -183,6 +202,7 @@ class FileBrowserActivity : AppCompatActivity() {
         toolbar.menu.add(0, MENU_NEW_FOLDER, 3, R.string.files_new_folder).setIcon(R.drawable.ic_new_folder)
         toolbar.menu.add(0, MENU_NEW_FILE, 3, R.string.files_new_file).setIcon(R.drawable.ic_add)
         toolbar.menu.add(0, MENU_REFRESH, 4, R.string.refresh)
+        if (rememberKey != null && !pcMode) toolbar.menu.add(0, MENU_HOME, 5, R.string.files_session_folder)
         if (pcMode && !pickFiles) {
             toolbar.menu.add(0, MENU_OPEN_HERE, 0, if (pickOnly) R.string.pc_pick_folder else R.string.pc_open_here).setIcon(R.drawable.ic_new_terminal_here)
                 .setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS)
@@ -209,6 +229,7 @@ class FileBrowserActivity : AppCompatActivity() {
                 MENU_NEW_FOLDER -> newFolder()
                 MENU_NEW_FILE -> newFile()
                 MENU_REFRESH -> load()
+                MENU_HOME -> { if (!PcPath.inside(sessionRoot, root)) root = sessionRoot; open(sessionRoot) }
                 MENU_DOWNLOAD -> downloadSelected()
                 MENU_CHAT -> selectedEntries().filter { !it.dir }.map { pathOf(it) }.let { paths ->
                     clearSelection()
@@ -267,7 +288,7 @@ class FileBrowserActivity : AppCompatActivity() {
                 return v
             }
         }
-        val list = findViewById<ListView>(R.id.list)
+        list = findViewById(R.id.list)
         list.adapter = adapter
         list.setOnItemClickListener { _, _, pos, _ ->
             val e = adapter.getItem(pos) ?: return@setOnItemClickListener
@@ -306,7 +327,37 @@ class FileBrowserActivity : AppCompatActivity() {
         watchNetwork(true)
     }
 
+    /** Starts where this browser was left the last time (its session's, or the PC's). */
+    private fun lastPlace() {
+        val place = rememberKey?.let { FolderPlacesStore(this).get(it) } ?: return
+        if (!pcMode) root = FolderPlaces.rootFor(place, root) ?: return
+        current = place.path
+        returning = place
+    }
+
+    private fun rememberPlace() {
+        val key = rememberKey ?: return
+        if (loaded != current) return // not shown (no connection, or gone): keep the last good one
+        // Search hits are not this folder's list: only the folder is kept.
+        val i = if (query.isEmpty()) list.firstVisiblePosition else 0
+        val name = if (query.isEmpty() && i < adapter.count) adapter.getItem(i)?.name.orEmpty() else ""
+        val offset = if (query.isEmpty()) list.getChildAt(0)?.top ?: 0 else 0
+        FolderPlacesStore(this).put(key, FolderPlaces.Place(current, root, name, i, offset, System.currentTimeMillis()))
+    }
+
+    /** The remembered folder can't be opened any more: the nearest one above it that can, with a note. */
+    private fun remembersGone(): Boolean {
+        val place = returning ?: return false
+        val up = parentOf(current) ?: sessionRoot.takeIf { !PcPath.same(it, current) } ?: return false
+        if (parentOf(current) == null) root = sessionRoot
+        if (current == place.path) Toast.makeText(this, getString(R.string.files_place_gone, PcPath.name(place.path)), Toast.LENGTH_LONG).show()
+        current = up
+        load()
+        return true
+    }
+
     override fun onPause() {
+        if (::list.isInitialized) rememberPlace()
         watchNetwork(false)
         super.onPause()
     }
@@ -332,7 +383,10 @@ class FileBrowserActivity : AppCompatActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        if (::current.isInitialized) outState.putString(STATE_PATH, current)
+        if (::current.isInitialized) {
+            outState.putString(STATE_PATH, current)
+            outState.putString(STATE_ROOT, root)
+        }
         val (b, f) = history.save()
         outState.putStringArrayList(STATE_BACK, b)
         outState.putStringArrayList(STATE_FORWARD, f)
@@ -508,6 +562,7 @@ class FileBrowserActivity : AppCompatActivity() {
     /** Shows [path] without touching the history (back / forward). */
     private fun go(path: String) {
         current = path
+        returning = null
         picking = false
         selected.clear()
         // A name filter is for one folder: going elsewhere with it would hide the new folder's items.
@@ -531,6 +586,7 @@ class FileBrowserActivity : AppCompatActivity() {
         updateNav()
         updateMode()
         swipe.isRefreshing = true
+        val dir = current
         lifecycleScope.launch {
             try {
                 if (atTop) {
@@ -541,8 +597,17 @@ class FileBrowserActivity : AppCompatActivity() {
                     all = api.listFiles(current).entries
                 }
                 loadFailed = false
+                loaded = dir
                 render()
+                returning?.takeIf { dir == current }?.let { p ->
+                    if (dir == p.path) {
+                        val i = (0 until adapter.count).firstOrNull { adapter.getItem(it)?.name == p.top } ?: p.index
+                        list.setSelectionFromTop(i.coerceIn(0, maxOf(0, adapter.count - 1)), p.offset)
+                    }
+                    returning = null
+                }
             } catch (e: ApiException) {
+                if (!(e.code == 404 && e.body.isEmpty()) && e.code in GONE && dir == current && remembersGone()) return@launch
                 val old = if (atTop) R.string.pc_host_old else R.string.files_host_old
                 showMessage(if (e.code == 404 && e.body.isEmpty()) getString(old) else e.message.orEmpty())
             } catch (e: IOException) {
@@ -664,6 +729,7 @@ class FileBrowserActivity : AppCompatActivity() {
         menu.findItem(MENU_SEARCH)?.let { it.isVisible = !selecting || it.isActionViewExpanded }
         menu.findItem(MENU_SORT)?.isVisible = !selecting
         menu.findItem(MENU_REFRESH)?.isVisible = !selecting
+        menu.findItem(MENU_HOME)?.isVisible = !selecting
         menu.findItem(MENU_SELECT)?.isVisible = !selecting && !atTop
         menu.findItem(MENU_UPLOAD)?.isVisible = !selecting && !atTop
         menu.findItem(MENU_NEW_FOLDER)?.isVisible = !selecting && !atTop
@@ -1117,6 +1183,10 @@ class FileBrowserActivity : AppCompatActivity() {
         private const val EXTRA_ROOT = "root"
         private const val EXTRA_TITLE = "title"
         private const val STATE_PATH = "path"
+        private const val STATE_ROOT = "root"
+        private const val EXTRA_REMEMBER = "remember"
+        /** Not there, no access, not readable. */
+        private val GONE = setOf(400, 403, 404)
         private const val STATE_BACK = "back"
         private const val STATE_FORWARD = "forward"
         private const val MENU_UPLOAD = 1
@@ -1138,6 +1208,7 @@ class FileBrowserActivity : AppCompatActivity() {
         private const val MENU_NEW_FILE = 14
         private const val MENU_SELECT = 15
         private const val MENU_CHAT = 16
+        private const val MENU_HOME = 17
         private const val NL = "\n"
         private const val EXTRA_PC = "pc"
         private const val EXTRA_PICK = "pick"
@@ -1148,6 +1219,13 @@ class FileBrowserActivity : AppCompatActivity() {
 
         fun intent(context: Context, root: String, title: String): Intent =
             Intent(context, FileBrowserActivity::class.java).putExtra(EXTRA_ROOT, root).putExtra(EXTRA_TITLE, title)
+
+        /** A session's files: opens where session [id]'s browser was left, the first time at its folder [root]. */
+        fun sessionIntent(context: Context, id: String, root: String, title: String): Intent =
+            intent(context, root, title).putExtra(EXTRA_REMEMBER, id)
+
+        /** [pcIntent], opening where it was left on this PC. */
+        fun pcBrowserIntent(context: Context, title: String): Intent = pcIntent(context, title).putExtra(EXTRA_REMEMBER, "pc")
 
         /** The whole PC from "내 PC"; the result carries [RESULT_PATH] and [RESULT_AGENT] (null = terminal). */
         fun pcIntent(context: Context, title: String): Intent =

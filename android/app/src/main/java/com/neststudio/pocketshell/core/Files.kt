@@ -142,7 +142,7 @@ object PcPath {
     fun inside(path: String, root: String): Boolean =
         same(path, root) || path.startsWith(root.trimEnd('\\') + "\\", ignoreCase = true)
 
-    private fun same(a: String, b: String) = a.trimEnd('\\').equals(b.trimEnd('\\'), ignoreCase = true)
+    fun same(a: String, b: String) = a.trimEnd('\\').equals(b.trimEnd('\\'), ignoreCase = true)
 }
 
 /** How a file is previewed. */
