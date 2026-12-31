@@ -325,7 +325,8 @@
     <string name="arc_waiting">앞 작업을 기다리는 중</string>
     <string name="arc_preparing">파일 확인 중</string>
     <string name="arc_finishing">마무리 중</string>
-    <string name="arc_progress">%1$s / %2$s · 파일 %3$d개</string>
+    <string name="arc_progress">%1$s / %2$s</string>
+    <string name="arc_files">파일 %1$d개</string>
     <string name="arc_more_jobs">%1$s · 외 %2$d개 작업</string>
     <string name="arc_cancelled">%1$s 취소함</string>
     <string name="arc_failed">%1$s 실패</string>

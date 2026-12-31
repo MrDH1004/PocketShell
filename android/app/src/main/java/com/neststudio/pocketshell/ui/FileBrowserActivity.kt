@@ -1284,7 +1284,7 @@ class FileBrowserActivity : AppCompatActivity() {
             Intent(context, FileBrowserActivity::class.java).putExtra(EXTRA_PC, true).putExtra(EXTRA_TITLE, title)
 
         /** The whole PC, to pick a folder: the result carries only [RESULT_PATH]. */
-        fun pickFolderIntent(context: Context, title: String): Intent = pcIntent(context, title).putExtra(EXTRA_PICK, true)
+        fun pickFolderIntent(context: Context, title: String, at: String? = null): Intent = pcIntent(context, title).putExtra(EXTRA_PICK, true).putExtra(EXTRA_AT, at)
 
         /** The whole PC, to pick files: the result carries [RESULT_FILES]. */
         fun pickFilesIntent(context: Context, title: String): Intent = pcIntent(context, title).putExtra(EXTRA_PICK_FILES, true)

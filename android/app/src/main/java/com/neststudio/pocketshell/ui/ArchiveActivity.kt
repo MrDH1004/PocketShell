@@ -127,7 +127,7 @@ class ArchiveActivity : AppCompatActivity() {
     private fun askExtract() {
         if (isFinishing) return
         val pc = (application as PkshellApp).pairing()?.displayName.orEmpty()
-        ArchiveDialogs.extract(this, dest, { pickFolder.launch(FileBrowserActivity.pickFolderIntent(this, pc)) }) { conflict -> start(conflict) }
+        ArchiveDialogs.extract(this, dest, { pickFolder.launch(FileBrowserActivity.pickFolderIntent(this, pc, dest)) }) { conflict -> start(conflict) }
     }
 
     private fun start(conflict: String?) {

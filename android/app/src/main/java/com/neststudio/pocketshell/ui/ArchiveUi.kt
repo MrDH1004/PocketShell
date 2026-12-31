@@ -98,7 +98,8 @@ class ArchiveJobsBar(
         }
         val detail = when {
             j.state == ArchiveJob.QUEUED -> activity.getString(R.string.arc_waiting)
-            permille != null -> activity.getString(R.string.arc_progress, FilePreview.humanSize(j.done), FilePreview.humanSize(j.total), j.items)
+            permille != null -> activity.getString(R.string.arc_progress, FilePreview.humanSize(j.done), FilePreview.humanSize(j.total)) +
+                if (j.items > 0) " · " + activity.getString(R.string.arc_files, j.items) else ""
             j.phase == "finishing" -> activity.getString(R.string.arc_finishing)
             else -> activity.getString(R.string.arc_preparing)
         }
