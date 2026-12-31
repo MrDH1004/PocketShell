@@ -596,6 +596,11 @@ class ApiClient(
     /** Raw `GET /api/devices` JSON ([com.neststudio.pocketshell.core.DeviceList]). */
     suspend fun devices(): String = request("GET", "/api/devices")
 
+    /** Ends a device's access (host 0.2.231+). The caller has asked for the phone's lock first. */
+    suspend fun revokeDevice(id: String) {
+        request("DELETE", "/api/devices/${q(id)}")
+    }
+
     /** Raw `GET /api/info` JSON (`{name, version, fp, port, hosts, update?}`). */
     suspend fun info(): String = request("GET", "/api/info")
 

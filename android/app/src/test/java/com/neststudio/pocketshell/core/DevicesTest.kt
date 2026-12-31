@@ -47,6 +47,8 @@ class DevicesTest {
     fun missingAndNullFields() {
         val l = DeviceList.parse("""{"devices":[{"id":"a","name":"n","createdAt":"x","revoked":false,"sessionTitle":null}]}""", phoneNow)
         assertEquals(phoneNow, l.now)
+        assertEquals(false, l.canRevoke) // host 0.2.230
+        assertEquals(true, DeviceList.parse("""{"canRevoke":true,"devices":[]}""", phoneNow).canRevoke)
         assertEquals(PairedDevice("a", "n", null, false, false, null, false, false, ""), l.devices[0])
         assertEquals("", DeviceList.paired(l.devices[0], seoul))
     }

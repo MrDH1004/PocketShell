@@ -2027,7 +2027,7 @@ public sealed partial class HostServer : IDisposable
 
         app.MapGet("/api/devices", (HttpContext ctx) =>
         {
-            // Paired devices may look (0.2.230; guests get 403 from AuthMiddleware); cutting one off stays with the PC itself.
+            // Paired devices may look (0.2.230; guests get 403 from AuthMiddleware). canRevoke: whether this caller may DELETE.
             var self = AuthOf(ctx).DeviceId;
             var live = ConnectedDevices();
             var now = Ids.IsoNow();
@@ -2040,19 +2040,36 @@ public sealed partial class HostServer : IDisposable
                     self = d.Id == self, guest = d.IsGuest, d.SessionTitle, d.ExpiresAt,
                 };
             }).ToList();
-            return Json(new { now, devices = list }); // now: "3분 전" by the PC's clock, not the phone's
+            return Json(new { now, canRevoke = !FromBrowser(ctx), devices = list }); // now: "3분 전" by the PC's clock, not the phone's
         });
 
         app.MapDelete("/api/devices/{id}", async (HttpContext ctx, string id) =>
         {
-            if (!AuthOf(ctx).IsLocal) return Error(401, "local token required");
-            if (!_auth.Devices.Revoke(id)) return Error(404, "device not found");
+            // This PC, and since 0.2.231 any paired phone: its app asks for the phone's own lock first (DESIGN §2). A browser
+            // cannot ask for that, so it may not. Guests get 403 from AuthMiddleware.
+            var auth = AuthOf(ctx);
+            string Named(string dev) => $"{dev} ({_auth.Devices.List().FirstOrDefault(d => d.Id == dev)?.Name})";
+            var by = auth.DeviceId == null ? "this PC" : "device " + Named(auth.DeviceId);
+            if (!auth.IsLocal && FromBrowser(ctx))
+            {
+                Log.Warn($"device revoke of {id} refused: asked from a browser by {by}");
+                return Error(403, "브라우저에서는 기기를 해제할 수 없습니다. 폰 앱이나 PC에서 해제하세요");
+            }
+            var result = _auth.Devices.Revoke(id, auth.DeviceId);
+            if (result == RevokeResult.NotAllowed) return Error(401, "unauthorized"); // revoked itself a moment ago
+            if (result == RevokeResult.NotFound) return Error(404, "device not found");
             _remote.EndForDevice(id); // before the sockets close: no more input from it from now on
             int closed = await CutOffAsync([id], "device revoked");
-            Log.Info($"device revoked: {id} (closed {closed} connection(s))");
+            Log.Info($"device revoked: {Named(id)} by {by} (closed {closed} connection(s))");
             return Results.NoContent();
         });
     }
+
+    /// <summary>
+    /// A web page asks (browser client): browsers put Origin on every DELETE and Sec-Fetch-Site on every https request, and
+    /// page scripts can neither set nor drop them. The apps send neither.
+    /// </summary>
+    private static bool FromBrowser(HttpContext ctx) => ctx.Request.Headers.ContainsKey("Origin") || ctx.Request.Headers.ContainsKey("Sec-Fetch-Site");
 
     private sealed class ShareRequest
     {

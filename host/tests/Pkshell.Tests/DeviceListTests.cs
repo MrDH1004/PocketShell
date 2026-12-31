@@ -31,6 +31,25 @@ public class DeviceListTests : IDisposable
         Assert.False(File.Exists(File_ + ".tmp"));
     }
 
+    [Fact]
+    public void ADeviceRevokesOnlyWhileItIsPairedItself()
+    {
+        var store = new DeviceStore(File_);
+        var (a, _) = store.Add("A");
+        var (b, _) = store.Add("B");
+        var (guest, _) = store.AddGuest("G", "s1", false, DateTimeOffset.UtcNow.AddHours(1), null);
+        Assert.Equal(RevokeResult.NotAllowed, store.Revoke(a.Id, guest.Id));
+        Assert.Equal(RevokeResult.NotAllowed, store.Revoke(a.Id, "nobody"));
+        Assert.Equal(RevokeResult.NotFound, store.Revoke("nobody", a.Id));
+        Assert.Equal(RevokeResult.Done, store.Revoke(b.Id, a.Id));
+        Assert.Equal(RevokeResult.Done, store.Revoke(b.Id, a.Id)); // already done
+        Assert.Equal(RevokeResult.NotAllowed, store.Revoke(a.Id, b.Id)); // the loser of two at once
+        Assert.True(store.IsActive(a.Id));
+        Assert.Equal(RevokeResult.Done, store.Revoke(a.Id, a.Id)); // itself
+        Assert.Equal(RevokeResult.NotAllowed, store.Revoke(guest.Id, a.Id));
+        Assert.True(store.Revoke(guest.Id)); // the PC
+    }
+
     private sealed class OldRecord
     {
         public string Id { get; set; } = "";

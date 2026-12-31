@@ -32,7 +32,11 @@ docs/
 - 페어링: 휴대폰은 PIN 방식만 사용(12.1절). QR 페어링은 제거됨.
   - code 모드(로컬 도구·QA 전용): `POST /api/pair/start` (local 토큰 필요, 본문 생략 또는 `mode`≠`"pin"`) → `{code, expiresAt}`. code: 일회용, 32바이트 base64url, 5분 만료.
   - `POST /api/pair/claim` (인증 없음) body `{code, deviceName}` → `{deviceId, token}`. 코드 재사용·만료 시 401.
-- `GET /api/devices` — local 토큰과 페어링된 기기(0.2.230+). `DELETE /api/devices/{id}` (revoke) — local 토큰만 허용(폰에서는 볼 수만 있고 해제는 PC에서). 공유 게스트는 둘 다 403.
+- `GET /api/devices` — local 토큰과 페어링된 기기(0.2.230+). `DELETE /api/devices/{id}` (revoke) — local 토큰과 페어링된 기기(0.2.231+, 그 전에는 local 토큰만). 공유 게스트는 둘 다 403, 해지된 기기는 401.
+  - 폰에 연 이유: 사용자 결정(2026-12-31). 잃어버린 폰을 PC 앞이 아니어도 바로 끊을 수 있게 함. 앱은 해제할 때마다 폰의 지문·PIN·패턴을 확인하고, 화면 잠금이 없는 폰에서는 해제하지 않음.
+  - 감수한 점: **잠금 확인은 앱에서만 한다. 호스트는 기기 토큰만 보며 확인했는지 알 수 없다.** 토큰을 빼낸 사람은 잠금 확인 없이 다른 기기를 모두 해제할 수 있음(같은 토큰으로 이미 PC 셸을 쓸 수 있으므로 닿는 범위가 늘지는 않음). 해제된 기기는 PC에서 새 PIN으로 다시 등록.
+  - 브라우저 클라이언트는 기기 잠금을 확인할 수 없어 403. 요청의 `Origin`/`Sec-Fetch-Site` 헤더로 구분(브라우저가 붙이며 페이지 스크립트가 지울 수 없음). 저장된 이름("Windows · Chrome")은 기기가 보낸 글자라 쓰지 않음. 브라우저에서 토큰을 꺼내 다른 도구로 보내는 것까지 막지는 못함. 데스크톱(Mac) 앱의 토큰은 폰과 구분되지 않으며 그 앱에는 해제 화면이 없음.
+  - 누가 누구를 해제했는지 id와 이름을 host.log에 남김. 서로 동시에 해제하면 먼저 처리된 쪽만 성공.
   revoke는 그 기기의 WS(4401)와 대기 중인 `/api/events`(401)를 바로 끊는다.
 - 클라이언트(Android/CLI)는 서버 인증서를 **fp 지문으로 핀닝**(CA 검증 대신 지문 일치 검사).
 
@@ -197,8 +201,8 @@ Session { id: string(12 hex), kind: "host"|"external"|"history"|"recent",
 - 폴더 삭제: 허용 조건과 옮기는 방법은 17.2절(0.2.224+). 폴더를 옮긴 뒤 그 폴더의 AI 대화 기록도 휴지통으로 보낸다(`AgentHistory`): Claude Code `<CLAUDE_CONFIG_DIR 또는 ~\.claude>\projects\<폴더 경로의 영숫자 외 문자를 '-'로>`와 그 이름에 `-`가 붙은 하위 폴더용 항목 중, 각 *.jsonl의 대화를 시작한 cwd(줄 자체의 첫 cwd)가 모두 이 폴더 안인 것(cwd 기록이 없으면 이름이 정확히 같을 때만), Codex `<CODEX_HOME 또는 ~\.codex>\sessions|archived_sessions\**\*.jsonl` 중 첫 줄(session_meta)의 cwd가 이 폴더 안인 것. 못 옮긴 항목이 있으면 500 + 개수. 세션 목록의 `folderDeletable:true`(프로젝트 루트 바로 아래 폴더, external 제외)는 0.2.224 전 폰만 본다. PocketShell이 만든 폴더라는 뜻이 아니다.
 - 폰 세션 목록 길게 누르기(`SessionActions`): 실행 중 host = 세션 종료 / 세션 삭제 / (가능하면) 세션과 폴더 삭제, 기록 = 기록 삭제 / 세션과 폴더 삭제, PC 콘솔 = 세션 종료만. 모두 확인 창을 거친다.
 - 응답 코드: 성공 GET/POST = 200 + JSON(`POST /api/sessions`, resume, adopt 포함). `DELETE /api/sessions/{id}`, `DELETE /api/devices/{id}` = 204(본문 없음). 없음 = 404, history가 아닌 세션 resume = 409, 셸 실행 실패 등 = 400. 오류 본문 `{"error":"..."}`.
-- local 토큰 전용 엔드포인트(`pair/start`, `DELETE devices`)에 기기 토큰으로 접근하면 401(403 아님).
-- `GET /api/devices` → `{"now","devices":[{id,name,createdAt,revoked,connected,lastSeenAt,self,guest,sessionTitle,expiresAt}]}` (tokenSha256은 노출하지 않음). `connected` = 지금 열린 WS(터미널·PC 화면·웹 터널)나 대기 중인 `/api/events`가 있음. 그 밖의 요청은 `lastSeenAt`만 갱신. `self` = 묻는 기기. revoke는 항목을 삭제하지 않고 `revoked:true`로 표시.
+- local 토큰 전용 엔드포인트(`pair/start`)에 기기 토큰으로 접근하면 401(403 아님).
+- `GET /api/devices` → `{"now","canRevoke","devices":[{id,name,createdAt,revoked,connected,lastSeenAt,self,guest,sessionTitle,expiresAt}]}` (tokenSha256은 노출하지 않음). `connected` = 지금 열린 WS(터미널·PC 화면·웹 터널)나 대기 중인 `/api/events`가 있음. 그 밖의 요청은 `lastSeenAt`만 갱신. `self` = 묻는 기기. `canRevoke`(0.2.231+) = 묻는 쪽이 DELETE를 쓸 수 있음(없거나 false면 앱은 "PC에서 해제" 안내). revoke는 항목을 삭제하지 않고 `revoked:true`로 표시.
 - `POST /api/sessions` 본문은 생략 가능. `shell:"pwsh"`인데 pwsh.exe가 PATH에 없으면 powershell.exe로 대체하고 Session.shell은 실제 값 `"powershell"`. title 기본값 = shell, cols/rows 기본 120x30.
 - WS(host 세션) 순서: `hello` → 재생 binary 프레임(64KB 단위) → `replay-end` → `{"type":"size"}`(현재 PTY 크기, 항상) → 실시간. exited/history 세션에 붙으면 재생 후 `exit`이 온다. `client` 값이 android/cli/qa가 아니면 qa로 취급. cols/rows 미지정(0) 클라이언트는 크기 계산에서 제외.
 - WS(external): `hello` → 마지막 프레임(있으면) → `replay-end` → 변경 시 프레임. 헬퍼 종료 시 `{"type":"exit","code":N}`.

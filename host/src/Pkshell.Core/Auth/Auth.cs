@@ -33,6 +33,8 @@ public sealed class DeviceRecord
             System.Globalization.DateTimeStyles.AssumeUniversal, out var e) && now < e));
 }
 
+public enum RevokeResult { Done, NotFound, NotAllowed }
+
 /// <summary>devices.json store. Token plaintext is never persisted, only its SHA-256.</summary>
 public sealed class DeviceStore
 {
@@ -157,15 +159,24 @@ public sealed class DeviceStore
         }
     }
 
-    public bool Revoke(string id)
+    public bool Revoke(string id) => Revoke(id, by: null) == RevokeResult.Done;
+
+    /// <summary>
+    /// Ends a device's access. <paramref name="by"/> = the device that asks (null = this PC): checked in the same step,
+    /// so two devices cutting each other off at once cannot both succeed.
+    /// </summary>
+    public RevokeResult Revoke(string id, string? by)
     {
+        var now = _clock();
         lock (_gate)
         {
+            if (by != null && !_devices.Any(x => x.Id == by && !x.IsGuest && x.IsActiveAt(now))) return RevokeResult.NotAllowed;
             var d = _devices.FirstOrDefault(x => x.Id == id);
-            if (d == null) return false;
+            if (d == null) return RevokeResult.NotFound;
+            if (d.Revoked) return RevokeResult.Done;
             d.Revoked = true;
             Save();
-            return true;
+            return RevokeResult.Done;
         }
     }
 

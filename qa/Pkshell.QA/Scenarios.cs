@@ -273,8 +273,8 @@ internal static partial class Scenarios
         else ev.Info("no LAN IPv4: non-loopback local-token check not applicable");
         var rd = await c.Local.Get("/api/devices", devTok);
         ev.Check(rd.Ok && rd.Body.Contains(devId), $"GET /api/devices with device token -> {rd.Status}");
-        var rdel = await c.Local.Delete($"/api/devices/{devId}", devTok);
-        ev.Check(rdel.Status == 401, $"DELETE /api/devices with device token (local-only) -> {rdel.Status}");
+        var rdel = await c.Local.Delete("/api/devices/no-such-device", devTok);
+        ev.Check(rdel.Status == 404, $"DELETE /api/devices of an unknown device with device token -> {rdel.Status}");
         var devs = await c.Local.Get("/api/devices", c.Token);
         ev.Check(devs.Ok && devs.Body.Contains(devId), $"GET /api/devices lists {devId}");
 

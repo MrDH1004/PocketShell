@@ -14,7 +14,11 @@ data class PairedDevice(
 )
 
 /** `GET /api/devices` (DESIGN §2). [now] is the PC's clock, so "3분 전" is right when the phone's differs. */
-data class DeviceList(val now: Instant, val devices: List<PairedDevice>) {
+data class DeviceList(
+    val now: Instant, val devices: List<PairedDevice>,
+    /** This phone may disconnect devices (host 0.2.231+); false = only at the PC. */
+    val canRevoke: Boolean = false,
+) {
     /** Paired ones: connected first, then by last seen, no record last. */
     val active: List<PairedDevice> get() = devices.filter { !it.revoked }.sortedWith(ORDER)
     val revoked: List<PairedDevice> get() = devices.filter { it.revoked }.sortedWith(ORDER)
@@ -47,7 +51,7 @@ data class DeviceList(val now: Instant, val devices: List<PairedDevice>) {
                     d.getString("id"), d.optString("name"), time(d, "createdAt"), d.optBoolean("revoked"), d.optBoolean("connected"),
                     time(d, "lastSeenAt"), d.optBoolean("self"), d.optBoolean("guest"), if (d.isNull("sessionTitle")) "" else d.optString("sessionTitle"),
                 )
-            })
+            }, o.optBoolean("canRevoke"))
         }
 
         private fun time(o: JSONObject, key: String): Instant? = if (o.isNull(key)) null else try {

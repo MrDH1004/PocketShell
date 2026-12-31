@@ -215,6 +215,10 @@ class SessionListActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if ((application as PkshellApp).pairing() == null) { // this PC was forgotten from a screen above (연결된 기기)
+            finish()
+            return
+        }
         appUpdate.autoCheck() // at most every 15 minutes (UpdatePolicy); a newer version shows the floating update pill
         (application as PkshellApp).pairing()?.let { UiPrefs(this).lastScreen = com.neststudio.pocketshell.core.LastScreen(it.id, null) }
         if ((application as PkshellApp).pairing() != null) refresh()
