@@ -51,7 +51,7 @@ class QuestionsDialog(
     private val load: suspend (progress: (Int) -> Unit) -> QuestionsResult,
     private val open: (Question) -> Unit,
     private val reuse: (Question) -> Unit,
-    private val openLink: (String) -> Unit,
+    private val openLink: OnLink,
     query: String = "",
 ) {
     private val dialog = Dialog(activity, R.style.Theme_Pkshell)
@@ -186,7 +186,7 @@ class QuestionsDialog(
             setLineSpacing(0f, ChatRenderer.LINE_SPACING)
             setPadding((24 * d).toInt(), (12 * d).toInt(), (24 * d).toInt(), (8 * d).toInt())
             setTextIsSelectable(true)
-            WebLinks.touch(this, { link -> over?.dismiss(); dismiss(); openLink(link) })
+            WebLinks.touch(this, { link, ask -> if (!ask) { over?.dismiss(); dismiss() }; openLink(link, ask) })
             this.text = WebLinks.mark(context, q.text.ifBlank { activity.getString(R.string.questions_only_files) })
         }
         val b = AlertDialog.Builder(activity)

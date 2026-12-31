@@ -122,7 +122,7 @@ class AiChatActivity : AppCompatActivity() {
     private val expanded = HashSet<String>()
     private lateinit var toBottom: View
     private val prefs by lazy { UiPrefs(this) }
-    private val renderer by lazy { ChatRenderer(this, filePaths = true) { openLink(it) }.also { it.scale = prefs.chatTextScale } }
+    private val renderer by lazy { ChatRenderer(this, filePaths = true, ::openLink).also { it.scale = prefs.chatTextScale } }
     /** Pinch zoom of the chat text: armed when the gesture starts on the list, [pinching] once a second finger is down. */
     private var pinchArmed = false
     private var pinching = false
@@ -871,7 +871,7 @@ class AiChatActivity : AppCompatActivity() {
     // --- links -------------------------------------------------------------------------------------------------
 
     /** A path or address in an answer: relative paths are inside the chat folder. */
-    private fun openLink(link: String) = PcLinks.open(this, api, link, chat?.folder)
+    private fun openLink(link: com.neststudio.pocketshell.core.TerminalLinks.Link, ask: Boolean) = PcLinks.open(this, api, link, ask) { listOfNotNull(chat?.folder) }
 
     private fun pcPath(f: AiChatFile): String? = if (f.isAbsolute) f.path else chat?.folder?.takeIf { it.isNotBlank() }?.let { PcPath.child(it, f.path.replace('/', '\\')) }
 

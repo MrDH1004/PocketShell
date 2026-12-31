@@ -47,6 +47,7 @@ import com.neststudio.pocketshell.core.Reflow
 import com.neststudio.pocketshell.core.ServerMessage
 import com.neststudio.pocketshell.core.SessionInfo
 import com.neststudio.pocketshell.core.SpecialKey
+import com.neststudio.pocketshell.core.TerminalLinks.Link
 import com.neststudio.pocketshell.data.UiPrefs
 import com.neststudio.pocketshell.net.ApiClient
 import com.neststudio.pocketshell.net.TerminalConnection
@@ -298,7 +299,7 @@ class TerminalActivity : AppCompatActivity() {
             // Into the chat view's box, not the terminal: there a line break or a waiting prompt could take it as an answer.
             openChat()?.write(com.neststudio.pocketshell.core.Questions.again(q))
             if (q.images == 0) Toast.makeText(this, R.string.questions_again_done, Toast.LENGTH_SHORT).show()
-        }, ::openTappedLink).also { it.show() }
+        }, ::onLink).also { it.show() }
     }
 
     /** The chat view for a question; from the terminal, back returns to it and the choice of view is not remembered. */
@@ -324,7 +325,7 @@ class TerminalActivity : AppCompatActivity() {
         if (on == chatOn) return
         chatOn = on
         val pane = findViewById<View>(R.id.chatPane)
-        val c = chat ?: ChatPane(this, pane, { api }, { sessionId }, readOnly, { socketOpen }, { text -> queueMessage(text, enter = true, source = "chat") }, ::openTappedLink).also { chat = it }
+        val c = chat ?: ChatPane(this, pane, { api }, { sessionId }, readOnly, { socketOpen }, { text -> queueMessage(text, enter = true, source = "chat") }, guest == null, ::onLink).also { chat = it }
         pane.visibility = if (on) View.VISIBLE else View.GONE
         zoom.visibility = if (on) View.GONE else View.VISIBLE
         findViewById<View>(R.id.keyBarScroll).visibility = if (on) View.GONE else View.VISIBLE
@@ -594,7 +595,11 @@ class TerminalActivity : AppCompatActivity() {
             Toast.makeText(this, R.string.term_search_none, Toast.LENGTH_SHORT).show()
             return
         }
-        startActivity(TerminalTextActivity.intent(this, titleView.text.toString(), text, search))
+        startActivity(TerminalTextActivity.intent(
+            this, titleView.text.toString(), text, search,
+            columns = if (sessionKind == SessionInfo.KIND_EXTERNAL) consoleCols else terminalView.mEmulator?.mColumns ?: 0,
+            session = sessionId, files = guest == null,
+        ))
     }
 
     override fun onStop() {
@@ -723,15 +728,8 @@ class TerminalActivity : AppCompatActivity() {
         val a = api ?: return
         val id = sessionId
         lifecycleScope.launch {
-            val cwd = try {
-                a.session(id).cwd
-            } catch (e: IOException) {
-                Log.w(TAG, "session cwd", e)
-                ""
-            } catch (e: org.json.JSONException) {
-                ""
-            }
-            if (cwd.isBlank()) {
+            val cwd = PcLinks.sessionFolder(a, id)
+            if (cwd == null) {
                 Toast.makeText(this@TerminalActivity, R.string.files_no_folder, Toast.LENGTH_LONG).show()
                 return@launch
             }
@@ -1520,42 +1518,15 @@ class TerminalActivity : AppCompatActivity() {
         override fun logStackTrace(tag: String?, e: Exception?) { Log.e(tag ?: TAG, "error", e) }
     }
 
-    /**
-     * The link under a touch, read from the whole (wrapped) line it is on; unless [exact] (a tap), the only link on
-     * the line also counts when the touch is beside it.
-     */
-    private val linkMarker = TerminalLinkMarker()
+    /** Links on the screen; a guest can open no files, so only web addresses are links then. */
+    private val linkMarker = TerminalLinkMarker { guest == null }
 
-    private fun linkAt(e: MotionEvent, exact: Boolean = false): String? {
+    /** The link under a touch: the cells painted blue. Unless [exact] (a tap) also the only one on the row beside the touch. */
+    private fun linkAt(e: MotionEvent, exact: Boolean = false): Link? {
         val emu = terminalView.mEmulator ?: return null
-        val screen = emu.screen
         val (col, row) = terminalView.getColumnAndRow(e, true).let { it[0] to it[1] }
-        val top = -screen.activeTranscriptRows
-        if (row < top || row >= emu.mRows || col < 0) return null
-        // A web address: just the cells painted blue, whole however it is wrapped.
-        val shownFrom = terminalView.topRow
-        linkMarker.at(emu, shownFrom, row, col)?.let { return it }
-        val beside = fileLinkAt(emu, row, col, top, exact) ?: return null
-        if (!com.neststudio.pocketshell.core.TerminalLinks.isWeb(beside)) return beside
-        return if (exact) null else linkMarker.onlyOn(emu, shownFrom, row)
-    }
-
-    /** The link of any kind read from the line or table cell at [row] / [col]; see [linkAt] for [exact]. */
-    private fun fileLinkAt(emu: com.termux.terminal.TerminalEmulator, row: Int, col: Int, top: Int, exact: Boolean): String? {
-        val screen = emu.screen
-        // Inside a table cell: the cell's lines around the touch (an address wrapped there opens whole).
-        val from = maxOf(top, row - 40)
-        val to = minOf(emu.mRows - 1, row + 40)
-        val rows = (from..to).map { screen.getSelectedText(0, it, emu.mColumns - 1, it, true, false).orEmpty() }
-        com.neststudio.pocketshell.core.TerminalLinks.inTableCell(rows, row - from, col, { com.termux.terminal.WcWidth.width(it) }, exact)
-            ?.let { return it }
-        var first = row
-        while (first > top && screen.getLineWrap(first - 1)) first--
-        var last = row
-        while (last < emu.mRows - 1 && screen.getLineWrap(last)) last++
-        val text = screen.getSelectedText(0, first, emu.mColumns - 1, last, true, false) ?: return null
-        val column = (row - first) * emu.mColumns + col
-        return com.neststudio.pocketshell.core.TerminalLinks.at(text, column, { com.termux.terminal.WcWidth.width(it) }, exact)
+        if (row < -emu.screen.activeTranscriptRows || row >= emu.mRows || col < 0) return null
+        return linkMarker.at(emu, terminalView.topRow, row, col) ?: if (exact) null else linkMarker.onlyOn(emu, terminalView.topRow, row)
     }
 
     /** The on-screen lines (wrapped rows joined) and the line holding screen row [row]; null if [row] is off screen. */
@@ -1615,28 +1586,9 @@ class TerminalActivity : AppCompatActivity() {
         session.write(bytes, 0, bytes.size)
     }
 
-    /**
-     * Long-pressed link: a web address gets the menu every screen has ([WebLinks.menu]), a PC file path 열기 / 경로 복사.
-     * A relative path is resolved against the session's folder.
-     */
-    private fun showLinkActions(url: String) = withLinkTarget(url) { showLinkActions(url, it) }
-
-    /** [url]'s target; a relative file path is resolved against the session's folder (asked fresh). */
-    private fun withLinkTarget(url: String, then: (com.neststudio.pocketshell.core.LinkTarget) -> Unit) {
-        if (com.neststudio.pocketshell.core.LinkTargets.needsFolder(url)) {
-            withSessionFolder { cwd -> com.neststudio.pocketshell.core.LinkTargets.classify(url, cwd)?.let(then) }
-        } else {
-            com.neststudio.pocketshell.core.LinkTargets.classify(url, null)?.let(then)
-        }
-    }
-
-    /** A tap on a link: the long-press menu's first choice (files and web images / documents: the viewer, else the 로컬창). */
-    private fun openTappedLink(url: String) = withLinkTarget(url) { t ->
-        when (t) {
-            is com.neststudio.pocketshell.core.LinkTarget.PcFile -> openPcFile(t.path, t.line)
-            is com.neststudio.pocketshell.core.LinkTarget.WebFile -> openLink(t.url)
-            is com.neststudio.pocketshell.core.LinkTarget.Web -> openLocal(t.url)
-        }
+    /** A tap ([ask]: a long press) on a link of the terminal or the chat view; relative paths are in the session's folder. */
+    private fun onLink(link: Link, ask: Boolean) = PcLinks.open(this, api, link, ask) {
+        listOfNotNull(api?.let { PcLinks.sessionFolder(it, sessionId) })
     }
 
     /** The UP event [onTapHandled] last answered (TerminalView may ask twice for one tap in mouse mode) and its answer. */
@@ -1649,32 +1601,11 @@ class TerminalActivity : AppCompatActivity() {
         tapEventTime = e.eventTime
         val link = if (terminalView.isTouchDuringFling) null else linkAt(e, exact = true)
         tapAnswer = when {
-            link != null -> { openTappedLink(link); true }
+            link != null -> { onLink(link, ask = false); true }
             else -> !readOnly && tapAgentList(e)
         }
         return tapAnswer
     }
-
-    private fun showLinkActions(text: String, target: com.neststudio.pocketshell.core.LinkTarget) {
-        val file = target as? com.neststudio.pocketshell.core.LinkTarget.PcFile
-            ?: return WebLinks.menu(this, text) { openTappedLink(it) }
-        WebLinks.menu(this, text, R.string.term_link_copy_path) { openPcFile(file.path, file.line) }
-    }
-
-    /** A web address: an image / document in the app's viewer (fetched through the PC), anything else in the 로컬창. */
-    private fun openLink(url: String) {
-        val t = com.neststudio.pocketshell.core.LinkTargets.classify(url, null)
-        if (t !is com.neststudio.pocketshell.core.LinkTarget.WebFile) return openLocal(url)
-        PcLinks.openWebFile(this, url, t.name)
-    }
-
-    /** A PC file in its viewer (a folder: the file browser); a short message when the PC has no such file. */
-    private fun openPcFile(path: String, line: Int? = null) {
-        PcLinks.openPcFile(this, api ?: return, path, line)
-    }
-
-    /** Opens [url] in the web view through the PC and puts it at the top of the address history. */
-    private fun openLocal(url: String) = PcLinks.openLocal(this, url)
 
     /** Top bar web button: addresses opened before (tap = open again, long press = delete one). */
     private fun showLinkHistory() {
@@ -1696,7 +1627,7 @@ class TerminalActivity : AppCompatActivity() {
                 val url = getItem(position) ?: return row
                 row.setOnClickListener {
                     dialog.dismiss()
-                    openLink(url)
+                    onLink(Link(0, 0, url), ask = false)
                 }
                 row.setOnLongClickListener {
                     removeLink(this, url, dialog)
@@ -1762,10 +1693,9 @@ class TerminalActivity : AppCompatActivity() {
         }
 
         override fun onKeyUp(keyCode: Int, e: KeyEvent?) = false
-        /** On a web address: open it in the web view through the PC, or copy it. Elsewhere: text selection. */
+        /** On a link: 열기 / 복사. Elsewhere: text selection. */
         override fun onLongPress(event: MotionEvent?): Boolean {
-            val url = event?.let { linkAt(it) } ?: return false
-            showLinkActions(url)
+            onLink(event?.let { linkAt(it) } ?: return false, ask = true)
             return true
         }
 

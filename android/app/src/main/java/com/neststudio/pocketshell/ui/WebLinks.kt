@@ -23,13 +23,15 @@ import com.neststudio.pocketshell.R
 import com.neststudio.pocketshell.core.TerminalLinks
 import io.noties.markwon.ext.tables.TableRowSpan
 
+/** What a link does: a tap opens it, a long press ([ask]) offers 열기 / 복사 ([PcLinks.open]). */
+typealias OnLink = (link: TerminalLinks.Link, ask: Boolean) -> Unit
+
 /**
- * Web addresses in the app's text views (chats, previews, terminal text): blue and underlined, a tap opens, a long
- * press offers 열기 / 복사. The terminal itself paints its own ([TerminalLinkMarker]) and shares [menu].
+ * Web addresses and PC file paths in the app's text views (chats, previews, terminal text): blue and underlined. The terminal itself paints its own ([TerminalLinkMarker]) and shares [menu].
  */
 object WebLinks {
-    /** A web address in a text; what a tap does is up to [touch]. */
-    class Span(val url: String, private val color: Int) : ClickableSpan() {
+    /** A link in a text; what a tap does is up to [touch]. */
+    class Span(val link: TerminalLinks.Link, private val color: Int) : ClickableSpan() {
         override fun onClick(widget: View) = Unit
         override fun updateDrawState(ds: TextPaint) {
             ds.color = color
@@ -39,15 +41,17 @@ object WebLinks {
 
     fun color(context: Context) = ContextCompat.getColor(context, R.color.web_link)
 
-    /** [text] with its addresses marked; the same object when it has none. */
-    fun mark(context: Context, text: String): CharSequence {
-        val links = TerminalLinks.web(text)
+    fun find(text: String, files: Boolean) = if (files) TerminalLinks.all(text) else TerminalLinks.web(text)
+
+    /** [text] with its links marked (file paths only with [files]); the same object when it has none. */
+    fun mark(context: Context, text: String, files: Boolean = true): CharSequence {
+        val links = find(text, files)
         return if (links.isEmpty()) text else SpannableString(text).also { add(context, it, links) }
     }
 
     fun add(context: Context, text: Spannable, links: List<TerminalLinks.Link>) {
         val color = color(context)
-        for (l in links) text.setSpan(Span(l.url, color), l.start, l.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        for (l in links) text.setSpan(Span(l, color), l.start, l.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
     }
 
     /**
@@ -83,25 +87,25 @@ object WebLinks {
     const val MANY = 3000
     private const val AROUND = 150
 
-    /** Marks the addresses of rendered markdown that are not links yet, and repaints the ones that are. */
-    fun addToMarkdown(context: Context, text: Spannable) {
+    /** Marks the links of rendered markdown that are not marked yet, and repaints the ones that are. */
+    fun addToMarkdown(context: Context, text: Spannable, files: Boolean) {
         val color = color(context)
         for (s in text.getSpans(0, text.length, URLSpan::class.java)) {
-            if (!TerminalLinks.isWeb(s.url)) continue
+            val link = if (TerminalLinks.isWeb(s.url)) TerminalLinks.Link(0, 0, s.url) else (if (files) TerminalLinks.href(s.url) else null) ?: continue
             val start = text.getSpanStart(s)
             val end = text.getSpanEnd(s)
             text.removeSpan(s)
-            text.setSpan(Span(s.url, color), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            text.setSpan(Span(link, color), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
-        add(context, text, TerminalLinks.web(text.toString()).filter { text.getSpans(it.start, it.end, ClickableSpan::class.java).isEmpty() })
+        add(context, text, find(text.toString(), files).filter { text.getSpans(it.start, it.end, ClickableSpan::class.java).isEmpty() })
     }
 
     /**
-     * Taps and long presses on the links of [tv]: a web address goes to [open] or the menu, any other link is clicked.
+     * Taps and long presses on the links of [tv] go to [open]; a link of another kind is clicked.
      * Presses elsewhere are the view's own ([longClick], or text selection when that is null).
      */
     @SuppressLint("ClickableViewAccessibility") // the view's own clicks are left to it
-    fun touch(tv: TextView, open: (String) -> Unit, longClick: (() -> Unit)? = null) {
+    fun touch(tv: TextView, open: OnLink, longClick: (() -> Unit)? = null) {
         var down: ClickableSpan? = null
         var x = 0f
         var y = 0f
@@ -119,8 +123,8 @@ object WebLinks {
                         val cancel = MotionEvent.obtain(e).apply { action = MotionEvent.ACTION_CANCEL }
                         v.onTouchEvent(cancel)
                         cancel.recycle()
-                        val url = webUrl(link)
-                        if (url != null) open(url) else link.onClick(v)
+                        val ours = ours(link)
+                        if (ours != null) open(ours, false) else link.onClick(v)
                         return@setOnTouchListener true
                     }
                 }
@@ -128,10 +132,10 @@ object WebLinks {
             false
         }
         tv.setOnLongClickListener {
-            val url = down?.let(::webUrl)
+            val link = down?.let(::ours)
             down = null
             when {
-                url != null -> { menu(tv.context, url, open = open); true }
+                link != null -> { open(link, true); true }
                 longClick != null -> { longClick(); true }
                 else -> false
             }
@@ -139,11 +143,11 @@ object WebLinks {
     }
 
     /** 열기 / 복사 for [link], the same on every screen. */
-    fun menu(context: Context, link: String, copyLabel: Int = R.string.link_copy, open: (String) -> Unit) {
+    fun menu(context: Context, link: String, open: (String) -> Unit) {
         if ((context as? Activity)?.isFinishing == true) return
         AlertDialog.Builder(context)
             .setTitle(link)
-            .setItems(arrayOf(context.getString(R.string.term_link_open), context.getString(copyLabel))) { _, which ->
+            .setItems(arrayOf(context.getString(R.string.term_link_open), context.getString(R.string.link_copy))) { _, which ->
                 if (which == 0) open(link) else copy(context, link)
             }
             .setNegativeButton(R.string.cancel, null)
@@ -152,12 +156,12 @@ object WebLinks {
 
     fun copy(context: Context, link: String) {
         context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("url", link))
-        Toast.makeText(context, R.string.term_link_copied, Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, if (TerminalLinks.isWeb(link)) R.string.term_link_copied else R.string.term_link_copied_path, Toast.LENGTH_SHORT).show()
     }
 
-    private fun webUrl(s: ClickableSpan): String? = when (s) {
-        is Span -> s.url
-        is URLSpan -> s.url?.takeIf(TerminalLinks::isWeb)
+    private fun ours(s: ClickableSpan): TerminalLinks.Link? = when (s) {
+        is Span -> s.link
+        is URLSpan -> s.url?.takeIf(TerminalLinks::isWeb)?.let { TerminalLinks.Link(0, 0, it) }
         else -> null
     }
 

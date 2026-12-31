@@ -1,8 +1,8 @@
 package com.neststudio.pocketshell.core
 
 /**
- * The web addresses on a terminal screen with the cells they cover, for painting them blue and for taps. An address
- * is followed over the terminal's own line wrap, over lines a full-screen program broke itself (Claude Code), and
+ * The web addresses and file paths on a terminal screen with the cells they cover, for painting them blue and for taps.
+ * One is followed over the terminal's own line wrap, over lines a full-screen program broke itself (Claude Code), and
  * inside a table cell. Pure text in, positions out: nothing the PC sent is changed.
  */
 object ScreenLinks {
@@ -12,11 +12,20 @@ object ScreenLinks {
     /** Columns [start] until [end] of row [row] (an index into the rows given to [find]). */
     data class Piece(val row: Int, val start: Int, val end: Int)
 
-    data class ScreenLink(val url: String, val pieces: List<Piece>)
+    data class ScreenLink(val url: String, val pieces: List<Piece>) {
+        internal var more: () -> List<String> = { emptyList() }
+
+        /** What else the text may mean ([TerminalLinks.Link.others]); worked out when asked, not at every draw. */
+        val others: List<String> get() = more().distinct() - url
+    }
 
     /** Programs keep up to this many columns free at the right edge of the lines they break. */
     private const val EDGE = 4
     private val CONTINUES = Regex("""[A-Za-z0-9/?&=%#._~+\-][A-Za-z0-9/?&=%#._~+\-:,;@!()\[\]]*""")
+
+    /** A path cut into more rows than this is not followed further. */
+    private const val MAX_ROWS = 12
+    private val NEW_LINK = Regex("""^(?:[A-Za-z]:[\\/]|https?://|file:)""", RegexOption.IGNORE_CASE)
     private val DATE_OR_NUMBER = Regex("""[\d:.,\-/]+""")
 
     /** Characters joined from several places of the screen, each with its row and column. */
@@ -41,8 +50,13 @@ object ScreenLinks {
         fun col(i: Int) = cols[i]
         fun end(i: Int) = ends[i]
 
+        /** What the last path may be with the next line, which did not surely belong to it. */
+        var goesOn: () -> List<String> = { emptyList() }
+
         fun links(detect: (String) -> List<TerminalLinks.Link>): List<ScreenLink> = detect(text.toString()).map { l ->
             val pieces = mutableListOf<Piece>()
+            val file = !TerminalLinks.isWeb(l.url)
+            val cuts = mutableListOf<Int>()
             var i = l.start
             while (i < l.end) {
                 val row = rows[i]
@@ -50,8 +64,19 @@ object ScreenLinks {
                 var to = ends[i]
                 while (i < l.end && rows[i] == row) { to = maxOf(to, ends[i]); i++ }
                 pieces += Piece(row, from, to)
+                if (i < l.end) cuts += i - l.start
             }
-            ScreenLink(l.url, pieces)
+            val next = if (l.end >= text.trimEnd().length - 1) goesOn else null
+            ScreenLink(l.url, pieces).apply {
+                if (file) more = { l.others + (if (l.url.length == l.end - l.start) cuts.flatMap { cut(l.url, it) } else emptyList()) + next?.invoke().orEmpty() }
+            }
+        }
+
+        /** Two lines read as one path [url]: it may also end where they met, or the break was at a space (or was not). */
+        private fun cut(url: String, at: Int): List<String> {
+            val before = url.substring(0, at).trimEnd()
+            val other = if (before.length < at) before + url.substring(at).trimStart() else before + " " + url.substring(at)
+            return if (before.last() == '\\' || before.last() == '/') listOf(other) else listOf(before, other)
         }
     }
 
@@ -68,29 +93,35 @@ object ScreenLinks {
     ): List<ScreenLink> {
         val found = mutableListOf<ScreenLink>()
         inTables(rows, width, shown, detect, found)
-        val inTable = found.flatMap { it.pieces }
+        val inTable = found.flatMap { it.pieces }.groupBy { it.row }
         var r = 0
         while (r < rows.size) {
             var end = r
-            var colon = false
+            var some = false
             while (true) {
-                colon = colon || rows[end].text.indexOf(':') >= 0
+                some = some || rows[end].text.let { it.indexOf(':') >= 0 || PathLinks.mayHold(it) || cutWord(it) }
                 if (!rows[end].wrapped || end == rows.size - 1) break
                 end++
             }
-            if (!colon) { r = end + 1; continue } // no address starts here (most lines)
+            if (!some) { r = end + 1; continue } // nothing starts here
             val start = r
             val line = Cells()
             r = logicalLine(rows, r, columns, width, line, detect)
             if (r <= shown.first || start > shown.last) continue
             for (l in line.links(detect)) {
-                if (l.pieces.none { p -> inTable.any { it.row == p.row && p.start < it.end && it.start < p.end } }) found += l
+                if (l.pieces.none { p -> inTable[p.row].orEmpty().any { p.start < it.end && it.start < p.end } }) found += l
             }
         }
         return found
     }
 
-    /** Appends the line starting at row [first] to [out], with the lines its last address goes on in; the next row. */
+    /** A line that is one long word, or ends in a lone letter: a file name or `C:\` may have been cut there. */
+    private fun cutWord(row: String): Boolean {
+        val t = row.trim()
+        return if (t.length < 2) false else t.indexOf(' ') < 0 && t.length > 8 || t[t.length - 2] == ' ' && t.last().let { it in 'A'..'Z' || it in 'a'..'z' }
+    }
+
+    /** Appends the line starting at row [first] to [out], with the lines its last link goes on in; the next row. */
     private fun logicalLine(rows: List<Row>, first: Int, columns: Int, width: (Int) -> Int, out: Cells, detect: (String) -> List<TerminalLinks.Link>): Int {
         var r = wrappedLine(rows, first, 0, width, out)
         var edge = -1
@@ -98,25 +129,115 @@ object ScreenLinks {
             out.trimEnd()
             val n = out.text.length
             if (n == 0) break
-            val end = out.end(n - 1)
-            if (end < columns - EDGE || (edge >= 0 && end != edge)) break
+            // Text copied out of the terminal has the rows it wrapped itself as one long line.
+            val end = (out.end(n - 1) - 1) % columns + 1
             val tokenStart = out.text.lastIndexOf(" ") + 1
-            val last = detect(out.text.substring(tokenStart)).lastOrNull() ?: break
-            if (tokenStart + last.end < n - 1) break // the address ended before the edge (one trimmed `.` or `-` may stay)
             val next = rows[r].text
             val indent = next.indexOfFirst { it != ' ' }
-            if (indent < 0 || indent > out.col(tokenStart + last.start)) break
-            val rest = next.trim()
-            val token = rest.substringBefore(' ')
-            if (!CONTINUES.matches(token) || token.startsWith("http", true)) break
-            val alone = token == rest
-            val looksLikeOne = token.any { it in "/?&=%#_" } || token.any { it in '0'..'9' } ||
-                token.dropLast(1).any { it in ".-" } || out.text[n - 1] in "/?&=%#_-."
-            if (token.none { it.isLetterOrDigit() } || !(alone || (looksLikeOne && !DATE_OR_NUMBER.matches(token)))) break
-            edge = end
+            if (indent < 0) break
+            val token = out.text.substring(tokenStart)
+            if (end >= columns - EDGE && token.contains(':')) {
+                val last = detect(token).lastOrNull()?.takeIf { TerminalLinks.isWeb(it.url) }
+                if (last != null) {
+                    if ((edge >= 0 && end != edge) || !addressGoesOn(out, tokenStart, last, next, indent)) break
+                    edge = end
+                    r = wrappedLine(rows, r, indent, width, out)
+                    continue
+                }
+            }
+            val space = pathGoesOn(rows, r, columns, width, out, end, edge, indent, detect) ?: break
+            edge = if (space) -1 else end
+            if (space) out.add(' ', r - 1, out.end(n - 1), out.end(n - 1))
             r = wrappedLine(rows, r, indent, width, out)
         }
         return r
+    }
+
+    private fun addressGoesOn(out: Cells, tokenStart: Int, last: TerminalLinks.Link, next: String, indent: Int): Boolean {
+        val n = out.text.length
+        if (tokenStart + last.end < n - 1) return false // the address ended before the edge (one trimmed `.` or `-` may stay)
+        if (indent > out.col(tokenStart + last.start)) return false
+        val rest = next.trim()
+        val token = rest.substringBefore(' ')
+        if (!CONTINUES.matches(token) || token.startsWith("http", true)) return false
+        val alone = token == rest
+        val looksLikeOne = token.any { it in "/?&=%#_" } || token.any { it in '0'..'9' } ||
+            token.dropLast(1).any { it in ".-" } || out.text[n - 1] in "/?&=%#_-."
+        return token.any { it.isLetterOrDigit() } && (alone || (looksLikeOne && !DATE_OR_NUMBER.matches(token)))
+    }
+
+    /**
+     * Does a file path at the end of [out] go on in row [r]? False: right there (it was cut at the edge), true: after a
+     * space (the next word did not fit), null: no, or the text does not say ([Cells.goesOn] then holds what it may be).
+     */
+    private fun pathGoesOn(
+        rows: List<Row>, r: Int, columns: Int, width: (Int) -> Int, out: Cells, end: Int, edge: Int, indent: Int,
+        detect: (String) -> List<TerminalLinks.Link>,
+    ): Boolean? {
+        val text = out.text.toString()
+        val cut = end >= columns - EDGE && (edge < 0 || kotlin.math.abs(end - edge) <= 1)
+        val abs = PathLinks.openAt(text)
+        if (!cut && abs < 0) return null
+        val from = if (abs >= 0) abs else text.lastIndexOf(' ') + 1
+        val tail = text.substring(from)
+        if (indent > out.col(from)) return null
+        val rest = rows[r].text.trim()
+        // The word as a whole, when it fills more rows.
+        var token = rest.substringBefore(' ')
+        if (token.isEmpty() || token[0].code in 0x2500..0x257F) return null
+        var k = r
+        while (token.length > 1 && k - r < MAX_ROWS && k + 1 < rows.size && rows[k].text.trim().let { ' ' !in it } && columnsOf(rows[k].text.trimEnd(), width) >= columns - EDGE) {
+            token += rows[++k].text.trim().substringBefore(' ')
+        }
+        if (NEW_LINK.containsMatchIn(token)) return null
+        val b = tail.length
+        val whole = PathLinks.finished(tail) // `a.md`: only a longer type (`a.js` + `on`) goes on
+        val quote = PathLinks.closer(text, from)?.takeIf { it !in tail }
+        val opener = if (quote != null) text.substring(from - 1, from) else ""
+
+        /** The link over the line break when [tail] and [more] are read together. */
+        fun over(more: String): TerminalLinks.Link? = detect(opener + tail + more).firstOrNull {
+            !TerminalLinks.isWeb(it.url) && it.start - opener.length <= b && it.end - opener.length > b + (if (more[0] == ' ') 1 else 0)
+        }
+        fun closed(l: TerminalLinks.Link, more: String) = quote != null && (opener + tail + more).getOrNull(l.end) == quote
+        fun beyond(l: TerminalLinks.Link, more: String) = (opener + tail + more).substring(opener.length + b, l.end)
+        fun hasFolder(s: String) = if ('\\' in tail) '\\' in s else '/' in s || ('\\' in s && '/' !in tail)
+        val wordBreak = abs >= 0 && end + 1 + columnsOf(token, width) > columns - EDGE
+        // The next character would have fitted: the line was broken at a space rather than cut.
+        val fits = columns - end >= columnsOf(token.substring(0, token.offsetByCodePoints(0, 1)), width)
+        if (quote != null && abs >= 0 && (cut || wordBreak)) {
+            var more = rest
+            var j = r
+            while (quote !in more && j - r < MAX_ROWS && j + 1 < rows.size) more += rows[++j].text.trim()
+            if (quote in more && over(more)?.let { closed(it, more) } == true) return fits && wordBreak
+        }
+
+        val spaced = if (wordBreak && !whole) over(" $rest")?.takeIf { hasFolder(beyond(it, " $rest")) } else null
+        if (spaced != null && fits) return true
+        if (cut) {
+            val l = over(token)
+            if (l != null) {
+                val sure = if (hasFolder(beyond(l, token))) !whole else PathLinks.finished(l.url)
+                // A relative name only when the word is too long for one line: shorter ones are never cut.
+                val long = abs >= 0 || (columnsOf(tail, width) + columnsOf(token, width) > end - indent)
+                if (sure && long) return false
+            }
+        }
+        if (abs < 0) return null
+        if (spaced != null) return true
+        if (cut || wordBreak) out.goesOn = { PathLinks.goneOn(tail, token) }
+        return null
+    }
+
+    private fun columnsOf(s: String, width: (Int) -> Int): Int {
+        var col = 0
+        var i = 0
+        while (i < s.length) {
+            val cp = s.codePointAt(i)
+            col += if (cp in 0x20..0x7E) 1 else width(cp).coerceAtLeast(0)
+            i += Character.charCount(cp)
+        }
+        return col
     }
 
     /** Appends row [first] (from character [skip]) and the rows the terminal wrapped it into; the next row. */
@@ -180,7 +301,11 @@ object ScreenLinks {
                     val col = cols[c] + 1 + (from - inner)
                     val before = cell.text.length
                     append(cell, text.substring(from, to), first + k, 0, to - from, col, width)
-                    if (cell.text.length > before && cell.end(cell.text.length - 1) - col < full) {
+                    val free = full - (cell.end(cell.text.length - 1) - col)
+                    // One column left before a wide character: it did not fit, a path was cut there too.
+                    val cut = free == 1 && k + 1 < group.size && nextIsWide(rows[first + k + 1].text, group[k + 1][c].index, width) &&
+                        cell.text.substring(cell.text.lastIndexOf(" ") + 1).contains('\\')
+                    if (cell.text.length > before && free > 0 && !cut) {
                         cell.add(' ', first + k, cell.end(cell.text.length - 1), cell.end(cell.text.length - 1))
                     }
                 }
@@ -188,6 +313,38 @@ object ScreenLinks {
             }
             first += group.size
         }
+    }
+
+    private fun nextIsWide(text: String, bar: Int, width: (Int) -> Int): Boolean {
+        val i = (bar + 1 until text.length).firstOrNull { text[it] != ' ' } ?: return false
+        return width(text.codePointAt(i)) == 2
+    }
+
+    /**
+     * The links of [text] (terminal rows as lines, [columns] wide; 0: unknown, each line on its own) by character. A link
+     * over several lines is one entry per line.
+     */
+    fun inText(text: String, columns: Int, width: (Int) -> Int, detect: (String) -> List<TerminalLinks.Link>): List<TerminalLinks.Link> {
+        if (columns <= 0) return detect(text)
+        val lines = text.split('\n')
+        val starts = IntArray(lines.size)
+        for (i in 1 until lines.size) starts[i] = starts[i - 1] + lines[i - 1].length + 1
+        val out = ArrayList<TerminalLinks.Link>()
+        for (l in find(lines.map { Row(it, false) }, columns, width, detect = detect)) for (p in l.pieces) {
+            val line = lines[p.row]
+            var col = 0
+            var i = 0
+            var from = -1
+            while (i < line.length && col < p.end) {
+                if (from < 0 && col >= p.start) from = i
+                val cp = line.codePointAt(i)
+                col += if (cp in 0x20..0x7E) 1 else width(cp).coerceAtLeast(0)
+                i += Character.charCount(cp)
+            }
+            if (from >= 0) out += TerminalLinks.Link(starts[p.row] + from, starts[p.row] + i, l.url, l.others)
+        }
+        out.sortBy { it.start }
+        return out
     }
 
     private fun bars(row: Row, width: (Int) -> Int) =

@@ -122,28 +122,15 @@ class FolderHistoryTest {
 }
 
 class TerminalLinksTest {
-    private val L = com.neststudio.pocketshell.core.TerminalLinks
+    private fun urls(s: String) = com.neststudio.pocketshell.core.TerminalLinks.all(s).map { it.url }
 
     @org.junit.Test
     fun devServerAddresses() {
-        val vite = "  ➜  Local:   http://localhost:5173/"
-        org.junit.Assert.assertEquals("http://localhost:5173/", L.at(vite, vite.indexOf("local") + 3))
-        org.junit.Assert.assertEquals("http://localhost:5173/", L.at(vite, 0)) // the only one on the line
-        org.junit.Assert.assertEquals("http://localhost:3000", L.at("ready on 0.0.0.0:3000.", 12))
-        org.junit.Assert.assertEquals("http://127.0.0.1:8000/docs", L.at("Uvicorn running on 127.0.0.1:8000/docs (Press CTRL+C)", 25))
-        org.junit.Assert.assertEquals("https://example.com/a_(b)", L.at("see https://example.com/a_(b), ok", 10))
-        org.junit.Assert.assertNull(L.at("no address here 12:30", 5))
-        org.junit.Assert.assertNull(L.at("version 1.2.3.4", 9))
-    }
-
-    @org.junit.Test
-    fun picksTheOneUnderTheTouchCountingWideCharacters() {
-        val line = "서버 http://a.test:1 와 http://b.test:2"
-        val wide = { cp: Int -> if (cp >= 0xAC00) 2 else 1 }
-        // "서버 " is 5 columns wide: column 6 is inside the first address
-        org.junit.Assert.assertEquals("http://a.test:1", L.at(line, 6, wide))
-        val second = 5 + "http://a.test:1".length + 1 + 2 + 1 + 3
-        org.junit.Assert.assertEquals("http://b.test:2", L.at(line, second, wide))
-        org.junit.Assert.assertNull(L.at(line, 3, wide)) // two addresses, touch on neither
+        org.junit.Assert.assertEquals(listOf("http://localhost:5173/"), urls("  ➜  Local:   http://localhost:5173/"))
+        org.junit.Assert.assertEquals(listOf("http://localhost:3000"), urls("ready on 0.0.0.0:3000."))
+        org.junit.Assert.assertEquals(listOf("http://127.0.0.1:8000/docs"), urls("Uvicorn running on 127.0.0.1:8000/docs (Press CTRL+C)"))
+        org.junit.Assert.assertEquals(listOf("https://example.com/a_(b)"), urls("see https://example.com/a_(b), ok"))
+        org.junit.Assert.assertEquals(emptyList<String>(), urls("no address here 12:30"))
+        org.junit.Assert.assertEquals(emptyList<String>(), urls("version 1.2.3.4"))
     }
 }

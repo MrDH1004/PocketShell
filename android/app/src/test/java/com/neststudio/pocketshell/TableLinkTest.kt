@@ -1,6 +1,7 @@
 package com.neststudio.pocketshell
 
 import com.neststudio.pocketshell.core.Reflow
+import com.neststudio.pocketshell.core.ScreenLinks
 import com.neststudio.pocketshell.core.TerminalLinks
 import com.termux.terminal.WcWidth
 import org.junit.Assert.assertEquals
@@ -10,6 +11,10 @@ import org.junit.Test
 /** An address a table wrapped inside its cell opens whole when any of its pieces is tapped. */
 class TableLinkTest {
     private val w: (Int) -> Int = { WcWidth.width(it) }
+
+    private fun at(rows: List<String>, row: Int, col: Int): String? =
+        ScreenLinks.find(rows.map { ScreenLinks.Row(it, false) }, rows.maxOf { it.length } + 20, w, detect = TerminalLinks::all)
+            .firstOrNull { l -> l.pieces.any { it.row == row && col >= it.start && col < it.end } }?.url
 
     // As on the phone (screenshot, linuxsetup): the address column is 16 wide, addresses cut mid-word.
     private val phone = listOf(
@@ -27,21 +32,21 @@ class TableLinkTest {
 
     @Test
     fun everyPieceOpensTheWholeAddress() {
-        for (row in 3..5) assertEquals("row $row", "http://192.168.18.67:8767/qa/gate/", TerminalLinks.inTableCell(phone, row, 5, w))
-        assertEquals("http://192.168.18.67:8766/", TerminalLinks.inTableCell(phone, 8, 3, w))
+        for (row in 3..5) assertEquals("row $row", "http://192.168.18.67:8767/qa/gate/", at(phone, row, 2))
+        assertEquals("http://192.168.18.67:8766/", at(phone, 8, 3))
     }
 
     @Test
     fun otherCellsAndLinesHaveNoTableLink() {
-        assertNull(TerminalLinks.inTableCell(phone, 3, 22, w)) // "지금 열림" cell
-        assertNull(TerminalLinks.inTableCell(phone, 2, 5, w))  // border row
-        assertNull(TerminalLinks.inTableCell(listOf("see http://a.b/c here"), 0, 6, w))
+        assertNull(at(phone, 3, 22)) // "지금 열림" cell
+        assertNull(at(phone, 2, 5))  // border row
+        assertNull(at(listOf("see http://a.b/c here"), 0, 2))
     }
 
     @Test
     fun wordsOfAShortLineKeepTheirSpace() {
         val t = listOf("┌────────────┐", "│ open       │", "│ http://x/y │", "└────────────┘")
-        assertEquals("http://x/y", TerminalLinks.inTableCell(t, 2, 4, w))
+        assertEquals("http://x/y", at(t, 2, 4))
     }
 
     @Test
@@ -54,6 +59,6 @@ class TableLinkTest {
         )
         val lines = Reflow.layoutGroup(pc, 30).lines.map { it.replace(Regex("\u001b\\[[0-9;]*m"), "") }
         val first = lines.indexOfFirst { it.contains("http") }
-        assertEquals(lines.joinToString("\n"), url, TerminalLinks.inTableCell(lines, first + 1, 3, w))
+        assertEquals(lines.joinToString("\n"), url, at(lines, first + 1, 3))
     }
 }

@@ -137,7 +137,7 @@ class FileViewerActivity : AppCompatActivity() {
 
         val kind = FilePreview.kind(name, if (size >= 0) size else 0)
         when (kind) {
-            PreviewKind.NONE -> message(getString(R.string.files_no_preview))
+            PreviewKind.NONE -> noPreview()
             PreviewKind.PDF -> loadPdf()
             PreviewKind.IMAGE -> { load(kind); if (url == null) loadImageList() }
             else -> load(kind)
@@ -352,14 +352,14 @@ class FileViewerActivity : AppCompatActivity() {
             } catch (e: IOException) {
                 message(getString(R.string.files_load_failed, "${e.javaClass.simpleName}: ${e.message}"))
             } catch (e: OutOfMemoryError) {
-                message(getString(R.string.files_no_preview))
+                noPreview()
             }
         }
     }
 
     private suspend fun showText(bytes: ByteArray) {
         if (FilePreview.looksBinary(bytes)) {
-            message(getString(R.string.files_no_preview))
+            noPreview()
             return
         }
         val text = withContext(Dispatchers.Default) { FilePreview.decodeText(bytes) }
@@ -579,7 +579,7 @@ class FileViewerActivity : AppCompatActivity() {
                     }
                 }
 
-                // Inline code as the core plugin renders it, plus its addresses.
+                // Inline code as the core plugin renders it, plus its links.
                 override fun configureVisitor(builder: io.noties.markwon.MarkwonVisitor.Builder) {
                     builder.on(org.commonmark.node.Code::class.java) { visitor, code ->
                         val start = visitor.length()
@@ -590,16 +590,21 @@ class FileViewerActivity : AppCompatActivity() {
                 }
 
                 private fun markLinks(visitor: io.noties.markwon.MarkwonVisitor, text: String, start: Int) {
-                    for (l in com.neststudio.pocketshell.core.TerminalLinks.web(text)) {
-                        visitor.builder().setSpan(WebLinks.Span(l.url, WebLinks.color(this@FileViewerActivity)), start + l.start, start + l.end)
+                    for (l in WebLinks.find(text, filePaths)) {
+                        visitor.builder().setSpan(WebLinks.Span(l, WebLinks.color(this@FileViewerActivity)), start + l.start, start + l.end)
                     }
                 }
             })
             .build()
     }
 
-    /** A tapped web address: the 로컬창, or this viewer for an image / document. */
-    private fun openLink(link: String) = PcLinks.open(this, api, link, null)
+    /** Links of a PC file: web addresses and file paths. A web document has only its addresses. */
+    private val filePaths get() = url == null
+
+    /** A relative path is looked for next to this file, then in the folders above (paths in a repository's docs start at its root). */
+    private fun openLink(link: com.neststudio.pocketshell.core.TerminalLinks.Link, ask: Boolean) = PcLinks.open(this, api, link, ask) {
+        generateSequence(PcPath.parentOrTop(path)) { PcPath.parentOrTop(it) }.takeWhile { it.isNotEmpty() }.take(LINK_FOLDERS).toList()
+    }
 
     private fun toggleMarkdown() {
         val text = shownText ?: return
@@ -611,10 +616,10 @@ class FileViewerActivity : AppCompatActivity() {
         if (markdownRaw) showRawText(text) else lifecycleScope.launch { showMarkdown(text) }
     }
 
-    /** Rendered markdown (Markwon): wrapped to the screen, web links open in the app ([WebLinks]). */
+    /** Rendered markdown (Markwon): wrapped to the screen, links open in the app ([WebLinks]). */
     private suspend fun showMarkdown(text: String) {
         val spanned = withContext(Dispatchers.Default) {
-            android.text.SpannableStringBuilder(markwon.toMarkdown(text)).also { WebLinks.addToMarkdown(this@FileViewerActivity, it) }
+            android.text.SpannableStringBuilder(markwon.toMarkdown(if (filePaths) com.neststudio.pocketshell.core.TerminalLinks.protectMarkdown(text) else text)).also { WebLinks.addToMarkdown(this@FileViewerActivity, it, filePaths) }
         }
         if (markdownRaw) return // switched to the raw text while rendering
         val pad = (resources.displayMetrics.density * 16).toInt()
@@ -667,7 +672,7 @@ class FileViewerActivity : AppCompatActivity() {
         }
         val v = ScrollView(this).apply { addView(row) }
         lifecycleScope.launch {
-            val links = withContext(Dispatchers.Default) { com.neststudio.pocketshell.core.TerminalLinks.web(text) }
+            val links = withContext(Dispatchers.Default) { WebLinks.find(text, filePaths) }
             WebLinks.addShown(tv, v, links)
         }
         body.removeAllViews()
@@ -686,7 +691,7 @@ class FileViewerActivity : AppCompatActivity() {
         }
         if (want != path) return
         if (bitmap == null) {
-            message(getString(R.string.files_no_preview))
+            noPreview()
             return
         }
         val iv = ImageView(this).apply {
@@ -725,6 +730,19 @@ class FileViewerActivity : AppCompatActivity() {
         toolbar.subtitle = listOfNotNull(if (size >= 0) FilePreview.humanSize(size) else null, extra).joinToString(" · ")
     }
 
+    /** Nothing here shows this file: another app on the phone may. */
+    private fun noPreview() {
+        message(getString(R.string.files_no_preview))
+        if (url != null) return
+        val pad = (resources.displayMetrics.density * 16).toInt()
+        val open = com.google.android.material.button.MaterialButton(this, null, com.google.android.material.R.attr.borderlessButtonStyle).apply {
+            setText(R.string.files_open_external)
+            setOnClickListener { ExternalOpen.open(this@FileViewerActivity, api, path, name, intent.getLongExtra(EXTRA_SIZE, -1), "") }
+        }
+        body.addView(open, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            android.view.Gravity.BOTTOM or android.view.Gravity.END).apply { setMargins(pad, pad, pad, pad) })
+    }
+
     private fun message(text: String) {
         val pad = (resources.displayMetrics.density * 24).toInt()
         val tv = TextView(this).apply {
@@ -747,6 +765,9 @@ class FileViewerActivity : AppCompatActivity() {
         private const val EXTRA_LINE = "line"
         private const val MENU_DOWNLOAD = 1
         private const val MENU_MARKDOWN = 2
+
+        /** How many folders up a relative path in a file is looked for. */
+        private const val LINK_FOLDERS = 5
         private const val MENU_EDIT = 3
         private const val MENU_SAVE = 4
         private const val MENU_CHAT = 5

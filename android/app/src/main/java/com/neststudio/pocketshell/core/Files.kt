@@ -281,6 +281,8 @@ object ExternalDocs {
     const val MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000
     const val CAP_BYTES = 500L * 1024 * 1024
 
+    fun isDocument(mime: String): Boolean = mime in MIME.values
+
     fun mime(name: String): String? = MIME[FilePreview.extension(name)]
 
     /** The asset folder of the in-app viewer for [name] (DocViewerActivity), or null when there is none. */

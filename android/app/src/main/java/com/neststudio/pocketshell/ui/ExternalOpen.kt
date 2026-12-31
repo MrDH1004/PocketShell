@@ -4,6 +4,7 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.os.SystemClock
+import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.annotation.StringRes
 import androidx.appcompat.app.AlertDialog
@@ -31,12 +32,15 @@ object ExternalOpen {
     private const val DIR = "open"
     private const val PROGRESS_TICK_MS = 200L
     private const val SHOW_PROGRESS_AFTER_MS = 300L
+    private const val OTHER = "application/octet-stream"
     private const val STORE_QUERY = "Collabora Office"
     private const val STORE_QUERY_MUSIC = "VLC"
 
     fun open(activity: AppCompatActivity, api: ApiClient, path: String, name: String, size: Long, modified: String) {
-        val mime = ExternalDocs.mime(name) ?: AudioFiles.mime(name) ?: "application/octet-stream"
-        if (!canOpen(activity, mime)) return noApp(activity, mime)
+        val known = ExternalDocs.mime(name) ?: AudioFiles.mime(name)
+        // Another type: which apps take it is not visible beforehand (the manifest's <queries> name documents and music).
+        val mime = known ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(FilePreview.extension(name)) ?: OTHER
+        if (known != null && !canOpen(activity, mime)) return noApp(activity, mime)
         download(activity, api, path, name, size, modified, R.string.files_open_external) { launch(activity, it, mime) }
     }
 
@@ -125,6 +129,10 @@ object ExternalOpen {
     private fun noApp(activity: AppCompatActivity, mime: String) {
         val music = mime.startsWith("audio/")
         if (activity.isFinishing) return
+        if (!music && !ExternalDocs.isDocument(mime)) {
+            AlertDialog.Builder(activity).setTitle(R.string.files_open_external).setMessage(R.string.files_no_app_other).setPositiveButton(R.string.confirm, null).show()
+            return
+        }
         AlertDialog.Builder(activity)
             .setTitle(R.string.files_open_external)
             .setMessage(if (music) R.string.files_no_app_music else R.string.files_no_app)

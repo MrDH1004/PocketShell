@@ -26,6 +26,8 @@ import androidx.core.widget.doAfterTextChanged
 import com.google.android.material.appbar.MaterialToolbar
 import com.neststudio.pocketshell.R
 import androidx.lifecycle.lifecycleScope
+import com.neststudio.pocketshell.PkshellApp
+import com.neststudio.pocketshell.core.ScreenLinks
 import com.neststudio.pocketshell.core.TerminalLinks
 import com.neststudio.pocketshell.core.TerminalText
 import kotlinx.coroutines.Dispatchers
@@ -73,9 +75,14 @@ class TerminalTextActivity : AppCompatActivity() {
         count = findViewById(R.id.count)
         if (ChatWith.offered(this)) addChatToSelection()
         textView.text = plain
-        WebLinks.touch(textView, { PcLinks.open(this, null, it, null) })
+        val files = intent.getBooleanExtra(EXTRA_FILES, true)
+        val columns = intent.getIntExtra(EXTRA_COLUMNS, 0)
+        val api = (application as PkshellApp).api()
+        WebLinks.touch(textView, { link, ask -> PcLinks.open(this, api, link, ask) { listOfNotNull(folder(api)) } })
         lifecycleScope.launch {
-            links = withContext(Dispatchers.Default) { TerminalLinks.web(plain) }
+            links = withContext(Dispatchers.Default) {
+                ScreenLinks.inText(plain, columns, { com.termux.terminal.WcWidth.width(it) }) { WebLinks.find(it, files) }
+            }
             WebLinks.addShown(textView, scroll, links)
         }
         // Newest output first. (Not fullScroll: it moves the focus into the text and away from the search field.)
@@ -94,6 +101,12 @@ class TerminalTextActivity : AppCompatActivity() {
                 getSystemService(InputMethodManager::class.java)?.showSoftInput(query, InputMethodManager.SHOW_IMPLICIT)
             }
         }
+    }
+
+    /** Where relative paths of the text start: the folder given, or the session's own, asked now. */
+    private suspend fun folder(api: com.neststudio.pocketshell.net.ApiClient?): String? {
+        intent.getStringExtra(EXTRA_FOLDER)?.let { return it }
+        return PcLinks.sessionFolder(api ?: return null, intent.getStringExtra(EXTRA_SESSION) ?: return null)
     }
 
     /** 이것으로 챗 in the menu over the selected text. */
@@ -178,15 +191,27 @@ class TerminalTextActivity : AppCompatActivity() {
     companion object {
         private const val EXTRA_TITLE = "title"
         private const val EXTRA_SEARCH = "search"
+        private const val EXTRA_FILES = "files"
+        private const val EXTRA_COLUMNS = "columns"
+        private const val EXTRA_SESSION = "session"
+        private const val EXTRA_FOLDER = "folder"
         private const val MENU_COPY_ALL = 1
         private const val MENU_CHAT = 2
 
         /** Text for the next [TerminalTextActivity] (see onCreate). */
         @Volatile private var pending: String? = null
 
-        fun intent(context: Context, title: String, text: String, search: Boolean): Intent {
+        /**
+         * [columns]: how wide the terminal was (paths it broke are joined; 0: the text has whole lines). Relative paths
+         * are in [folder], or in the folder of [session]; [files] false: a guest, who can open none.
+         */
+        fun intent(
+            context: Context, title: String, text: String, search: Boolean, columns: Int = 0,
+            session: String? = null, folder: String? = null, files: Boolean = true,
+        ): Intent {
             pending = text
             return Intent(context, TerminalTextActivity::class.java).putExtra(EXTRA_TITLE, title).putExtra(EXTRA_SEARCH, search)
+                .putExtra(EXTRA_COLUMNS, columns).putExtra(EXTRA_SESSION, session).putExtra(EXTRA_FOLDER, folder).putExtra(EXTRA_FILES, files)
         }
     }
 }

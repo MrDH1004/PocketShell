@@ -241,7 +241,7 @@ class HtmlViewerActivity : AppCompatActivity() {
             if (!request.hasGesture() || stopped) return true // only a tap opens another screen, not a script
             when (link) {
                 is PageLink.PcFile -> PcLinks.openPcFile(this@HtmlViewerActivity, api, link.path)
-                is PageLink.Web -> PcLinks.open(this@HtmlViewerActivity, api, link.url, null)
+                is PageLink.Web -> PcLinks.open(this@HtmlViewerActivity, api, com.neststudio.pocketshell.core.TerminalLinks.Link(0, 0, link.url))
                 else -> Toast.makeText(this@HtmlViewerActivity, R.string.html_bad_link, Toast.LENGTH_SHORT).show()
             }
             return true

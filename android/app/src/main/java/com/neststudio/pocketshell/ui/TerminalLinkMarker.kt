@@ -7,10 +7,10 @@ import com.termux.terminal.WcWidth
 import com.termux.view.TerminalLinkRanges
 
 /**
- * Which cells of the terminal are web addresses ([ScreenLinks]): asked at every draw to paint them blue, and by taps
+ * Which cells of the terminal are web addresses and, with [files], file paths ([ScreenLinks]): asked at every draw to paint them blue, and by taps
  * and long presses. Looked up again only when the text shown (and [CONTEXT] rows around it) changed.
  */
-class TerminalLinkMarker : TerminalLinkRanges {
+class TerminalLinkMarker(private val files: () -> Boolean) : TerminalLinkRanges {
     private var key = 0L
     private var keyTop = Int.MIN_VALUE
     private var from = 0
@@ -22,17 +22,19 @@ class TerminalLinkMarker : TerminalLinkRanges {
         return ranges
     }
 
-    /** The whole address at column [col] of [row] (rows as the emulator counts them: negative = history). */
-    fun at(emulator: TerminalEmulator, topRow: Int, row: Int, col: Int): String? {
+    /** The whole link at column [col] of [row] (rows as the emulator counts them: negative = history). */
+    fun at(emulator: TerminalEmulator, topRow: Int, row: Int, col: Int): TerminalLinks.Link? {
         update(emulator, topRow)
-        return links.firstOrNull { l -> l.pieces.any { it.row == row - from && col >= it.start && col < it.end } }?.url
+        return links.firstOrNull { l -> l.pieces.any { it.row == row - from && col >= it.start && col < it.end } }?.link()
     }
 
-    /** The only address on [row], or null (none, or several). */
-    fun onlyOn(emulator: TerminalEmulator, topRow: Int, row: Int): String? {
+    /** The only link on [row], or null (none, or several). */
+    fun onlyOn(emulator: TerminalEmulator, topRow: Int, row: Int): TerminalLinks.Link? {
         update(emulator, topRow)
-        return links.filter { l -> l.pieces.any { it.row == row - from } }.singleOrNull()?.url
+        return links.filter { l -> l.pieces.any { it.row == row - from } }.singleOrNull()?.link()
     }
+
+    private fun ScreenLinks.ScreenLink.link() = TerminalLinks.Link(0, 0, url, others)
 
     private fun update(emu: TerminalEmulator, topRow: Int) {
         val screen = emu.screen
@@ -47,10 +49,7 @@ class TerminalLinkMarker : TerminalLinkRanges {
             for (i in 0 until used) {
                 val c = text[i]
                 hash = hash * 1000003 + c.code
-                if (c == ':' && !any) {
-                    val next = if (i + 1 < used) text[i + 1] else ' '
-                    any = next == '/' || next in '0'..'9' || i + 1 >= used
-                }
+                if (c == ':' || c == '\\' || c == '/' || c == '.') any = true
             }
             hash = hash * 31 + if (screen.getLineWrap(r)) 1 else 2
         }
@@ -85,12 +84,12 @@ class TerminalLinkMarker : TerminalLinkRanges {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<TerminalLinks.Link>>?) = size > REMEMBERED
     }
 
-    private fun detect(line: String): List<TerminalLinks.Link> = known.getOrPut(line) { TerminalLinks.web(line) }
+    private fun detect(line: String): List<TerminalLinks.Link> = known.getOrPut(line) { if (files()) TerminalLinks.all(line) else TerminalLinks.web(line) }
 
     private companion object {
-        const val REMEMBERED = 400
+        const val REMEMBERED = 1000
 
         /** Rows above and below the shown ones that may hold the rest of an address. */
-        const val CONTEXT = 40
+        const val CONTEXT = 20
     }
 }

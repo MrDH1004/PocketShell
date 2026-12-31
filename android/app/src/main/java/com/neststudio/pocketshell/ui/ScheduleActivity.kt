@@ -254,7 +254,7 @@ class ScheduleActivity : AppCompatActivity() {
                 val text = api.scheduleLog(e.id, r.id)
                 // Very long logs: the end is what matters (the result is printed last).
                 val shown = if (text.length > LOG_MAX_CHARS) "…\n" + text.takeLast(LOG_MAX_CHARS) else text
-                startActivity(TerminalTextActivity.intent(this@ScheduleActivity, getString(R.string.schedule_log) + " · " + e.name, shown, search = false))
+                startActivity(TerminalTextActivity.intent(this@ScheduleActivity, getString(R.string.schedule_log) + " · " + e.name, shown, search = false, folder = e.folder))
             } catch (ex: IOException) {
                 Toast.makeText(this@ScheduleActivity, getString(R.string.schedule_log_failed, ex.message.orEmpty()), Toast.LENGTH_LONG).show()
             }

@@ -8,7 +8,6 @@ import android.graphics.drawable.GradientDrawable
 import android.text.SpannableString
 import android.text.SpannableStringBuilder
 import android.text.Spanned
-import android.text.style.ClickableSpan
 import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
 import android.util.TypedValue
@@ -42,9 +41,9 @@ import io.noties.markwon.ext.strikethrough.StrikethroughPlugin
  * Markwon with the chat type scale, pipe tables as real tables (rows as tall as their text, a header row, sideways
  * scroll when wider than the bubble), fenced code highlighted and scrolled sideways with a copy button. Text is
  * selectable with a long press. Links go to [openLink]: web addresses anywhere in the answer, code included
- * ([WebLinks]), and with [filePaths] (챗 screen) the PC paths in its text ([TerminalLinks]).
+ * ([WebLinks]), and PC file paths with [filePaths] (not for a guest, who can open none).
  */
-class ChatRenderer(private val context: Context, private val filePaths: Boolean, private val openLink: (String) -> Unit) {
+class ChatRenderer(private val context: Context, private val filePaths: Boolean, private val openLink: OnLink) {
     private val density = context.resources.displayMetrics.density
     /** Text size factor (pinch zoom on the 챗 screen); 1 = [BODY_SP]. */
     var scale = 1f
@@ -71,7 +70,7 @@ class ChatRenderer(private val context: Context, private val filePaths: Boolean,
             }
 
             override fun configureConfiguration(builder: MarkwonConfiguration.Builder) {
-                builder.linkResolver { _, link -> openLink(link) }
+                builder.linkResolver { _, link -> openLink(TerminalLinks.Link(0, 0, link), false) }
             }
         })
         .build()
@@ -208,27 +207,18 @@ class ChatRenderer(private val context: Context, private val filePaths: Boolean,
         }
     }
 
-    /** Markdown → spans (cached by source), plus taps on the paths Markwon did not link. Trailing newlines dropped. */
+    /** Markdown → spans (cached by source), plus the links Markwon did not mark. Trailing newlines dropped. */
     private fun spanned(md: String): Spanned = spans.getOrPut(md) {
         if (spans.size > CACHE_MAX) spans.clear()
-        val s = SpannableStringBuilder(markwon.toMarkdown(md))
+        val s = SpannableStringBuilder(markwon.toMarkdown(if (filePaths) TerminalLinks.protectMarkdown(md) else md))
         while (s.isNotEmpty() && s[s.length - 1] == '\n') s.delete(s.length - 1, s.length)
-        WebLinks.addToMarkdown(context, s)
-        if (filePaths) {
-            val plain = s.toString()
-            for (l in TerminalLinks.all(plain)) {
-                if (s.getSpans(l.start, l.end, ClickableSpan::class.java).isNotEmpty()) continue
-                s.setSpan(object : ClickableSpan() {
-                    override fun onClick(widget: View) = openLink(l.url)
-                }, l.start, l.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            }
-        }
+        WebLinks.addToMarkdown(context, s, filePaths)
         s
     }
 
     private fun highlighted(code: String, lang: String): CharSequence {
         val toks = CodeHighlight.tokens(code, lang)
-        val links = TerminalLinks.web(code)
+        val links = WebLinks.find(code, filePaths)
         if (toks.isEmpty() && links.isEmpty()) return code
         val s = SpannableString(code)
         for (t in toks) {

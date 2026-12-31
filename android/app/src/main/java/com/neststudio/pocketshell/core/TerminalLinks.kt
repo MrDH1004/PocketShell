@@ -1,10 +1,9 @@
 package com.neststudio.pocketshell.core
 
 /**
- * Links in terminal text, for long-press: `https://…`, bare dev-server addresses such as `localhost:5173`,
- * `127.0.0.1:8000/docs` or `0.0.0.0:3000` (opened as http, 0.0.0.0 as localhost), and PC file paths (kept as written,
- * see [LinkTargets]): Windows absolute paths (`C:\a\b.md`, `D:/x.png:12`), and relative ones with a known file type
- * (`src/app.kt:40`, `.\docs\a.md`, or a bare `README.md` / `shot.png` for documents and images).
+ * Links in text: `https://…`, bare dev-server addresses such as `localhost:5173`, `127.0.0.1:8000/docs` or
+ * `0.0.0.0:3000` (opened as http, 0.0.0.0 as localhost), and PC file paths ([PathLinks]; kept as written, see
+ * [LinkTargets]).
  */
 object TerminalLinks {
     /** Ends an address: quotes, code marks, `|`, `\`, and CJK / typographic punctuation and brackets. */
@@ -17,35 +16,16 @@ object TerminalLinks {
     private const val TRAILING = ".,;:!?'\"…>*"
 
     /** Korean particles and endings written right after an address (`https://a.com/x에서`). */
-    private val PARTICLES = Regex(
+    internal val PARTICLES = Regex(
         """(?<=[!-~])(?:에서는|에서도|에서|에게|에는|에도|에|으로|로|을|를|은|는|이나|이|가|의|와|과|도|만|까지|부터|처럼|보다|나|라고|이라고|""" +
             """입니다|이에요|예요|이다|이고|이며|인데|인)$""",
-    )
-
-    private val WIN_PATH = Regex("""(?<![\w\\/])[A-Za-z]:[\\/][^\s'"<>`|*?:]+(?::\d+(?::\d+)?)?""")
-
-    /** File types a bare name (no folder) is a link for: documents, images, videos, music. */
-    private val NAME_TYPES = setOf(
-        "md", "markdown", "txt", "log", "csv", "pdf", "png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "heif",
-        "mp4", "mov", "mkv", "webm", "mp3", "m4a", "m4b", "aac", "wav", "flac", "ogg", "oga", "opus", "amr", "mka", "weba", "wma",
-        "doc", "docx", "xls", "xlsx", "xlsm", "ppt", "pptx", "hwp", "hwpx", "odt", "ods", "odp", "rtf",
-    )
-
-    /** More types a relative path with a folder (`src/app.kt`) is a link for. */
-    private val PATH_TYPES = NAME_TYPES + setOf(
-        "kt", "kts", "java", "cs", "py", "js", "mjs", "ts", "tsx", "jsx", "json", "yaml", "yml", "toml", "xml", "html",
-        "css", "c", "h", "cpp", "hpp", "go", "rs", "rb", "php", "sh", "ps1", "bat", "cmd", "sql", "gradle", "ini", "cfg",
-        "conf", "svg",
-    )
-    private const val NAME_CHARS = """\w\-가-힣"""
-    private val REL_PATH = Regex(
-        """(?<![\w./\\:@가-힣-])(?:\.{1,2}[\\/])?(?:[$NAME_CHARS.]+[\\/])*[$NAME_CHARS][$NAME_CHARS.]*\.([A-Za-z0-9]{1,8})(?::\d+(?::\d+)?)?(?![\w\\/가-힣-]|\.\w)""",
     )
 
     /** True when [link] (from [all]) is a web address rather than a PC file path. */
     fun isWeb(link: String): Boolean = link.startsWith("http://", true) || link.startsWith("https://", true)
 
-    data class Link(val start: Int, val end: Int, val url: String)
+    /** [others]: what else the text may mean, when it does not say where a file path ends ([PathLinks]). */
+    data class Link(val start: Int, val end: Int, val url: String, val others: List<String> = emptyList())
 
     /** The web addresses in [text] (`https://…`, `localhost:5173`…), in order. Line by line, so long texts stay cheap. */
     fun web(text: String): List<Link> {
@@ -78,78 +58,30 @@ object TerminalLinks {
         return out
     }
 
-    /** Every address in [text] with its character range (end exclusive). */
+    /** The PC file a markdown link points at, or null for anything else. */
+    fun href(target: String): Link? = PathLinks.href(target)
+
+    /** [md] with the marks inside its Windows paths escaped, so rendering does not eat them. */
+    fun protectMarkdown(md: String): String = PathLinks.protectMarkdown(md)
+
+    /** Every web address and PC file path in [text], in order. Line by line, like [web]. */
     fun all(text: String): List<Link> {
         val web = web(text)
-        val files = mutableListOf<Link>()
-        fun overlaps(r: IntRange) = (web + files).any { r.first < it.end && it.start <= r.last }
-        for (m in WIN_PATH.findAll(text)) if (!overlaps(m.range)) files += trimmed(m.range.first, m.value)
-        for (m in REL_PATH.findAll(text)) {
-            if (overlaps(m.range)) continue
-            val ext = m.groupValues[1].lowercase()
-            val hasFolder = m.value.contains('/') || m.value.contains('\\')
-            if (ext in (if (hasFolder) PATH_TYPES else NAME_TYPES)) files += trimmed(m.range.first, m.value)
+        val out = ArrayList<Link>(web.size)
+        var w = 0
+        var from = 0
+        while (from <= text.length) {
+            val to = text.indexOf('\n', from).let { if (it < 0) text.length else it }
+            val first = w
+            while (w < web.size && web[w].start < to) w++
+            val line = text.substring(from, to)
+            val here = web.subList(first, w)
+            val files = PathLinks.find(line, if (from == 0) here else here.map { it.copy(start = it.start - from, end = it.end - from) })
+            if (files.isEmpty()) out += here
+            else out += (here + files.map { if (from == 0) it else it.copy(start = it.start + from, end = it.end + from) }).sortedBy { it.start }
+            from = to + 1
         }
-        return (web + files).sortedBy { it.start }
-    }
-
-    /**
-     * The address under display column [column] of [text] (wide characters take [width] columns), or (unless [exact],
-     * as for a tap) the only one on the line when the touch is beside it; null if there is none.
-     */
-    fun at(text: String, column: Int, width: (Int) -> Int = { 1 }, exact: Boolean = false): String? {
-        val links = all(text)
-        if (links.isEmpty()) return null
-        var col = 0
-        var index = text.length
-        var i = 0
-        while (i < text.length) {
-            val cp = text.codePointAt(i)
-            val w = width(cp).coerceAtLeast(1)
-            if (column < col + w) { index = i; break }
-            col += w
-            i += Character.charCount(cp)
-        }
-        links.firstOrNull { index in it.start until it.end }?.let { return it.url }
-        return if (exact) null else links.singleOrNull()?.url
-    }
-
-    /**
-     * The address under [column] of `rows[row]` when that spot is inside a box-drawn table cell (`│ … │`): the cell's
-     * lines above and below (up to the row's ├/└ border) are joined first, so an address the table wrapped inside its
-     * cell opens whole. A line that fills the cell was cut mid-word and joins the next one without a space. Null when
-     * the spot is not in a table cell or the cell holds no address ([exact]: or the spot is beside the address).
-     */
-    fun inTableCell(rows: List<String>, row: Int, column: Int, width: (Int) -> Int = { 1 }, exact: Boolean = false): String? {
-        val cells = rows.map { cellsOf(it, width) }
-        val (left, right) = cells.getOrNull(row)?.zipWithNext()?.firstOrNull { (l, r) -> column > l.col && column < r.col }
-            ?.let { it.first.col to it.second.col } ?: return null
-        fun segment(r: Int): String? {
-            val bars = cells[r]
-            val l = bars.firstOrNull { it.col == left } ?: return null
-            val rr = bars.firstOrNull { it.col == right } ?: return null
-            return rows[r].substring(l.index + 1, rr.index)
-        }
-        var first = row
-        while (first > 0 && segment(first - 1) != null) first--
-        var last = row
-        while (last < rows.size - 1 && segment(last + 1) != null) last++
-        val full = right - left - 3 // inner width minus one space of padding on each side
-        val sb = StringBuilder()
-        var tapped = -1
-        for (r in first..last) {
-            val seg = segment(r)!!
-            val body = seg.trim()
-            if (r == row) {
-                val inSeg = indexAt(seg, column - left - 1, width)
-                val leading = seg.length - seg.trimStart().length
-                tapped = sb.length + (inSeg - leading).coerceIn(0, body.length)
-            }
-            sb.append(body)
-            if (r < last && columns(body, width) < full) sb.append(' ')
-        }
-        val links = all(sb.toString())
-        return (links.firstOrNull { tapped in it.start until it.end } ?: if (exact) null else links.singleOrNull())?.url
+        return out
     }
 
     internal data class Bar(val index: Int, val col: Int)
@@ -168,31 +100,17 @@ object TerminalLinks {
         return if (bars.size >= 2) bars else emptyList()
     }
 
-    private fun columns(s: String, width: (Int) -> Int): Int {
-        var col = 0
-        var i = 0
-        while (i < s.length) { val cp = s.codePointAt(i); col += width(cp).coerceAtLeast(1); i += Character.charCount(cp) }
-        return col
-    }
-
-    private fun indexAt(s: String, column: Int, width: (Int) -> Int): Int {
-        var col = 0
-        var i = 0
-        while (i < s.length) {
-            val cp = s.codePointAt(i)
-            val w = width(cp).coerceAtLeast(1)
-            if (column < col + w) return i
-            col += w
-            i += Character.charCount(cp)
-        }
-        return s.length
-    }
-
     private fun trimmed(start: Int, raw: String): Link {
+        val s = trimEnd(raw)
+        return Link(start, start + s.length, s)
+    }
+
+    /** [raw] without the brackets and punctuation that belong to the text around it. */
+    internal fun trimEnd(raw: String): String {
         var s = cutAtUnbalancedClose(raw)
         // Brackets left after the cut are balanced (wiki-style URLs) and stay; only punctuation goes.
         while (s.isNotEmpty() && s.last() in TRAILING) s = s.dropLast(1)
-        return Link(start, start + s.length, s)
+        return s
     }
 
     /** [trimmed], also without a Korean particle right after the address; null when nothing follows the scheme. */
@@ -254,6 +172,13 @@ object LinkTargets {
     )
     private val LINE = Regex(""":(\d+)(?::\d+)?$""")
     private val DRIVE = Regex("""^[A-Za-z]:\\""")
+    private val UNC = Regex("""^\\\\[^\\?.][^\\]*\\[^\\]+""")
+
+    /** [path] with backslashes; Git Bash's `/c/x` as `c:\x`. */
+    private fun windows(path: String): String {
+        val p = path.replace('/', '\\')
+        return if (p.length > 3 && p[0] == '\\' && p[1].isLetter() && p[2] == '\\') "${p[1].uppercaseChar()}:" + p.substring(2) else p
+    }
 
     /**
      * [link] from [TerminalLinks.all]; a relative file path is resolved against [cwd] (the session's folder). Null
@@ -267,9 +192,17 @@ object LinkTargets {
         return LinkTarget.PcFile(path, m?.groupValues?.get(1)?.toIntOrNull())
     }
 
+    /** The PC files [link] may mean, the longest path first: the one to open is the first that exists. */
+    fun readings(link: TerminalLinks.Link, cwd: String?): List<LinkTarget.PcFile> =
+        (listOf(link.url) + link.others).mapNotNull { classify(it, cwd) as? LinkTarget.PcFile }
+            .distinctBy { it.path.lowercase() }.sortedByDescending { it.path.length }
+
+    /** Is [path] (from [classify]) a drive or a network share itself? */
+    fun isRoot(path: String): Boolean = path.length <= 3 || UNC.find(path)?.value?.length == path.trimEnd('\\').length
+
     /** True when [link] needs the session's folder to [classify] (a relative file path). */
     fun needsFolder(link: String): Boolean =
-        !TerminalLinks.isWeb(link) && !DRIVE.containsMatchIn(link.replace('/', '\\'))
+        !TerminalLinks.isWeb(link) && windows(link).let { !DRIVE.containsMatchIn(it) && !UNC.containsMatchIn(it) }
 
     /** The file name of a web address that points at an image or document, else null. */
     internal fun webFileName(url: String): String? {
@@ -282,21 +215,23 @@ object LinkTargets {
 
     /** [path] as an absolute Windows path (`.` and `..` folded), relative ones under [cwd]. */
     internal fun resolve(path: String, cwd: String?): String? {
-        val p = path.replace('/', '\\')
+        val p = windows(path)
+        val base = cwd?.let(::windows).orEmpty().trimEnd('\\')
         val full = when {
-            DRIVE.containsMatchIn(p) -> p
-            cwd.isNullOrBlank() || !DRIVE.containsMatchIn(cwd.replace('/', '\\') + "\\") -> return null
-            else -> cwd.replace('/', '\\').trimEnd('\\') + "\\" + p
+            DRIVE.containsMatchIn(p) || UNC.containsMatchIn(p) -> p
+            DRIVE.containsMatchIn("$base\\") || UNC.containsMatchIn(base) -> "$base\\$p"
+            else -> return null
         }
-        val drive = full.substring(0, 2)
+        // `..` stops at the drive or the network share.
+        val root = UNC.find(full)?.value ?: full.substring(0, 2)
         val parts = ArrayDeque<String>()
-        for (seg in full.substring(3).split('\\')) {
+        for (seg in full.substring(root.length).split('\\')) {
             when (seg) {
                 "", "." -> {}
                 ".." -> parts.removeLastOrNull()
                 else -> parts.addLast(seg)
             }
         }
-        return "$drive\\" + parts.joinToString("\\")
+        return if (parts.isEmpty() && root.length > 2) root else "$root\\" + parts.joinToString("\\")
     }
 }
