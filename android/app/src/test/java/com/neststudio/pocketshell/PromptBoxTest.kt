@@ -1,7 +1,9 @@
 package com.neststudio.pocketshell
 
 import com.neststudio.pocketshell.core.ConsoleHistory
+import com.neststudio.pocketshell.core.Dictation
 import com.neststudio.pocketshell.core.PromptBox
+import com.neststudio.pocketshell.core.VoiceSend
 import com.termux.terminal.RemoteTerminalSession
 import com.termux.terminal.WcWidth
 import org.junit.Assert.assertEquals
@@ -60,6 +62,38 @@ class PromptBoxTest {
         assertNull(PromptBox.find(emptyList()))
         // Claude Code ended and a menu of another program follows under the old box.
         assertNull(PromptBox.find(screen("─────────\n❯ \n─────────\nPick one\n❯ 1. Yes\n  2. No")))
+    }
+
+    /** Built after Codex's approval overlay (not captured): it takes the composer's place, below a transcript with rules and an old question. */
+    @Test
+    fun codexApprovalIsNotAPrompt() {
+        val question = """
+            › delete the old logs
+
+            ────────────────────────────────────
+
+            • I need to remove them with the shell.
+
+
+              Would you like to run the following command?
+
+              Reason: the logs are outside the workspace
+
+              $ Remove-Item ..\logs\*.log
+
+            › 1. Yes, proceed (y)
+              2. Yes, and don't ask again for commands that start with `Remove-Item` (p)
+              3. No, and tell Codex what to do differently (esc)
+
+              Press enter to confirm or esc to cancel
+        """
+        val rows = screen(question)
+        assertNull(PromptBox.find(rows))
+        val now = VoiceSend.Screen("s", connected = true, running = true, agent = "gpt", asking = false, box = PromptBox.find(rows))
+        val heard = Dictation.Heard("그렇게 해", Dictation.End.USER, complete = true)
+        assertEquals(VoiceSend.Plan(VoiceSend.Act.HOLD, VoiceSend.Why.MENU), VoiceSend.plan(heard, "s", now))
+        // With the last option picked the marker is on another row.
+        assertNull(PromptBox.find(screen(question.replace("› 1.", "  1.").replace("  3. No", "› 3. No"))))
     }
 
     @Test

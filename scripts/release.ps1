@@ -239,7 +239,7 @@ if ($Local) {
     Invoke-Checked 'git' @('-C', $Root, 'add', 'version.properties')
     Invoke-Checked 'git' @('-C', $Root, 'commit', '-m', "local build v$Version")
     # The build is already usable locally; a failed push (offline) only warns.
-    try { Invoke-Checked 'git' @('-C', $Root, 'push') }
+    try { Invoke-Checked 'git' @('-C', $Root, 'push', 'origin', 'HEAD:main') }
     catch { Write-Warning "git push failed ($($_.Exception.Message)); push later" }
     Step "local build v$Version ready (apply: psh update)"
     return
@@ -250,7 +250,7 @@ Step "git commit + tag v$Version + push"
 Invoke-Checked 'git' @('-C', $Root, 'add', 'version.properties')
 Invoke-Checked 'git' @('-C', $Root, 'commit', '-m', "release v$Version")
 Invoke-Checked 'git' @('-C', $Root, 'tag', '-a', "v$Version", '-m', "PocketShell v$Version")
-Invoke-Checked 'git' @('-C', $Root, 'push')
+Invoke-Checked 'git' @('-C', $Root, 'push', 'origin', 'HEAD:main')
 Invoke-Checked 'git' @('-C', $Root, 'push', 'origin', "v$Version")
 
 Step "gh release create v$Version"

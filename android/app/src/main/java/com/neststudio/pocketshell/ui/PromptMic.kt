@@ -67,6 +67,7 @@ class PromptMic(
         button.setOnClickListener {
             when {
                 voice.active -> voice.stop() // a second tap while the last words come in does nothing
+                voice.justEnded -> {}
                 held != null -> ask(VoiceSend.place(screen()).why)
                 !host.connected || !host.running -> toast(R.string.voice_not_connected)
                 else -> host.requestStart()

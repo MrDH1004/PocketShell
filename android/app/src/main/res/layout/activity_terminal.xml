@@ -159,38 +159,12 @@
             android:focusableInTouchMode="true" />
 
         <!-- Mic just above the AI CLI's prompt: speak and it is sent (PromptMic moves it) -->
-        <LinearLayout
-            android:id="@+id/promptMic"
+        <include
+            layout="@layout/view_prompt_mic"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_gravity="bottom|end"
-            android:orientation="horizontal"
-            android:visibility="gone">
-
-            <ImageButton
-                android:id="@+id/promptMicCancel"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
-                android:layout_marginEnd="8dp"
-                android:background="@drawable/bg_prompt_mic"
-                android:contentDescription="@string/voice_send_cancel"
-                android:padding="10dp"
-                android:scaleType="fitCenter"
-                android:src="@drawable/ic_close"
-                android:tint="@color/keybar_text"
-                android:visibility="gone" />
-
-            <ImageButton
-                android:id="@+id/promptMicButton"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
-                android:background="@drawable/bg_prompt_mic"
-                android:contentDescription="@string/voice_send"
-                android:padding="10dp"
-                android:scaleType="fitCenter"
-                android:src="@drawable/ic_mic"
-                android:tint="@color/keybar_text" />
-        </LinearLayout>
+            android:visibility="gone" />
     </com.neststudio.pocketshell.ui.ZoomPanLayout>
 
     <!-- Chat view of an AI session (ChatPane): the conversation as bubbles, typed text goes to the session -->

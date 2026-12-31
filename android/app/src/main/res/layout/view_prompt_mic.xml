@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The mic that sends what it hears, with its × (PromptMic on the terminal, ChatMic in a 챗). -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/promptMic"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:orientation="horizontal"
+    android:visibility="gone">
+
+    <ImageButton
+        android:id="@+id/promptMicCancel"
+        android:layout_width="40dp"
+        android:layout_height="40dp"
+        android:layout_marginEnd="8dp"
+        android:background="@drawable/bg_prompt_mic"
+        android:contentDescription="@string/voice_send_cancel"
+        android:padding="10dp"
+        android:scaleType="fitCenter"
+        android:src="@drawable/ic_close"
+        android:tint="@color/keybar_text"
+        android:visibility="gone" />
+
+    <ImageButton
+        android:id="@+id/promptMicButton"
+        android:layout_width="40dp"
+        android:layout_height="40dp"
+        android:background="@drawable/bg_prompt_mic"
+        android:contentDescription="@string/voice_send"
+        android:padding="10dp"
+        android:scaleType="fitCenter"
+        android:src="@drawable/ic_mic"
+        android:tint="@color/keybar_text" />
+</LinearLayout>

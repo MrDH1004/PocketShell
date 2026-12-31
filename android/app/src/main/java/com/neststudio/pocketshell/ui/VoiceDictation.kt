@@ -60,7 +60,12 @@ class VoiceDictation(
     private val restart = Runnable { listen() }
     private val muteTones = Runnable { if (active) mute(true) }
 
+    /** Told when listening starts and when it ended. */
+    var onActive: (() -> Unit)? = null
     val active: Boolean get() = logic.state != Dictation.State.IDLE
+    /** Ended a moment ago: a tap now is the second of a double tap on stop, not a new start. */
+    val justEnded: Boolean get() = !active && SystemClock.uptimeMillis() - endedAt < DOUBLE_TAP_MS
+    private var endedAt = -DOUBLE_TAP_MS
 
     fun start() {
         if (!logic.start(SystemClock.uptimeMillis())) return
@@ -169,6 +174,7 @@ class VoiceDictation(
         main.removeCallbacks(muteTones)
         val heard = logic.finish(end ?: Dictation.End.LEFT).let { if (answered) it else it.copy(complete = false) }
         running = false
+        endedAt = SystemClock.uptimeMillis()
         recognizer?.cancel()
         mute(false)
         showRecording(false)
@@ -191,6 +197,7 @@ class VoiceDictation(
     }
 
     private fun showRecording(on: Boolean) {
+        onActive?.invoke()
         pulse?.cancel()
         pulse = null
         button.alpha = 1f
@@ -287,6 +294,7 @@ class VoiceDictation(
         private const val STOP_WAIT_MS = 2000L
         /** The prompt mic sends what comes back, so it waits longer for the final words. */
         private const val SEND_WAIT_MS = 5000L
+        private const val DOUBLE_TAP_MS = 500L
         private const val RESTART_MS = 100L
         private const val RESTART_AFTER_ERROR_MS = 500L
         private const val FIRST_TONE_MS = 800L

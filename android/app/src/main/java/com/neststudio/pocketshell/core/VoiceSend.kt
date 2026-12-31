@@ -45,10 +45,15 @@ object VoiceSend {
         heard.text.isBlank() -> Plan(Act.NOTHING)
         !now.running -> Plan(Act.HOLD, Why.ENDED)
         now.session != spokenTo -> Plan(Act.HOLD, Why.OTHER_SESSION)
-        heard.end == Dictation.End.LEFT -> Plan(Act.HOLD, Why.LEFT)
-        heard.end != Dictation.End.USER -> Plan(Act.HOLD, Why.STOPPED)
-        !heard.complete -> Plan(Act.HOLD, Why.NOT_FINAL)
-        else -> place(now)
+        else -> unfit(heard)?.let { Plan(Act.HOLD, it) } ?: place(now)
+    }
+
+    /** Why [heard] itself must not be sent without a look at it, or null (the 챗's mic asks the same). */
+    fun unfit(heard: Dictation.Heard): Why? = when {
+        heard.end == Dictation.End.LEFT -> Why.LEFT
+        heard.end != Dictation.End.USER -> Why.STOPPED
+        !heard.complete -> Why.NOT_FINAL
+        else -> null
     }
 
     /** The same for text the user chose to send (or, not [enter], only to insert) from the kept-text dialog. */
