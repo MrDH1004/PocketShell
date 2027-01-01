@@ -230,6 +230,9 @@ public class ScreenFrameQueueTests
     {
         var o = new ScreenOptions(Monitor: -3, MaxSize: 99_999, Fps: 500, Bitrate: 1).Clamped();
         Assert.Equal(new ScreenOptions(0, ScreenProtocol.MaxMaxSize, 30, 500_000), o);
+        // Only a phone that acknowledges frames gets past the old limits.
+        Assert.Equal((30, 8_000_000), (new ScreenOptions(Fps: 60, Bitrate: 50_000_000).Clamped() is var f ? (f.Fps, f.Bitrate) : default));
+        Assert.Equal((60, 20_000_000), (new ScreenOptions(Fps: 99, Bitrate: 50_000_000, Adaptive: true).Clamped() is var a ? (a.Fps, a.Bitrate) : default));
     }
 }
 

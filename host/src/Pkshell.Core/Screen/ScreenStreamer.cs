@@ -20,8 +20,9 @@ public sealed record ScreenOptions(int Monitor = 0, int MaxSize = ScreenProtocol
     };
 }
 
-public sealed class ScreenViewer(StreamPacer? pacer = null)
+public sealed class ScreenViewer(ScreenOptions options, StreamPacer? pacer = null)
 {
+    public ScreenOptions Options { get; } = options;
     /// <summary>A paced viewer's queue is kept short by not encoding; dropping a frame there would cost it a key frame.</summary>
     public ScreenFrameQueue Queue { get; } = new(pacer == null ? 3 : 60);
     /// <summary>Set when the phone acknowledges frames (<see cref="ScreenOptions.Adaptive"/>).</summary>
@@ -100,7 +101,7 @@ public sealed class ScreenStreamer : IDisposable
     public ScreenViewer Join(ScreenOptions options)
     {
         options = options.Clamped();
-        var v = new ScreenViewer(options.Adaptive ? new StreamPacer(options.Bitrate, NowMs) : null);
+        var v = new ScreenViewer(options, options.Adaptive ? new StreamPacer(options.Bitrate, NowMs) : null);
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -123,7 +124,13 @@ public sealed class ScreenStreamer : IDisposable
 
     public void Leave(ScreenViewer v)
     {
-        lock (_gate) _viewers.Remove(v);
+        lock (_gate)
+        {
+            bool newest = _viewers.Count > 0 && ReferenceEquals(_viewers[^1], v);
+            _viewers.Remove(v);
+            // The one that stays gets its own stream back, on the monitor shown now.
+            if (newest && _viewers.Count > 0) _options = _viewers[^1].Options with { Monitor = _options.Monitor };
+        }
         Wake();
     }
 
@@ -318,7 +325,7 @@ public sealed class ScreenStreamer : IDisposable
             // The encoder saves up in between: only a row of next to empty pictures means that it is done.
             small = bytes < 600 ? small + 1 : 0;
             added += bytes;
-            if (small >= 10 || added > SettleBytes) settling = 0;
+            if (small >= 30 || added > SettleBytes) settling = 0;
         }
 #if REMOTE_TEST
         Log.Info($"screen: clock {start / (double)freq:F6}"); // capture times + this = QueryPerformanceCounter seconds
