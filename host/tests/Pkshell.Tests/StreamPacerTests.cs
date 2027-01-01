@@ -9,7 +9,9 @@ public sealed class StreamPacerTests(ITestOutputHelper log)
 {
     private sealed class Link(double kbps, double tripMs)
     {
-        public double Kbps = kbps, Trip = tripMs, Now = 1000;
+        public double Kbps = kbps, Trip = tripMs, Now = 1000, Jitter;
+        private readonly Random _random = new(7);
+        private double _last;
         public readonly StreamPacer Pacer = new(12_000_000, 1000);
         private readonly PriorityQueue<(long Ts, double Arrived), double> _acks = new();
         private double _free;
@@ -33,7 +35,10 @@ public sealed class StreamPacerTests(ITestOutputHelper log)
                 next = Now + 1000.0 / fps;
                 Pacer.Sent(++_ts, bytes, Now);
                 _free = Math.Max(_free, Now) + bytes * 8 / Kbps;
-                _acks.Enqueue((_ts, _free), _free + Trip);
+                // Answers come in order, each a little late (timers, radio, the phone's own work), now and then a lot.
+                double late = Jitter * -Math.Log(1 - _random.NextDouble()) + (Jitter > 0 && _random.Next(40) == 0 ? 60 : 0);
+                _last = Math.Max(_last, _free + Trip + late);
+                _acks.Enqueue((_ts, _free), _last);
                 Frames.Add((Now, _free + Trip / 2 - Now, bytes));
             }
         }
@@ -61,6 +66,23 @@ public sealed class StreamPacerTests(ITestOutputHelper log)
         Assert.InRange(s.Median, 0, trip / 2 + 120);
         Assert.InRange(s.P95, 0, trip / 2 + 200);
         Assert.InRange(s.Kbps, kbps * 0.6, kbps * 1.01);
+    }
+
+    [Theory]
+    [InlineData(700, 200)]
+    [InlineData(2000, 150)]
+    [InlineData(10_000, 40)]
+    public void AnswersThatComeUnevenlyDoNotMakeTheLineLookSlow(double kbps, double trip)
+    {
+        var l = new Link(kbps, trip) { Jitter = 12 }.Ping();
+        l.Move(8000, first: 300_000);
+        double t = l.Now;
+        l.Move(30_000);
+        var s = l.Since(t);
+        log.WriteLine($"uneven {kbps} kbps {trip} ms: median {s.Median:F0} p95 {s.P95:F0} ms, {s.Kbps:F0} kbps, {s.Fps:F0} fps, rate {l.Pacer.Bitrate}");
+        Assert.InRange(s.Median, 0, trip / 2 + 120);
+        Assert.InRange(s.P95, 0, trip / 2 + 250);
+        Assert.InRange(s.Kbps, kbps * 0.55, kbps * 1.01);
     }
 
     [Fact]

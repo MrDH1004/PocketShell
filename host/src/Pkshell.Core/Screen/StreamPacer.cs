@@ -54,7 +54,7 @@ public sealed class StreamPacer
     {
         lock (_gate)
         {
-            _way.Enqueue((ts, bytes, now, _way.Count == 0 && bytes * 8000.0 / _rate < 50));
+            _way.Enqueue((ts, bytes, now, _way.Count == 0 && (_drain || bytes * 8000.0 / _rate < 50)));
             _bytes += bytes;
             _sentSince += bytes;
         }
@@ -84,6 +84,8 @@ public sealed class StreamPacer
             while (_got.Peek().At < now - 500) _got.Dequeue();
             if (alone && _drain)
             {
+                // At a low rate every picture is long: waiting for a short one would never end. Its own length is not distance.
+                if (last * 8000.0 / _rate >= 50) trip = Math.Max(1, trip - last * 8000.0 / _rate);
                 (_near, _nearBefore, _nearSince, _measured, _drain, _cuts) = (trip, trip, now, true, false, 0);
                 Changed(now);
                 return;
