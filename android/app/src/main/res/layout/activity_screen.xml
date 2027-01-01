@@ -84,6 +84,15 @@
             android:layout_marginTop="8dp"
             android:text="@string/screen_retry"
             android:visibility="gone" />
+
+        <Button
+            android:id="@+id/end_saver"
+            style="@style/Widget.Material3.Button.TextButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="@string/screen_saver_end"
+            android:visibility="gone" />
     </LinearLayout>
     <LinearLayout
         android:id="@+id/bar"

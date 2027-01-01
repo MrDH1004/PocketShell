@@ -36,6 +36,8 @@ public sealed class ScreenViewer
 public sealed class ScreenStreamer : IDisposable
 {
     private readonly Func<bool> _isSessionLocked;
+    /// <summary>It runs on its own desktop, which cannot be duplicated.</summary>
+    private readonly IScreenSaver? _saver;
     private readonly object _gate = new();
     private readonly List<ScreenViewer> _viewers = new();
     private readonly AutoResetEvent _wake = new(false);
@@ -53,7 +55,14 @@ public sealed class ScreenStreamer : IDisposable
     /// <summary>Failures in a row (worker thread only); cleared once a pipeline delivers a frame.</summary>
     private int _failures, _unavailable;
 
-    public ScreenStreamer(Func<bool> isSessionLocked) => _isSessionLocked = isSessionLocked;
+    public ScreenStreamer(Func<bool> isSessionLocked, IScreenSaver? saver = null) => (_isSessionLocked, _saver) = (isSessionLocked, saver);
+
+    /// <summary>The desktop may be back (the screen saver ended): try again now instead of after the pause.</summary>
+    public void Retry()
+    {
+        _unavailable = 0; // the desktop may take a moment more: short pauses again
+        Wake();
+    }
 
     /// <summary>"hw: name" / "sw: name" of the encoder in use (or last used); null before the first start.</summary>
     public string? Encoder { get; private set; }
@@ -155,14 +164,7 @@ public sealed class ScreenStreamer : IDisposable
     [DllImport("user32.dll")]
     private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
 
-    private const uint EsDisplayRequired = 0x00000002;
-    private const uint SpiGetScreenSaverRunning = 0x0072;
-
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern bool SystemParametersInfoW(uint action, uint param, out int value, uint winIni);
-
-    /// <summary>A screen saver runs on its own desktop, which cannot be duplicated (it ends with local input only).</summary>
-    private static bool ScreenSaverRunning() => SystemParametersInfoW(SpiGetScreenSaverRunning, 0, out var running, 0) && running != 0;
+    private const uint EsSystemRequired = 0x00000001, EsDisplayRequired = 0x00000002, EsContinuous = 0x80000000;
 
     [DllImport("kernel32.dll")]
     private static extern uint SetThreadExecutionState(uint flags);
@@ -183,6 +185,9 @@ public sealed class ScreenStreamer : IDisposable
         bool mfStarted = false;
         // Waits otherwise last up to a 15.6 ms timer tick, and every picture goes out that much later. Only while someone watches.
         bool fineTimer = timeBeginPeriod(1) == 0;
+        // Someone watches: display and PC stay on for the whole time, also while there is no picture and between pipelines.
+        // (Microsoft does not promise that this holds back the screen saver too; RemoteControl can end one.)
+        SetThreadExecutionState(EsContinuous | EsDisplayRequired | EsSystemRequired);
         try
         {
             MediaFactory.MFStartup(useLightVersion: true).CheckError(); // MFSTARTUP_LITE: no network sources
@@ -209,7 +214,7 @@ public sealed class ScreenStreamer : IDisposable
                     {
                         var (state, text) = ex.NoDisplay ? ("nodisplay", "PC에 출력 중인 화면 없음(모니터 연결 해제·원격 데스크톱 연결 끊김 등)")
                             : _isSessionLocked() ? ("locked", "PC가 잠겨 있음")
-                            : ScreenSaverRunning() ? ("screensaver", "PC 화면 보호기 실행 중")
+                            : _saver?.Running == true ? _saver.Secure ? ("locked", "PC가 잠겨 있음, PC에서 잠금 해제 필요") : ("screensaver", "PC 화면 보호기 실행 중")
                             : ("paused", "PC 보안 화면(사용자 계정 컨트롤 등) 표시 중");
                         SetState(state, text, $"desktop unavailable ({ex.Message})");
                     }
@@ -249,6 +254,7 @@ public sealed class ScreenStreamer : IDisposable
         }
         finally
         {
+            SetThreadExecutionState(EsContinuous);
             if (fineTimer) timeEndPeriod(1);
             if (mfStarted) MediaFactory.MFShutdown();
             if (coHr >= 0) CoUninitialize();
@@ -312,7 +318,7 @@ public sealed class ScreenStreamer : IDisposable
                 }
             }
             // A monitor in power saving shows nothing new (DWM stops composing): turn it on and keep it on while
-            // someone watches (ES_DISPLAY_REQUIRED without ES_CONTINUOUS = reset the display idle timer, nothing stays set).
+            // someone watches (ES_DISPLAY_REQUIRED without ES_CONTINUOUS = display on, idle timer back to zero).
             if (now - lastWake >= 30 * freq)
             {
                 lastWake = now;

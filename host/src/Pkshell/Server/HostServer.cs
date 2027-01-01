@@ -118,7 +118,12 @@ public sealed partial class HostServer : IDisposable
     private readonly ShareInvites _shareInvites = new();
     private WtTabLauncher _wt = null!;
     /// <summary>PC 화면: holds nothing until a phone opens <c>/ws/screen</c>.</summary>
-    private readonly ScreenStreamer _screen = new(ClipboardImage.IsSessionLocked);
+#if REMOTE_TEST
+    private readonly IScreenSaver _saver = new RemoteTest.Saver();
+#else
+    private readonly IScreenSaver _saver = new Win32ScreenSaver();
+#endif
+    private ScreenStreamer _screen = null!;
     /// <summary>PC 화면 remote control (one controlling phone at a time; config.json <c>remoteControl</c>).</summary>
     private RemoteControl _remote = null!;
     private UpdateService _update = null!;
@@ -218,6 +223,7 @@ public sealed partial class HostServer : IDisposable
             ? TimeSpan.FromSeconds(isec) : TimeSpan.FromHours(3);
         var current = SemVer.TryParse(Version, out var cv) ? cv : SemVer.Parse("0.0.0");
         _update = new UpdateService(_home, current, feed, cfg.AutoUpdate, interval, RunningSessions);
+        _screen = new ScreenStreamer(ClipboardImage.IsSessionLocked, _saver);
 #if REMOTE_TEST
         var fake = RemoteTest.Start(_home, _port);
         (IInputSink sink, IRemoteClipboard clipboard, bool test) = (fake, fake, true);
@@ -226,7 +232,7 @@ public sealed partial class HostServer : IDisposable
 #endif
         _remote = new RemoteControl(sink, () => _screen.CurrentMonitor, ClipboardImage.IsSessionLocked,
             cfg.RemoteControl, (_, _) => SignalTrayRemoteControl(), deviceActive: who => who == "local" || _auth.Devices.IsActive(who),
-            clipboard: clipboard, test: test);
+            clipboard: clipboard, test: test, saver: _saver, saverGone: _screen.Retry);
         _screen.MonitorChanged += _remote.MonitorChanged;
         _update.AutoApply = () => { TryBeginApply(force: false, killWorking: false); return Task.CompletedTask; };
 
@@ -325,7 +331,7 @@ public sealed partial class HostServer : IDisposable
         _stats.Dispose();
         _externals?.Dispose();
         _sessions?.Dispose();
-        _screen.Dispose();
+        _screen?.Dispose();
     }
 
     private void OnNetworkAddressChanged(object? sender, EventArgs e)
@@ -2423,7 +2429,7 @@ public sealed partial class HostServer : IDisposable
     /// for the message format). Paired devices only (a share guest gets 403 from AuthMiddleware). A locked PC answers
     /// 423 pc_locked before the upgrade, like the clipboard route; locking while watching sends a <c>state</c> message
     /// instead. The phone may send <c>{"type":"keyframe"}</c>, <c>{"type":"monitor","index":n}</c> and the remote
-    /// control messages (<see cref="RemoteControl"/>: control / mouse / key / text / clip).
+    /// control messages (<see cref="RemoteControl"/>: control / mouse / key / text / clip / saver).
     /// </summary>
     private async Task HandleScreen(HttpContext ctx)
     {

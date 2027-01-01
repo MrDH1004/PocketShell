@@ -86,6 +86,9 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
     private lateinit var progress: ProgressBar
     private lateinit var status: TextView
     private lateinit var retry: Button
+    private lateinit var endSaver: Button
+    /** The PC's screen saver is what it shows, and it can be ended from here. */
+    private var saverOn = false
     private var surface: Surface? = null
     private var socket: ScreenSocket? = null
     private var decoder: ScreenDecoder? = null
@@ -198,6 +201,8 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         progress = findViewById(R.id.progress)
         status = findViewById(R.id.status)
         retry = findViewById(R.id.retry)
+        endSaver = findViewById(R.id.end_saver)
+        endSaver.setOnClickListener { endSaver() }
         findViewById<View>(R.id.back).setOnClickListener { finish() }
         retry.setOnClickListener {
             retries = 0
@@ -213,6 +218,7 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         root = findViewById(R.id.root)
         touch = findViewById(R.id.touch)
         scrim = findViewById(R.id.scrim)
+        scrim.setOnClickListener { if (remoteActive) endSaver() }
         ring = findViewById(R.id.ring)
         bar = findViewById(R.id.bar)
         handle = findViewById(R.id.handle)
@@ -441,6 +447,19 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
     // ---- touch
 
     private val inputOn: Boolean get() = remoteActive && statusBox.visibility != View.VISIBLE
+
+    /** Like touching the PC itself: what ends the screen saver does nothing else there. */
+    private fun endSaver() {
+        if (!saverOn) return
+        showStatus(getString(R.string.screen_saver_ending), busy = true)
+        socket?.send(ScreenProtocol.SAVER_END)
+    }
+
+    /** Keys and the key row: input for the PC's desktop, or for its screen saver. */
+    private fun keysOn(): Boolean {
+        if (remoteActive) endSaver()
+        return inputOn
+    }
 
     private fun onTouch(ev: MotionEvent): Boolean {
         val now = ev.eventTime
@@ -729,13 +748,13 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
     // ---- keyboard
 
     private fun sendKey(vk: Int, own: Set<String>) {
-        if (!inputOn) return
+        if (!keysOn()) return
         out.now(ScreenProtocol.keyMessage(vk, RemoteKeys.ordered(own + keys.mods.active)), SystemClock.uptimeMillis())
         keys.used()
     }
 
     private fun sendText(text: String) {
-        if (!inputOn) return
+        if (!keysOn()) return
         val shortcut = (keys.mods.active - "shift").isNotEmpty()
         // shortcut: the PC takes about 6000 characters at once (120 messages' worth); longer texts go by 폰 → PC 붙여넣기.
         var at = 0
@@ -1161,7 +1180,12 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
                 "live" -> if (decoder?.hasPicture == true) hideStatus() else showStatus(getString(R.string.screen_waiting), busy = true)
                 "locked" -> showStatus(getString(R.string.screen_locked), busy = false)
                 "paused" -> showStatus(getString(R.string.screen_paused), busy = false)
-                "screensaver" -> showStatus(getString(R.string.screen_saver), busy = false)
+                "screensaver" -> {
+                    val can = "saver" in features && allowed
+                    showStatus(getString(if (!can) R.string.screen_saver else if (remoteActive) R.string.screen_saver_tap else R.string.screen_saver_on), busy = false)
+                    saverOn = can
+                    endSaver.visibility = if (can) View.VISIBLE else View.GONE
+                }
                 "nodisplay" -> showStatus(getString(R.string.screen_no_display), busy = false)
                 "error" -> showStatus(getString(R.string.screen_host_error, c.message.orEmpty()), busy = true)
             }
@@ -1177,6 +1201,8 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
 
     /** No live picture: whatever was going on with fingers or keys is over. */
     private fun covered() {
+        saverOn = false
+        endSaver.visibility = View.GONE
         statusBox.visibility = View.VISIBLE
         scrim.visibility = View.VISIBLE
         stopTouch()
@@ -1184,6 +1210,7 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
     }
 
     private fun hideStatus() {
+        saverOn = false
         statusBox.visibility = View.GONE
         scrim.visibility = View.GONE
         placeCursor()

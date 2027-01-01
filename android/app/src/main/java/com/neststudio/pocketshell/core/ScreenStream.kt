@@ -68,7 +68,7 @@ object ScreenProtocol {
         /** live, locked (PC locked), screensaver, paused (secure desktop such as a UAC prompt), error. */
         data class State(val state: String, val message: String?) : Control()
         /** Remote control: allowed by the PC's settings, active = this phone controls; [message] = why it was refused,
-         *  [features] = what the PC understands beyond 0.2.188 (mouseMods, alive, caret, clipboard; none from older hosts). */
+         *  [features] = what the PC understands beyond 0.2.188 (mouseMods, alive, caret, clipboard, saver; none from older hosts). */
         data class Remote(val allowed: Boolean, val active: Boolean, val message: String?, val features: Set<String> = emptySet()) : Control()
         /** The PC's mouse pointer, 0..1 of the streamed monitor; not visible when on another monitor or hidden. */
         data class Cursor(val x: Float, val y: Float, val visible: Boolean) : Control()
@@ -164,6 +164,9 @@ object ScreenProtocol {
 
     /** Asks for the PC clipboard's text. */
     fun clipGetMessage(): String = """{"type":"clip","action":"get"}"""
+
+    /** Ends the PC's screen saver (host feature "saver"): the phone may control, whether or not it does now. */
+    const val SAVER_END = """{"type":"saver"}"""
 
     const val MAX_CLIP = 100_000
     /** Longest text in one message (the PC cuts the rest off). */

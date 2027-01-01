@@ -24,6 +24,24 @@ internal sealed class RemoteTest : IInputSink, IRemoteClipboard, ISyntheticDeskt
         public string Text = "";
     }
 
+    /// <summary>Started by two boxes on the pretend desktop: one that can be ended, one that asks for the password (gone after 8 s).</summary>
+    public sealed class Saver : IScreenSaver
+    {
+        public static volatile bool On;
+        public static long SecureUntil;
+        public bool Secure => Environment.TickCount64 < SecureUntil;
+        public bool Running => On || Secure;
+        public SaverEnd End()
+        {
+            if (Secure) return SaverEnd.Secure;
+            if (!On) return SaverEnd.NotRunning;
+            Thread.Sleep(700);
+            On = false;
+            Log.Info("screen saver: (test) ended");
+            return SaverEnd.Ended;
+        }
+    }
+
     private readonly object _gate = new();
     private readonly string _log;
     private readonly List<Box> _boxes =
@@ -33,6 +51,8 @@ internal sealed class RemoteTest : IInputSink, IRemoteClipboard, ISyntheticDeskt
         new(0, new(300, 1240, 1100, 60), "아래쪽 입력칸", true),
         new(0, new(300, 1330, 220, 64), "확인", false),
         new(0, new(560, 1330, 300, 64), "보안 화면 (6초)", false),
+        new(0, new(900, 1330, 240, 64), "화면 보호기", false),
+        new(0, new(1180, 1330, 260, 64), "보호기 (암호)", false),
         new(0, new(300, 860, 200, 150), "끌기", false),
         new(1, new(-1800, 400, 900, 60), "왼쪽 모니터 입력", true),
         new(1, new(-1800, 520, 20, 20), "작은 단추", false),
@@ -111,6 +131,8 @@ internal sealed class RemoteTest : IInputSink, IRemoteClipboard, ISyntheticDeskt
                     _clicks = Environment.TickCount64 - _lastUpAt < 500 ? _clicks + 1 : 1;
                     _lastUpAt = Environment.TickCount64;
                     _last = $"{e.Button} 클릭 {_clicks}번 {hit?.Name}";
+                    if (hit?.Name == "화면 보호기") Saver.On = true;
+                    if (hit?.Name.StartsWith("보호기", StringComparison.Ordinal) == true) Saver.SecureUntil = Environment.TickCount64 + 8000;
                     if (hit?.Name.StartsWith("보안", StringComparison.Ordinal) == true) _secureUntil = Environment.TickCount64 + 6000;
                 }
                 break;
@@ -161,7 +183,7 @@ internal sealed class RemoteTest : IInputSink, IRemoteClipboard, ISyntheticDeskt
     {
         lock (_gate) return _version != seen || timeoutMs > 0 && Monitor.Wait(_gate, timeoutMs) && _version != seen;
     }
-    public bool Secure => Environment.TickCount64 < _secureUntil;
+    public bool Secure => Environment.TickCount64 < _secureUntil || Saver.On || Environment.TickCount64 < Saver.SecureUntil;
     public (int X, int Y) Pointer { get { lock (_gate) return _pointer; } }
 
     public void Render(int monitor, uint[] pixels)
