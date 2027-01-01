@@ -47,7 +47,6 @@ import com.neststudio.pocketshell.core.AiChatOption
 import com.neststudio.pocketshell.core.AiChatView
 import com.neststudio.pocketshell.core.AnswerFooter
 import com.neststudio.pocketshell.core.ChatMessage
-import com.neststudio.pocketshell.core.ChatVoice
 import com.neststudio.pocketshell.core.DraftRules
 import com.neststudio.pocketshell.core.OutboxRules
 import com.neststudio.pocketshell.core.Question
@@ -64,7 +63,6 @@ import com.neststudio.pocketshell.notify.Foreground
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONException
@@ -105,7 +103,6 @@ class AiChatActivity : AppCompatActivity() {
     private val strip by lazy { AttachStrip(this, findViewById(R.id.attachStrip), media, ::openFile) }
     private lateinit var editInfo: TextView
     private lateinit var starters: LinearLayout
-    private var startersScroll: View? = null
     private var photo: File? = null
     private var pcId = ""
     private val media by lazy { ChatMedia(this, chatId, { api }, { chat?.folder }, ::openFile, ::fileActions) }
@@ -185,17 +182,8 @@ class AiChatActivity : AppCompatActivity() {
         if (uri != null && a != null && path != null) FileTransfers.download(this, a, path, uri, f.name)
     }
     private var dictation: VoiceDictation? = null
-    /** Above the message field: what it hears is sent. The one in the field only types. */
-    private var mic: ChatMic? = null
-    /** The permission was asked for [mic]. */
-    private var micToSend = false
-    private var micCheck: Job? = null
     private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        when {
-            !granted -> startVoiceInput()
-            micToSend -> mic?.start()
-            else -> dictation?.start()
-        }
+        if (granted) dictation?.start() else startVoiceInput()
     }
     private val voiceInput = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         if (r.resultCode != Activity.RESULT_OK) return@registerForActivityResult
@@ -254,12 +242,6 @@ class AiChatActivity : AppCompatActivity() {
         findViewById<View>(R.id.attachButton).setOnClickListener { chooseAttach() }
         dictation = VoiceDictation(this, findViewById(R.id.voiceButton), toolbar) { insertText(it) }
         findViewById<View>(R.id.voiceButton).setOnClickListener { onVoiceButton() }
-        mic = ChatMic(this, toolbar, micHost)
-        dictation?.onActive = { mic?.update() }
-        startersScroll = findViewById<View>(R.id.chatStartersScroll).apply {
-            setOnScrollChangeListener { _, _, _, _, _ -> mic?.update() }
-            addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> mic?.update() }
-        }
         buildStarters()
         photo = savedInstanceState?.getString(STATE_PHOTO)?.let(::File)
         reopenQuestions = savedInstanceState?.getString(STATE_QUESTIONS)
@@ -276,11 +258,9 @@ class AiChatActivity : AppCompatActivity() {
         val saveText = Runnable { written.save() }
         input.doAfterTextChanged {
             draft.type(it?.toString().orEmpty())
-            mic?.update()
             input.removeCallbacks(saveText)
             input.postDelayed(saveText, SAVE_TEXT_MS)
         }
-        savedInstanceState?.getString(STATE_SPOKEN)?.let { mic?.restore(it) }
         // Opened to ask about something: straight to the question.
         if (savedInstanceState == null && intent.hasExtra(EXTRA_FILES)) input.postDelayed({ if (!isFinishing) showKeyboard() }, 300)
     }
@@ -289,7 +269,6 @@ class AiChatActivity : AppCompatActivity() {
         super.onSaveInstanceState(outState)
         suggested?.let { outState.putInt(STATE_SUGGESTED, it) }
         photo?.let { outState.putString(STATE_PHOTO, it.path) }
-        mic?.kept?.let { outState.putString(STATE_SPOKEN, it) }
         (questions?.takeIf { it.showing }?.query ?: reopenQuestions)?.let { outState.putString(STATE_QUESTIONS, it) }
     }
 
@@ -333,11 +312,6 @@ class AiChatActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
-        mic?.leave() // its words go into the draft
-        micCheck?.let {
-            it.cancel()
-            mic?.keep(ChatVoice.Why.LEFT)
-        }
         written.save()
         // An upload goes on without the screen.
         for (d in listOfNotNull(written, edited)) {
@@ -357,7 +331,6 @@ class AiChatActivity : AppCompatActivity() {
         questions?.dismiss()
         edited?.discard()
         dictation?.release()
-        mic?.release()
         reader.release()
         super.onDestroy()
     }
@@ -476,7 +449,6 @@ class AiChatActivity : AppCompatActivity() {
 
     private fun updateToBottom() {
         toBottom.visibility = if (items.isNotEmpty() && list.canScrollVertically(1)) View.VISIBLE else View.GONE
-        mic?.update()
     }
 
     private fun applyScale(s: Float) {
@@ -529,8 +501,7 @@ class AiChatActivity : AppCompatActivity() {
         status.visibility = View.VISIBLE
     }
 
-    /** [spoken]: by [mic], which keeps the text in the message field when it cannot go out now (never the outbox). */
-    private fun sendTyped(spoken: Boolean = false) {
+    private fun sendTyped() {
         if (sending) return
         val text = input.text.toString().trim()
         val going = draft
@@ -573,12 +544,10 @@ class AiChatActivity : AppCompatActivity() {
                 render()
                 follow(l.rev)
             } catch (e: ApiException) {
-                if (spoken && e.code == 409) mic?.keep(ChatVoice.Why.RUNNING)
-                else Toast.makeText(this@AiChatActivity, if (e.code == 409) getString(R.string.aichat_busy) else getString(R.string.aichat_send_failed, e.message), Toast.LENGTH_LONG).show()
+                Toast.makeText(this@AiChatActivity, if (e.code == 409) getString(R.string.aichat_busy) else getString(R.string.aichat_send_failed, e.message), Toast.LENGTH_LONG).show()
             } catch (e: IOException) {
                 // Never reached the PC: the outbox sends it once the PC is back. Cut off after connecting: say so only.
-                if (spoken && OutboxRules.undelivered(e)) mic?.keep(ChatVoice.Why.OFFLINE)
-                else if (OutboxRules.undelivered(e)) {
+                if (OutboxRules.undelivered(e)) {
                     OutboxStore.enqueueChat(this@AiChatActivity, pcId, chatId, chat?.title.orEmpty(), text)
                     input.setText("")
                     Toast.makeText(this@AiChatActivity, R.string.outbox_queued, Toast.LENGTH_LONG).show()
@@ -1078,80 +1047,11 @@ class AiChatActivity : AppCompatActivity() {
         val d = dictation ?: return
         when {
             d.active -> d.stop()
-            mic?.active == true -> Toast.makeText(this, R.string.aichat_voice_busy, Toast.LENGTH_SHORT).show()
-            else -> startMic(toSend = false)
-        }
-    }
-
-    private fun startMic(toSend: Boolean) {
-        micToSend = toSend
-        when {
             !SpeechRecognizer.isRecognitionAvailable(this) -> startVoiceInput()
-            checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED ->
-                if (toSend) mic?.start() else dictation?.start()
+            checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED -> d.start()
             else -> {
                 com.neststudio.pocketshell.net.TailscaleControl.holdForPicker()
                 micPermission.launch(android.Manifest.permission.RECORD_AUDIO)
-            }
-        }
-    }
-
-    private val micHost = object : ChatMic.Host {
-        override val busy get() = dictation?.active == true
-        override val readingUp get() = items.isNotEmpty() && list.canScrollVertically(1)
-        override val covering get() = items.isEmpty() && startersScroll?.canScrollVertically(1) == true
-        override val text get() = input.text.toString()
-        override fun now(online: Boolean) = ChatVoice.Now(
-            online = online && api != null,
-            running = live?.running == true,
-            approval = live?.running == true && !live?.approvals.isNullOrEmpty(),
-            uploading = draft.waiting || draft.open.any { !it.ready && !it.failed },
-            failed = draft.open.any { it.failed },
-            onWay = sending || draft.outgoing != null,
-        )
-        override fun requestStart() = startMic(toSend = true)
-        override fun beforeListening() = reader.stop()
-        override fun write(words: String) {
-            // An edit is forgotten with the screen, the words are not.
-            if (edited != null && (isFinishing || isChangingConfigurations)) return written.type(ChatVoice.appended(written.text, words))
-            input.setText(ChatVoice.appended(input.text.toString(), words))
-            input.setSelection(input.length())
-        }
-        override fun send() = checkAndSend()
-    }
-
-    /** What [mic] heard: the PC is asked first whether it is there and free, as what the screen knows may be old. */
-    private fun checkAndSend() {
-        val a = api ?: run { mic?.keep(ChatVoice.Why.OFFLINE); return }
-        val going = draft
-        val text = input.text.toString()
-        sending = true
-        updateSend()
-        micCheck = lifecycleScope.launch {
-            var found: AiChat? = null
-            try {
-                found = withTimeoutOrNull(CHECK_MS) { a.aiChat(chatId) }
-            } catch (e: IOException) {
-                android.util.Log.w("PshVoice", "chat not reached", e)
-            } catch (e: JSONException) {
-                android.util.Log.w("PshVoice", "chat not read", e)
-            } finally {
-                sending = false
-                micCheck = null
-                updateSend()
-            }
-            if (found != null) {
-                chat = found
-                live = found.live
-                render()
-                if (found.live?.running == true && liveJob == null) follow(found.live.rev)
-            }
-            val why = ChatVoice.place(micHost.now(online = found != null))
-            when {
-                why != null -> mic?.keep(why)
-                // Changed or taken away meanwhile: the user is at it.
-                draft !== going || input.text.toString() != text -> mic?.keep(ChatVoice.Why.READY)
-                else -> sendTyped(spoken = true)
             }
         }
     }
@@ -1330,8 +1230,7 @@ class AiChatActivity : AppCompatActivity() {
                                 h.speakButton.contentDescription = getString(if (speaking) R.string.aichat_speak_stop else R.string.aichat_speak)
                                 h.speakButton.setOnClickListener {
                                     val text = SpeechText.of(f.copy)
-                                    if (mic?.active == true) Toast.makeText(this@AiChatActivity, R.string.aichat_voice_busy, Toast.LENGTH_SHORT).show()
-                                    else if (text.isEmpty()) Toast.makeText(this@AiChatActivity, R.string.aichat_speak_nothing, Toast.LENGTH_SHORT).show()
+                                    if (text.isEmpty()) Toast.makeText(this@AiChatActivity, R.string.aichat_speak_nothing, Toast.LENGTH_SHORT).show()
                                     else reader.toggle(m.id, text)
                                 }
                                 val question = if (position == items.size - 1 && live?.running != true && chat?.extended == true) AiChatView.lastQuestion(rows) else null
@@ -1393,12 +1292,10 @@ class AiChatActivity : AppCompatActivity() {
         private const val EXTRA_TEXT = "text"
         const val EXTRA_PC_ID = "pcId"
         private const val STATE_SUGGESTED = "suggested"
-        private const val STATE_SPOKEN = "spoken"
         private const val STATE_PHOTO = "photo"
         /** Must match file_paths.xml. */
         private const val PHOTO_DIR = "photos"
         private const val PHOTO_KEEP_MS = 24 * 3_600_000L
-        private const val CHECK_MS = 8000L
         private const val RETRY_MS = 2000L
         private const val SAVE_TEXT_MS = 1000L
         private const val SCROLL_TO_END_PX = 1_000_000

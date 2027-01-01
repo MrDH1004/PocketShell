@@ -287,7 +287,7 @@ class FileViewerActivity : AppCompatActivity() {
             } catch (e: SecurityException) {
                 message(getString(R.string.files_pdf_locked)) // password protected
             } catch (e: IOException) {
-                message(getString(R.string.files_load_failed, "${e.javaClass.simpleName}: ${e.message}"))
+                message(getString(R.string.files_file_failed, e.message ?: e.javaClass.simpleName, path))
             }
         }
     }
@@ -354,7 +354,7 @@ class FileViewerActivity : AppCompatActivity() {
                 if (want != path) return@launch // moved on to another image meanwhile
                 if (kind == PreviewKind.IMAGE) showImage(bytes) else showText(bytes)
             } catch (e: IOException) {
-                message(getString(R.string.files_load_failed, "${e.javaClass.simpleName}: ${e.message}"))
+                message(getString(R.string.files_file_failed, e.message ?: e.javaClass.simpleName, path))
             } catch (e: OutOfMemoryError) {
                 noPreview()
             }

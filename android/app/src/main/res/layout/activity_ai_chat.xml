@@ -34,12 +34,11 @@
             android:layout_height="match_parent"
             android:clipToPadding="false"
             android:paddingTop="8dp"
-            android:paddingBottom="44dp"
+            android:paddingBottom="8dp"
             android:scrollbars="vertical" />
 
         <!-- An empty chat's suggestions (AiChatActivity.buildStarters) -->
         <ScrollView
-            android:id="@+id/chatStartersScroll"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_gravity="bottom">
@@ -51,38 +50,23 @@
                 android:orientation="vertical"
                 android:paddingStart="16dp"
                 android:paddingEnd="16dp"
-                android:paddingBottom="44dp"
+                android:paddingBottom="8dp"
                 android:visibility="gone" />
         </ScrollView>
 
-        <!-- Side by side, so neither covers the other. The list's bottom padding is as high as the mic. -->
-        <LinearLayout
+        <!-- Shown while the list is scrolled up from the end: jumps to the newest text. -->
+        <com.google.android.material.floatingactionbutton.FloatingActionButton
+            android:id="@+id/toBottom"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_gravity="bottom|end"
-            android:clipToPadding="false"
-            android:gravity="bottom"
-            android:orientation="horizontal">
-
-            <!-- Shown while the list is scrolled up from the end: jumps to the newest text. -->
-            <com.google.android.material.floatingactionbutton.FloatingActionButton
-                android:id="@+id/toBottom"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_margin="12dp"
-                android:contentDescription="@string/aichat_to_bottom"
-                android:visibility="gone"
-                app:backgroundTint="@color/ink_3"
-                app:fabCustomSize="44dp"
-                app:tint="@color/text_primary"
-                app:srcCompat="@drawable/ic_arrow_downward" />
-
-            <!-- Speak and it is sent (ChatMic) -->
-            <include
-                layout="@layout/view_prompt_mic"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content" />
-        </LinearLayout>
+            android:layout_margin="12dp"
+            android:contentDescription="@string/aichat_to_bottom"
+            android:visibility="gone"
+            app:backgroundTint="@color/ink_3"
+            app:fabCustomSize="44dp"
+            app:tint="@color/text_primary"
+            app:srcCompat="@drawable/ic_arrow_downward" />
     </FrameLayout>
 
     <!-- A command or file that waits for 승인 (ChatApprovalCard) -->

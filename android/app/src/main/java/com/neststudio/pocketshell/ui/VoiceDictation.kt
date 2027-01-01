@@ -60,8 +60,6 @@ class VoiceDictation(
     private val restart = Runnable { listen() }
     private val muteTones = Runnable { if (active) mute(true) }
 
-    /** Told when listening starts and when it ended. */
-    var onActive: (() -> Unit)? = null
     val active: Boolean get() = logic.state != Dictation.State.IDLE
     /** Ended a moment ago: a tap now is the second of a double tap on stop, not a new start. */
     val justEnded: Boolean get() = !active && SystemClock.uptimeMillis() - endedAt < DOUBLE_TAP_MS
@@ -197,7 +195,6 @@ class VoiceDictation(
     }
 
     private fun showRecording(on: Boolean) {
-        onActive?.invoke()
         pulse?.cancel()
         pulse = null
         button.alpha = 1f

@@ -24,8 +24,16 @@ object TerminalLinks {
     /** True when [link] (from [all]) is a web address rather than a PC file path. */
     fun isWeb(link: String): Boolean = link.startsWith("http://", true) || link.startsWith("https://", true)
 
-    /** [others]: what else the text may mean, when it does not say where a file path ends ([PathLinks]). */
-    data class Link(val start: Int, val end: Int, val url: String, val others: List<String> = emptyList())
+    /**
+     * [others]: what else the text may mean, when it does not say where a file path ends ([PathLinks]). [apart]: for a
+     * tap on a later line of a path read over several lines, the same lines read as paths of their own.
+     */
+    data class Link(val start: Int, val end: Int, val url: String, val others: List<String> = emptyList(), val apart: () -> List<Apart> = NONE)
+
+    /** The lines are two paths when the one that ends before the tapped line ([before]) exists: [link] is the other. */
+    class Apart(val before: Link, val link: Link)
+
+    private val NONE: () -> List<Apart> = { emptyList() }
 
     /** The web addresses in [text] (`https://…`, `localhost:5173`…), in order. Line by line, so long texts stay cheap. */
     fun web(text: String): List<Link> {
@@ -229,7 +237,8 @@ object LinkTargets {
             when (seg) {
                 "", "." -> {}
                 ".." -> parts.removeLastOrNull()
-                else -> parts.addLast(seg)
+                // Windows opens no name that ends in a space, yet lists the folder `a ` as `a`: one comes from a line break.
+                else -> seg.trimEnd(' ').let { if (it.isNotEmpty()) parts.addLast(it) }
             }
         }
         return if (parts.isEmpty() && root.length > 2) root else "$root\\" + parts.joinToString("\\")

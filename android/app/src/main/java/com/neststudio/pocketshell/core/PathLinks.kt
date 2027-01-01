@@ -131,6 +131,9 @@ internal object PathLinks {
         return knownEnd(seg) == seg.length && seg.isNotEmpty()
     }
 
+    /** Is [word], cut at the edge, the start of a relative path rather than `and/or` or a date? */
+    fun surelyPath(word: String): Boolean = word.any(::letter) && (word.count(::isSep) >= 2 || word.any(::isSep) && word.substring(word.indexOfLast(::isSep) + 1).any { it in "_-." || it in '0'..'9' })
+
     private class Tidy(val end: Int, val known: Boolean, val trimmed: Boolean)
 
     /** Where the path `line[start, end)` really ends: at its file type, else without punctuation and particles. */

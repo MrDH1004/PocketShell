@@ -320,6 +320,21 @@ public class VtFrameTests
     private static readonly int[] ExpectedCandidatePids = { 300, 800, 9804, 35456 };
 
     [Fact]
+    public void ExternalConsolesCanBeTurnedOff()
+    {
+        Environment.SetEnvironmentVariable("PKSHELL_EXTERNAL", "0");
+        try
+        {
+            Assert.Empty(ExternalConsoles.Peek());
+            using var ext = new ExternalConsoles("no-such-helper.exe");
+            Assert.Empty(ext.List());
+            ext.WatchNewAgents();
+            Assert.Empty(ext.AgentStates());
+        }
+        finally { Environment.SetEnvironmentVariable("PKSHELL_EXTERNAL", null); }
+    }
+
+    [Fact]
     public void ExternalFilterKeepsPersonOpenedAndAgentShells()
     {
         // Mirrors a real snapshot: WT tab running claude, Explorer-launched cmd, plain WT tab, and background shells.

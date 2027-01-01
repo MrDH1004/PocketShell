@@ -13,18 +13,18 @@ import com.neststudio.pocketshell.core.FileCategory
 import com.neststudio.pocketshell.core.FileEntry
 import com.neststudio.pocketshell.core.FileKinds
 import com.neststudio.pocketshell.core.LinkHistory
+import com.neststudio.pocketshell.core.LinkLookup
+import com.neststudio.pocketshell.core.LinkLookup.Found
 import com.neststudio.pocketshell.core.LinkTarget
 import com.neststudio.pocketshell.core.LinkTargets
+import com.neststudio.pocketshell.core.PathLinks
 import com.neststudio.pocketshell.core.PcPath
 import com.neststudio.pocketshell.core.TerminalLinks
 import com.neststudio.pocketshell.core.TerminalLinks.Link
 import com.neststudio.pocketshell.data.UiPrefs
 import com.neststudio.pocketshell.net.ApiClient
 import com.neststudio.pocketshell.net.ApiException
-import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
@@ -33,6 +33,7 @@ import java.io.IOException
 object PcLinks {
     private const val MENU_WAIT_MS = 1500L
     private const val TAG = "PcLinks"
+    private const val MAX_TRIED = 4
 
     /** The link being looked up on the PC: a newer tap takes its place (a dead network drive can answer very late). */
     private var looking: Job? = null
@@ -59,7 +60,7 @@ object PcLinks {
                 found?.file == null -> Toast.makeText(activity, R.string.files_no_folder, Toast.LENGTH_LONG).show()
                 found.entry != null -> show(activity, api, found)
                 found.error != null -> Toast.makeText(activity, ErrorText.of(activity, R.string.term_link_failed, found.error), Toast.LENGTH_LONG).show()
-                else -> missing(activity, found.file.path)
+                else -> missing(activity, found)
             }
         }
     }
@@ -81,33 +82,12 @@ object PcLinks {
         }
     }
 
-    /** [entry] null: the PC has no such file, or could not say ([error]). [file] null: relative, and no folder known. */
-    private class Found(val file: LinkTarget.PcFile?, val entry: FileEntry?, val error: Exception?)
-
-    /** Of everything [link] may mean, the longest path the PC has; else the likeliest one, without an entry. */
-    private suspend fun find(api: ApiClient, link: Link, folders: suspend () -> List<String>): Found = coroutineScope {
-        val bases = if (LinkTargets.needsFolder(link.url)) folders() else listOf("")
-        var first: LinkTarget.PcFile? = null
-        var error: Exception? = null
-        val lists = HashMap<String, Deferred<Result<List<FileEntry>>>>()
-        for (base in bases) {
-            val files = LinkTargets.readings(link, base)
-            if (first == null) first = LinkTargets.classify(link.url, base) as? LinkTarget.PcFile
-            for (f in files) lists.getOrPut(folderOf(f.path).lowercase()) { async { list(api, folderOf(f.path)) } }
-            for (f in files) {
-                val r = lists.getValue(folderOf(f.path).lowercase()).await()
-                r.exceptionOrNull()?.let { e -> if (f == first) error = (e as? Exception)?.takeIf { (it as? ApiException)?.code != 404 } }
-                val name = PcPath.name(f.path)
-                val entry = if (LinkTargets.isRoot(f.path)) { if (r.isSuccess) FileEntry(name, true, 0, "") else null }
-                    else r.getOrNull()?.firstOrNull { it.name.equals(name, ignoreCase = true) }
-                if (entry != null) return@coroutineScope Found(f, entry, null).also { lists.values.forEach { it.cancel() } }
-            }
-        }
-        Found(first, null, error)
+    private suspend fun find(api: ApiClient, link: Link, folders: suspend () -> List<String>): Found {
+        // What a later line says alone may be relative too.
+        val relative = LinkTargets.needsFolder(link.url) || link.apart().any { LinkTargets.needsFolder(it.link.url) }
+        return LinkLookup.find(link, if (relative) folders().ifEmpty { if (LinkTargets.needsFolder(link.url)) emptyList() else listOf("") } else listOf(""),
+            { (it as? ApiException)?.code == 404 }) { list(api, it) }
     }
-
-    /** The folder whose list tells whether [path] exists (a drive or network share: its own). */
-    private fun folderOf(path: String) = if (LinkTargets.isRoot(path)) path else PcPath.parentOrTop(path)
 
     private suspend fun list(api: ApiClient, folder: String): Result<List<FileEntry>> = try {
         Result.success(api.listFiles(folder).entries)
@@ -180,10 +160,13 @@ object PcLinks {
         false
     }
 
-    private fun missing(activity: AppCompatActivity, path: String) {
+    private fun missing(activity: AppCompatActivity, found: Found) {
+        val path = found.file!!.path
+        // Only when it is open where the path ends: a whole file name says it all.
+        val others = if (PathLinks.finished(path)) emptyList() else found.tried.filter { PathLinks.finished(it) }.take(MAX_TRIED)
         AlertDialog.Builder(activity)
             .setTitle(R.string.term_link_no_file)
-            .setMessage(path)
+            .setMessage(if (others.isEmpty()) path else path + "\n\n" + activity.getString(R.string.term_link_also_tried) + "\n" + others.joinToString("\n"))
             .setPositiveButton(R.string.confirm, null)
             .setNeutralButton(R.string.link_copy) { _, _ -> WebLinks.copy(activity, path) }
             .show()

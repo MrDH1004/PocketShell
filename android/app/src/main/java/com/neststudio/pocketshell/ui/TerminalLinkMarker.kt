@@ -25,16 +25,15 @@ class TerminalLinkMarker(private val files: () -> Boolean) : TerminalLinkRanges 
     /** The whole link at column [col] of [row] (rows as the emulator counts them: negative = history). */
     fun at(emulator: TerminalEmulator, topRow: Int, row: Int, col: Int): TerminalLinks.Link? {
         update(emulator, topRow)
-        return links.firstOrNull { l -> l.pieces.any { it.row == row - from && col >= it.start && col < it.end } }?.link()
+        for (l in links) l.pieces.indexOfFirst { it.row == row - from && col >= it.start && col < it.end }.let { if (it >= 0) return l.link(it) }
+        return null
     }
 
     /** The only link on [row], or null (none, or several). */
     fun onlyOn(emulator: TerminalEmulator, topRow: Int, row: Int): TerminalLinks.Link? {
         update(emulator, topRow)
-        return links.filter { l -> l.pieces.any { it.row == row - from } }.singleOrNull()?.link()
+        return links.filter { l -> l.pieces.any { it.row == row - from } }.singleOrNull()?.let { l -> l.link(l.pieces.indexOfFirst { it.row == row - from }) }
     }
-
-    private fun ScreenLinks.ScreenLink.link() = TerminalLinks.Link(0, 0, url, others)
 
     private fun update(emu: TerminalEmulator, topRow: Int) {
         val screen = emu.screen

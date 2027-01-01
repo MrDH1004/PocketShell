@@ -78,6 +78,12 @@ public sealed class ExternalConsoles : IDisposable
     /// <summary>PKSHELL_EXTERNAL_ALL=1 lists every top-level shell console (used by QA, whose test console has no launcher parent).</summary>
     public static readonly bool IncludeAll = Pkshell.Core.Util.EnvVars.Get("EXTERNAL_ALL") == "1";
 
+    /// <summary>PKSHELL_EXTERNAL=0: the PC's own console windows are neither listed nor attached to (test hosts next to the installed one).</summary>
+    public static bool Disabled => Pkshell.Core.Util.EnvVars.Get("EXTERNAL") == "0";
+
+    private static List<Candidate> Candidates() =>
+        Disabled ? [] : FindCandidates(SnapshotProcesses(), Environment.ProcessId, IncludeAll);
+
     public static List<ProcEntry> SnapshotProcesses()
     {
         var list = new List<ProcEntry>();
@@ -260,7 +266,7 @@ public sealed class ExternalConsoles : IDisposable
     /// </summary>
     public static List<SessionDto> Peek()
     {
-        var candidates = FindCandidates(SnapshotProcesses(), Environment.ProcessId, IncludeAll);
+        var candidates = Candidates();
         return candidates.Select(c => new SessionDto
         {
             Id = "ext-" + c.Proc.Pid,
@@ -280,8 +286,7 @@ public sealed class ExternalConsoles : IDisposable
         {
             if (DateTime.UtcNow - _cacheTime < TimeSpan.FromSeconds(2)) return _cache.Select(s => WithClients(s.Clone())).ToList();
         }
-        var procs = SnapshotProcesses();
-        var candidates = FindCandidates(procs, Environment.ProcessId, IncludeAll);
+        var candidates = Candidates();
         var infos = candidates.Count == 0 ? new List<ConsoleInfo>() : QueryConsoleInfo(candidates.Select(c => c.Proc.Pid));
         var now = Ids.IsoNow();
         var tabTitles = TabTitlesFor(infos);
@@ -371,7 +376,7 @@ public sealed class ExternalConsoles : IDisposable
     /// </summary>
     public void WatchNewAgents()
     {
-        var candidates = FindCandidates(SnapshotProcesses(), Environment.ProcessId, IncludeAll);
+        var candidates = Candidates();
         List<SessionDto> known;
         lock (_cacheGate) known = _cache;
         // A window already open on a phone has a bridge before its AI starts: the last listing decides, not the bridge.

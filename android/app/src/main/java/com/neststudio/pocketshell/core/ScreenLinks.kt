@@ -15,12 +15,44 @@ object ScreenLinks {
     data class ScreenLink(val url: String, val pieces: List<Piece>) {
         internal var more: () -> List<String> = { emptyList() }
 
+        /** Where each piece after the first starts in [url] (empty when that is not known). */
+        internal var cuts: List<Int> = emptyList()
+
+        /** The links of the screen from row [Piece.row] on, as if nothing stood above; null: the terminal itself wrapped the line there. */
+        internal var from: (Piece) -> List<ScreenLink>? = { null }
+
         /** What else the text may mean ([TerminalLinks.Link.others]); worked out when asked, not at every draw. */
         val others: List<String> get() = more().distinct() - url
+
+        /** The link a tap on its piece number [piece] means: a path that ends above that row is not it. */
+        fun link(piece: Int): TerminalLinks.Link {
+            val all = others
+            if (piece == 0 || cuts.size < piece) return TerminalLinks.Link(0, 0, url, all)
+            val at = cuts[piece - 1]
+            return TerminalLinks.Link(0, 0, url, all.filter { it.length > at }) {
+                (1..piece).mapNotNull { i ->
+                    val p = pieces[piece]
+                    val alone = from(pieces[i])?.firstOrNull { l -> l.pieces.any { it.row == p.row && it.start < p.end && p.start < it.end } }
+                    val cut = cuts[i - 1]
+                    if (alone == null || TerminalLinks.isWeb(alone.url)) null
+                    else TerminalLinks.Apart(
+                        TerminalLinks.Link(0, 0, url.substring(0, cut).trimEnd(), all.filter { it.length <= cut }),
+                        alone.link(alone.pieces.indexOfFirst { it.row == p.row }),
+                    )
+                }
+            }
+        }
     }
 
     /** Programs keep up to this many columns free at the right edge of the lines they break. */
     private const val EDGE = 4
+    private const val MAX_WORDS = 8
+
+    /** More paths than this are not asked of the PC for one tap. */
+    private const val MAX_READINGS = 80
+
+    /** No path goes on past one of these. */
+    private const val ENDS = "\"'`<>|*?:"
     private val CONTINUES = Regex("""[A-Za-z0-9/?&=%#._~+\-][A-Za-z0-9/?&=%#._~+\-:,;@!()\[\]]*""")
 
     /** A path cut into more rows than this is not followed further. */
@@ -50,8 +82,18 @@ object ScreenLinks {
         fun col(i: Int) = cols[i]
         fun end(i: Int) = ends[i]
 
+        /** The links of this cell's lines from [p] on. */
+        fun alone(p: Piece, detect: (String) -> List<TerminalLinks.Link>): List<ScreenLink> {
+            val rest = Cells()
+            for (i in text.indices) if (rows[i] >= p.row) rest.add(text[i], rows[i], cols[i], ends[i])
+            return rest.links(detect)
+        }
+
         /** What the last path may be with the next line, which did not surely belong to it. */
         var goesOn: () -> List<String> = { emptyList() }
+
+        /** The end of this line that may be the start of a path ending in the next one. */
+        var open: List<String> = emptyList()
 
         fun links(detect: (String) -> List<TerminalLinks.Link>): List<ScreenLink> = detect(text.toString()).map { l ->
             val pieces = mutableListOf<Piece>()
@@ -66,17 +108,69 @@ object ScreenLinks {
                 pieces += Piece(row, from, to)
                 if (i < l.end) cuts += i - l.start
             }
-            val next = if (l.end >= text.trimEnd().length - 1) goesOn else null
+            // A name with spaces is a link up to where it surely goes; the rest of the line may belong to it all the same.
+            val next = if (l.end >= text.trimEnd().length - 1 || (file && PathLinks.openAt(text.toString().trimEnd()) == l.start)) goesOn else null
             ScreenLink(l.url, pieces).apply {
-                if (file) more = { l.others + (if (l.url.length == l.end - l.start) cuts.flatMap { cut(l.url, it) } else emptyList()) + next?.invoke().orEmpty() }
+                if (file && l.url.length == l.end - l.start) this.cuts = cuts
+                if (file) more = {
+                    val names = l.others + next?.invoke().orEmpty()
+                    if (l.url.length != l.end - l.start) names
+                    else {
+                        // Breaks in the rest of the line count too, for the readings that reach over it.
+                        val n = text.trimEnd().length
+                        val own = text.substring(l.start, n)
+                        val all = (l.start + 1 until n).filter { rows[it] != rows[it - 1] }.map { it - l.start }
+                        (ends(l.url, cuts) + (listOf(l.url) + names).flatMap { if (it.commonPrefixWith(own).length >= minOf(it.length, own.length)) ways(it, all) else listOf(it) }).distinct().take(MAX_READINGS)
+                    }
+                }
             }
         }
 
-        /** Two lines read as one path [url]: it may also end where they met, or the break was at a space (or was not). */
-        private fun cut(url: String, at: Int): List<String> {
+        /** [link] may be the end of a path that began in the line above, which ends in one of [open]. */
+        fun reachBack(link: ScreenLink, open: List<String>) {
+            val p = link.pieces[0]
+            if (p.row != rows[0] || TerminalLinks.isWeb(link.url)) return
+            val first = text.indexOfFirst { it != ' ' }
+            val at = (first until text.length).firstOrNull { rows[it] == p.row && cols[it] == p.start } ?: return
+            val head = text.substring(first, at)
+            if (PathLinks.openAt(text.substring(first)) == 0 || head.count { it == ' ' } > MAX_WORDS || head.any { it in ENDS }) return
+            val more = link.more
+            link.more = { open.flatMap { listOf("$it $head${link.url}", it + head + link.url) } + more() }
+        }
+
+        /** The line above ended in one of [open] and this one is full of more words: the name may go on below. */
+        fun stillOpen(open: List<String>, columns: Int): List<String> {
+            val t = text.toString().trim()
+            if (t.isEmpty() || open.size > 16 || t.any { it in ENDS } || t.count { it == ' ' } > MAX_WORDS || PathLinks.finished(t) ||
+                PathLinks.openAt(t) >= 0 || (ends[text.trimEnd().length - 1] - 1) % columns + 1 < columns / 2) return emptyList()
+            return open.flatMap { listOf("$it $t", it + t) }
+        }
+
+        /** Lines read as one path [url]: it may also end where two of them met. */
+        private fun ends(url: String, cuts: List<Int>): List<String> = cuts.mapNotNull { at ->
             val before = url.substring(0, at).trimEnd()
-            val other = if (before.length < at) before + url.substring(at).trimStart() else before + " " + url.substring(at)
-            return if (before.last() == '\\' || before.last() == '/') listOf(other) else listOf(before, other)
+            // A file whose row starts with its `\`: the folder before it is not what the text names.
+            before.takeIf { it.last() != '\\' && it.last() != '/' && !(url[at] == '\\' && PathLinks.finished(url)) }
+        }
+
+        /** [name] with each of the line breaks at [cuts] read as a space and as nothing (with many of them: one at a time, and all). */
+        private fun ways(name: String, cuts: List<Int>): List<String> {
+            val open = cuts.filter { at -> at < name.length && name[at] !in "\\/ " && name.substring(0, at).trimEnd().last() !in "\\/" }
+            if (open.isEmpty()) return listOf(name)
+            val sets = if (open.size <= 3) 0 until (1 shl open.size) else listOf(0, (1 shl open.size.coerceAtMost(30)) - 1) + open.indices.map { 1 shl it }
+            return sets.map { set ->
+                val s = StringBuilder(name)
+                for (k in open.indices.reversed()) if (set shr k and 1 == 1) {
+                    if (s[open[k] - 1] == ' ') s.deleteCharAt(open[k] - 1) else s.insert(open[k], ' ')
+                }
+                s.toString()
+            }
+        }
+
+        /** The text from character [from] on, which fills this line to its end, in all the [ways] its rows can be read. */
+        fun endingAt(from: Int): List<String> {
+            val n = text.trimEnd().length
+            return ways(text.substring(from, n), (from + 1 until n).filter { rows[it] != rows[it - 1] }.map { it - from })
         }
     }
 
@@ -93,23 +187,36 @@ object ScreenLinks {
     ): List<ScreenLink> {
         val found = mutableListOf<ScreenLink>()
         inTables(rows, width, shown, detect, found)
+        /** The links from piece [p]'s row on, its table or the lines above left out. */
+        fun alone(p: Piece): List<ScreenLink>? =
+            if (p.row > 0 && rows[p.row - 1].wrapped && !rows[p.row].text.startsWith(' ')) null
+            else find(rows.subList(p.row, minOf(rows.size, p.row + MAX_ROWS)), columns, width, detect = detect)
+                .map { l -> l.copy(pieces = l.pieces.map { it.copy(row = it.row + p.row) }).also { it.more = l.more; it.cuts = l.cuts } }
         val inTable = found.flatMap { it.pieces }.groupBy { it.row }
         var r = 0
+        var open = emptyList<String>()
         while (r < rows.size) {
             var end = r
             var some = false
             while (true) {
                 some = some || rows[end].text.let { it.indexOf(':') >= 0 || PathLinks.mayHold(it) || cutWord(it) }
+                // `docs` at the edge, `\guide.md` below it.
+                some = some || rows.getOrNull(end + 1)?.text?.trimStart()?.firstOrNull().let { it == '\\' || it == '/' }
                 if (!rows[end].wrapped || end == rows.size - 1) break
                 end++
             }
-            if (!some) { r = end + 1; continue } // nothing starts here
+            if (!some && open.isEmpty()) { r = end + 1; continue } // nothing starts here
             val start = r
             val line = Cells()
             r = logicalLine(rows, r, columns, width, line, detect)
+            val before = open
+            open = line.open.ifEmpty { if (before.isEmpty()) before else line.stillOpen(before, columns) }
             if (r <= shown.first || start > shown.last) continue
             for (l in line.links(detect)) {
-                if (l.pieces.none { p -> inTable[p.row].orEmpty().any { p.start < it.end && it.start < p.end } }) found += l
+                if (l.pieces.any { p -> inTable[p.row].orEmpty().any { p.start < it.end && it.start < p.end } }) continue
+                if (before.isNotEmpty()) line.reachBack(l, before)
+                l.from = ::alone
+                found += l
             }
         }
         return found
@@ -177,7 +284,7 @@ object ScreenLinks {
         val text = out.text.toString()
         val cut = end >= columns - EDGE && (edge < 0 || kotlin.math.abs(end - edge) <= 1)
         val abs = PathLinks.openAt(text)
-        if (!cut && abs < 0) return null
+        if (!cut && abs < 0) { out.open = relativeOpen(text, rows[r].text, end, columns, width); return null }
         val from = if (abs >= 0) abs else text.lastIndexOf(' ') + 1
         val tail = text.substring(from)
         if (indent > out.col(from)) return null
@@ -189,7 +296,8 @@ object ScreenLinks {
         while (token.length > 1 && k - r < MAX_ROWS && k + 1 < rows.size && rows[k].text.trim().let { ' ' !in it } && columnsOf(rows[k].text.trimEnd(), width) >= columns - EDGE) {
             token += rows[++k].text.trim().substringBefore(' ')
         }
-        if (NEW_LINK.containsMatchIn(token)) return null
+        if (NEW_LINK.containsMatchIn(token) || (token[0] == '/' && '\\' in tail)) return null
+        if (token.startsWith("\\\\") && !tail.substring(minOf(2, tail.length)).contains("\\\\")) return null // a network path of its own
         val b = tail.length
         val whole = PathLinks.finished(tail) // `a.md`: only a longer type (`a.js` + `on`) goes on
         val quote = PathLinks.closer(text, from)?.takeIf { it !in tail }
@@ -218,15 +326,36 @@ object ScreenLinks {
             val l = over(token)
             if (l != null) {
                 val sure = if (hasFolder(beyond(l, token))) !whole else PathLinks.finished(l.url)
-                // A relative name only when the word is too long for one line: shorter ones are never cut.
-                val long = abs >= 0 || (columnsOf(tail, width) + columnsOf(token, width) > end - indent)
+                // A relative name only when the word is too long for one line (shorter ones are rarely cut) or is a path by its looks.
+                val long = abs >= 0 || PathLinks.surelyPath(tail) || (columnsOf(tail, width) + columnsOf(token, width) > end - indent)
                 if (sure && long) return false
             }
         }
-        if (abs < 0) return null
+        if (abs < 0) { out.open = relativeOpen(text, rows[r].text, end, columns, width); return null }
         if (spaced != null) return true
-        if (cut || wordBreak) out.goesOn = { PathLinks.goneOn(tail, token) }
+        if (!whole && (cut || wordBreak)) {
+            out.open = out.endingAt(from)
+            out.goesOn = {
+                val names = PathLinks.goneOn(tail, token).toMutableList()
+                // The name may have spaces and fill more rows: every way to read on, longest checked first.
+                var ways = if (cut) listOf(" $rest", rest) else listOf(" $rest")
+                for (j in r + 1..r + 3) {
+                    for (w in ways) over(w)?.let { l -> names += (listOf(l.url) + l.others).map { it.removePrefix(opener) }.filter { it.length > b } }
+                    val next = rows.getOrNull(j)?.text?.trim().orEmpty()
+                    if (next.isEmpty() || columnsOf(rows[j - 1].text.trimEnd(), width) + 1 + columnsOf(next.substringBefore(' '), width) <= columns - EDGE) break
+                    ways = ways.flatMap { listOf("$it $next", it + next) }
+                }
+                names
+            }
+        }
         return null
+    }
+
+    /** A relative path with a folder (`docs\새`) at the end of [text] whose next word did not fit in the line. */
+    private fun relativeOpen(text: String, next: String, end: Int, columns: Int, width: (Int) -> Int): List<String> {
+        val word = text.substring(text.lastIndexOf(' ') + 1).trimStart('`', '"', '\'', '(')
+        val fits = end + 1 + columnsOf(next.trim().substringBefore(' '), width) <= columns - EDGE
+        return if (fits || word.none { it == '\\' || it == '/' } || word.any { it in ENDS } || PathLinks.finished(word)) emptyList() else listOf(word)
     }
 
     private fun columnsOf(s: String, width: (Int) -> Int): Int {
@@ -304,12 +433,12 @@ object ScreenLinks {
                     val free = full - (cell.end(cell.text.length - 1) - col)
                     // One column left before a wide character: it did not fit, a path was cut there too.
                     val cut = free == 1 && k + 1 < group.size && nextIsWide(rows[first + k + 1].text, group[k + 1][c].index, width) &&
-                        cell.text.substring(cell.text.lastIndexOf(" ") + 1).contains('\\')
+                        cell.text.substring(cell.text.lastIndexOf(" ") + 1).let { '\\' in it || PathLinks.surelyPath(it) || ('/' in it && it.last() in '가'..'힣') }
                     if (cell.text.length > before && free > 0 && !cut) {
                         cell.add(' ', first + k, cell.end(cell.text.length - 1), cell.end(cell.text.length - 1))
                     }
                 }
-                found += cell.links(detect)
+                for (l in cell.links(detect)) found += l.apply { from = { p -> cell.alone(p, detect) } }
             }
             first += group.size
         }
@@ -330,7 +459,7 @@ object ScreenLinks {
         val starts = IntArray(lines.size)
         for (i in 1 until lines.size) starts[i] = starts[i - 1] + lines[i - 1].length + 1
         val out = ArrayList<TerminalLinks.Link>()
-        for (l in find(lines.map { Row(it, false) }, columns, width, detect = detect)) for (p in l.pieces) {
+        for (l in find(lines.map { Row(it, false) }, columns, width, detect = detect)) for ((k, p) in l.pieces.withIndex()) {
             val line = lines[p.row]
             var col = 0
             var i = 0
@@ -341,7 +470,7 @@ object ScreenLinks {
                 col += if (cp in 0x20..0x7E) 1 else width(cp).coerceAtLeast(0)
                 i += Character.charCount(cp)
             }
-            if (from >= 0) out += TerminalLinks.Link(starts[p.row] + from, starts[p.row] + i, l.url, l.others)
+            if (from >= 0) out += l.link(k).copy(start = starts[p.row] + from, end = starts[p.row] + i)
         }
         out.sortBy { it.start }
         return out

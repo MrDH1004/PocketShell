@@ -48,8 +48,8 @@ object VoiceSend {
         else -> unfit(heard)?.let { Plan(Act.HOLD, it) } ?: place(now)
     }
 
-    /** Why [heard] itself must not be sent without a look at it, or null (the 챗's mic asks the same). */
-    fun unfit(heard: Dictation.Heard): Why? = when {
+    /** Why [heard] itself must not be sent without a look at it, or null. */
+    private fun unfit(heard: Dictation.Heard): Why? = when {
         heard.end == Dictation.End.LEFT -> Why.LEFT
         heard.end != Dictation.End.USER -> Why.STOPPED
         !heard.complete -> Why.NOT_FINAL
