@@ -1267,7 +1267,7 @@ public sealed partial class HostServer : IDisposable
             });
         });
 
-        // The code in the recent answers as written (0.2.241+): what a tap or a selection on the wrapped screen stands for.
+        // The code in the recent answers as written (0.2.242+): what a tap or a selection on the wrapped screen stands for.
         // From the same part of the conversation as the chat view, so a guest may ask too. since = the last answer's cursor.
         app.MapGet("/api/sessions/{id}/code", (string id, string? since) =>
         {
@@ -1285,7 +1285,7 @@ public sealed partial class HostServer : IDisposable
             }
         });
 
-        // A command from this session's AI, confirmed on the phone (0.2.241+): a new session in the same folder runs it.
+        // A command from this session's AI, confirmed on the phone (0.2.242+): a new session in the same folder runs it.
         // Its own route, so an older PC answers 404. Guests never get here (ShareAccess has no such path).
         app.MapPost("/api/sessions/{id}/run", async (HttpContext ctx, string id) =>
         {

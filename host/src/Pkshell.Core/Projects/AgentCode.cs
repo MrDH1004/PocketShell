@@ -6,7 +6,7 @@ namespace Pkshell.Core.Projects;
 public sealed record CodeText(string Text, bool Block, string? Lang);
 
 /// <summary>
-/// The inline code and code blocks of a conversation's recent answers (0.2.241+). The terminal shows them wrapped and
+/// The inline code and code blocks of a conversation's recent answers (0.2.242+). The terminal shows them wrapped and
 /// indented; the phone finds the original of what was tapped or selected in this list.
 /// </summary>
 public static class AgentCode

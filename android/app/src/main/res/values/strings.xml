@@ -334,7 +334,7 @@
     <string name="files_detail_size">크기: %1$s (%2$,d바이트)</string>
     <string name="files_detail_modified">수정: %1$s</string>
     <string name="files_detail_path">PC 경로: %1$s</string>
-    <!-- Commands in AI answers, pasting into a shell (0.2.241+) -->
+    <!-- Commands in AI answers, pasting into a shell (0.2.242+) -->
     <string name="command_title">명령</string>
     <string name="command_title_lines">명령 · %1$d줄</string>
     <string name="command_unsure">줄을 합친 결과, 확인 필요</string>
@@ -357,7 +357,7 @@
     <string name="command_new_sub">이 세션의 폴더에서 %1$s로 실행</string>
     <string name="command_open_path">경로 열기</string>
     <string name="command_copied">명령을 복사했습니다</string>
-    <string name="command_host_old">명령 실행은 PC 호스트 0.2.241 이상에서 됩니다. PC 호스트를 업데이트하세요.</string>
+    <string name="command_host_old">명령 실행은 PC 호스트 0.2.242 이상에서 됩니다. PC 호스트를 업데이트하세요.</string>
     <string name="command_not_typed_title">명령을 입력하지 않았습니다</string>
     <string name="command_not_typed">관리자 터미널이 입력을 받을 준비가 되지 않았습니다.\n\n%1$s</string>
     <string name="paste_lines_title">여러 줄 붙여넣기</string>

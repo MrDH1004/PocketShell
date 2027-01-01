@@ -29,7 +29,7 @@ object BatchRunner {
     fun run(activity: AppCompatActivity, api: ApiClient, path: String) =
         start(activity, PcPath.name(path), R.string.batch_host_old) { api.runBatch(path, UiPrefs(activity).lastGrid) }
 
-    /** A command from the AI of session [id], confirmed in [CommandSheet] (0.2.241+). */
+    /** A command from the AI of session [id], confirmed in [CommandSheet] (0.2.242+). */
     fun command(activity: AppCompatActivity, api: ApiClient, id: String, command: String, shell: String) =
         start(activity, activity.getString(R.string.command_title), R.string.command_host_old) { api.runCommand(id, command, shell, UiPrefs(activity).lastGrid) }
 

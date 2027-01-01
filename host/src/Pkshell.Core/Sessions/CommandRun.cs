@@ -4,7 +4,7 @@ using System.Text;
 namespace Pkshell.Core.Sessions;
 
 /// <summary>
-/// Running a command the phone's user confirmed (POST /api/sessions/{id}/run, 0.2.241+): a new session in the folder of
+/// Running a command the phone's user confirmed (POST /api/sessions/{id}/run, 0.2.242+): a new session in the folder of
 /// the session whose AI wrote it. Like <see cref="BatchRun"/>, the command never becomes part of a command line:
 /// PowerShell and Git Bash take it from an environment variable and run it as if typed; cmd has no such way that keeps
 /// %, ^ and &amp; (it would read them once more or not at all), so there it is typed.

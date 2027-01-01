@@ -33,7 +33,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 
 /**
- * A tapped command of an AI answer (0.2.241+): shown whole and editable, with what can be done with it below. The text
+ * A tapped command of an AI answer (0.2.242+): shown whole and editable, with what can be done with it below. The text
  * was written by others, so nothing runs from the tap, and what runs is what stands in the box.
  */
 class CommandSheet(

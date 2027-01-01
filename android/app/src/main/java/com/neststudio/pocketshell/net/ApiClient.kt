@@ -567,13 +567,13 @@ class ApiClient(
         return SessionInfo.fromJson(JSONObject(request("POST", "/api/files/run", body, once = true)))
     }
 
-    /** `GET /api/sessions/{id}/code` (host ≥ 0.2.241): the code in the AI's recent answers as written; null = the same as at [since] or none to be had. */
+    /** `GET /api/sessions/{id}/code` (host ≥ 0.2.242): the code in the AI's recent answers as written; null = the same as at [since] or none to be had. */
     suspend fun sessionCode(id: String, since: String?): Pair<String, List<com.neststudio.pocketshell.core.CodeText>>? {
         val text = request("GET", "/api/sessions/$id/code" + if (since != null) "?since=${q(since)}" else "")
         return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { com.neststudio.pocketshell.core.CodeText.parse(text) }
     }
 
-    /** `POST /api/sessions/{id}/run` (host ≥ 0.2.241): a new [shell] session in the folder of session [id] that runs [command]. Never sent twice. */
+    /** `POST /api/sessions/{id}/run` (host ≥ 0.2.242): a new [shell] session in the folder of session [id] that runs [command]. Never sent twice. */
     suspend fun runCommand(id: String, command: String, shell: String, grid: Pair<Int, Int>?): SessionInfo {
         val body = JSONObject().put("command", command).put("shell", shell)
         if (grid != null) body.put("cols", grid.first).put("rows", grid.second)
