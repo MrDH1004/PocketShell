@@ -44,7 +44,7 @@ object ScreenProtocol {
 
     /**
      * `/ws/screen` query: the long side the phone wants (host clamps to 320..3840), the frame rate, the monitor. `fps` and `kbps`
-     * are fixed values for hosts before 0.2.242; newer ones follow the connection up to `maxfps` and `maxkbps`.
+     * are fixed values for hosts before 0.2.243; newer ones follow the connection up to `maxfps` and `maxkbps`.
      */
     fun query(q: ScreenQuality.Ask, monitor: Int = 0): String =
         "max=${q.maxSize}&fps=${q.fps}&kbps=${q.kbps}&ack=1&maxfps=${q.maxFps}&maxkbps=${q.maxKbps}" +
