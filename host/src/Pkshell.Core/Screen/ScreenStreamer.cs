@@ -318,6 +318,9 @@ public sealed class ScreenStreamer : IDisposable
         long start = Stopwatch.GetTimestamp(), lastEncode = long.MinValue / 2;
         // After the last change the same picture goes out again and again: each one is sharper, until nothing is left to add.
         long changedAt = start;
+        // Mobile data and the saving mode ask for little: sharpening must not cost them more than the change itself did.
+        bool frugal = options.Bitrate <= 1_000_000;
+        int settleBytes = frugal ? SettleBytes / 8 : SettleBytes;
         int settling = 0, small = 0, added = 0, bitrate = options.Bitrate;
         void Settle(int bytes)
         {
@@ -325,7 +328,7 @@ public sealed class ScreenStreamer : IDisposable
             // The encoder saves up in between: only a row of next to empty pictures means that it is done.
             small = bytes < 600 ? small + 1 : 0;
             added += bytes;
-            if (small >= 30 || added > SettleBytes) settling = 0;
+            if (small >= 30 || added > settleBytes) settling = 0;
         }
 #if REMOTE_TEST
         Log.Info($"screen: clock {start / (double)freq:F6}"); // capture times + this = QueryPerformanceCounter seconds
@@ -391,7 +394,7 @@ public sealed class ScreenStreamer : IDisposable
                 interval = freq / fps;
                 // The encoder shares the bitrate out over the frame rate it was opened with.
                 // A picture that stands still may take more: nothing newer waits behind it, and MaySend keeps to the connection.
-                int want = (int)Math.Min(100_000_000, (long)pacer.Bitrate * options.Fps / fps * (settle && !dirty ? 2 : 1));
+                int want = (int)Math.Min(100_000_000, (long)pacer.Bitrate * options.Fps / fps * (settle && !dirty && !frugal ? 2 : 1));
                 if (Math.Abs(want - bitrate) > bitrate / 20 && enc.SetBitrate(want)) bitrate = want;
                 if (!pacer.MaySend(ms)) continue;
             }
