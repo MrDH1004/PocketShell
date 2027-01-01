@@ -296,6 +296,7 @@
     open.addEventListener("click", function () { openSession(s); });
     li.appendChild(open);
     if (s.kind === "external") li.appendChild(el("span", "badge pc", "PC"));
+    if (s.adminDevice) li.appendChild(el("span", "badge admin", "관리자"));
     if (s.agentState && STATE_LABEL[s.agentState] && !isHistory(s)) {
       li.appendChild(el("span", "badge " + s.agentState, STATE_LABEL[s.agentState]));
     }
@@ -345,6 +346,7 @@
 
   function endSession(s) {
     var what = s.kind === "external" ? "PC 콘솔 창과 그 안에서 실행 중인 프로그램이 모두 종료됨." : "기록은 '최근'에 남음.";
+    if (s.adminDevice) what = "관리자 터미널은 기록이 남지 않음.";
     if (!confirm("'" + displayTitle(s) + "' 세션을 종료할까?\n" + what)) return;
     api("POST", "/api/sessions/" + encodeURIComponent(s.id) + "/end").then(function () { loadList(); })
       .catch(function (err) { if (err.status !== 401) alert("종료 실패: " + err.message); });
@@ -357,6 +359,7 @@
   }
 
   function openSession(s) {
+    if (s.adminDevice) { alert("관리자 세션은 연 폰에서만 볼 수 있음."); return; }
     if (s.kind === "favorite") {
       api("POST", "/api/sessions", { cwd: s.cwd }).then(function (n) { openTerminal(n); })
         .catch(function (err) { if (err.status !== 401) alert("새 세션 실패: " + err.message); });
@@ -1948,7 +1951,8 @@
     var id = decodeURIComponent((location.hash || "").slice(1));
     if (id) {
       api("GET", "/api/sessions/" + encodeURIComponent(id)).then(function (s) {
-        if (s && s.state === "running" || s && s.kind === "external") openTerminal(s); else openList();
+        if (s && s.adminDevice) openList();
+        else if (s && s.state === "running" || s && s.kind === "external") openTerminal(s); else openList();
       }).catch(function (err) { if (err.status !== 401) openList(); });
     } else {
       openList();

@@ -45,4 +45,24 @@
         android:importantForAutofill="no"
         android:inputType="text"
         android:maxLines="1" />
+
+    <!-- Host ≥ 0.2.239 only (SessionListActivity.offerAdmin) -->
+    <CheckBox
+        android:id="@+id/adminCheck"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:text="@string/admin_open"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/adminNote"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingStart="32dp"
+        android:paddingEnd="0dp"
+        android:text="@string/admin_open_note"
+        android:textColor="@color/text_muted"
+        android:textSize="12sp"
+        android:visibility="gone" />
 </LinearLayout>

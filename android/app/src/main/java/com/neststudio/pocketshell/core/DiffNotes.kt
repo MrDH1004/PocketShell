@@ -122,6 +122,6 @@ object AgentPrompts {
      */
     fun targets(sessions: List<SessionInfo>, root: String): List<SessionInfo> =
         ShareTargets.order(sessions).filter { s ->
-            (s.agent != null || s.agentState != null) && s.cwd.isNotBlank() && root.isNotBlank() && PcPath.inside(s.cwd, root)
+            !s.isAdmin && (s.agent != null || s.agentState != null) && s.cwd.isNotBlank() && root.isNotBlank() && PcPath.inside(s.cwd, root)
         }
 }

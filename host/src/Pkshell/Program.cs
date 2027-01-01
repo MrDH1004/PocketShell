@@ -188,7 +188,7 @@ public static class Program
         {
             var last = Str(s, "lastActivity");
             if (DateTimeOffset.TryParse(last, out var t)) last = t.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.CurrentCulture);
-            rows.Add(new[] { Str(s, "kind"), Str(s, "id"), Str(s, "title"), Str(s, "shell"), Str(s, "cwd"), Str(s, "state"), last });
+            rows.Add(new[] { Str(s, "adminDevice").Length > 0 ? "admin" : Str(s, "kind"), Str(s, "id"), Str(s, "title"), Str(s, "shell"), Str(s, "cwd"), Str(s, "state"), last });
         }
         PrintTable(rows);
         return 0;

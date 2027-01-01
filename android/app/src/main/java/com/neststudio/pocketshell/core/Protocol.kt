@@ -36,7 +36,13 @@ data class SessionInfo(
     val branch: String? = null,
     /** The folder is a linked git worktree (host ≥ 0.2.193). */
     val worktree: Boolean = false,
+    /** Admin terminal (host ≥ 0.2.239): the device id of the phone that opened it and alone may use it. */
+    val adminDevice: String? = null,
+    /** Admin terminal: what this phone signs to type in it again. */
+    val adminSid: String? = null,
 ) {
+    val isAdmin: Boolean get() = adminDevice != null
+
     val isExternal: Boolean get() = kind == KIND_EXTERNAL
 
     /**
@@ -91,6 +97,8 @@ data class SessionInfo(
             reused = o.optBoolean("reused", false),
             branch = if (o.has("branch") && !o.isNull("branch")) o.optString("branch").ifBlank { null } else null,
             worktree = o.optBoolean("worktree", false),
+            adminDevice = if (o.has("adminDevice") && !o.isNull("adminDevice")) o.optString("adminDevice") else null,
+            adminSid = if (o.has("adminSid") && !o.isNull("adminSid")) o.optString("adminSid") else null,
         )
 
         /** Starred folders in `GET /api/sessions` (host ≥ 0.2.133; older hosts: none). */
@@ -126,6 +134,10 @@ object SessionActions {
         if (s.isFavoriteStub) {
             add(SessionAction.FAVORITE)
             if (canClean) add(SessionAction.DELETE_WITH_FOLDER)
+            return@buildList
+        }
+        if (s.isAdmin) { // leaves no record: ending is all there is
+            add(SessionAction.END)
             return@buildList
         }
         // 세션 종료 comes first: it is what a long press on a live session is most often for.
@@ -240,6 +252,8 @@ sealed class ServerMessage {
     data class Size(val cols: Int, val rows: Int) : ServerMessage()
     data class Exit(val code: Int) : ServerMessage()
     data object ReplayEnd : ServerMessage()
+    /** Admin terminal: the PC did not accept what was typed on this connection (key or order). */
+    data object InputRefused : ServerMessage()
     /** External consoles: lines that scrolled off the PC window before this connection (oldest first). */
     data class History(val lines: List<String>) : ServerMessage()
     data class Unknown(val type: String) : ServerMessage()
@@ -259,6 +273,7 @@ sealed class ServerMessage {
                 "size" -> Size(o.optInt("cols", 0), o.optInt("rows", 0))
                 "exit" -> Exit(o.optInt("code", 0))
                 "replay-end" -> ReplayEnd
+                "input-refused" -> InputRefused
                 "history" -> History(o.optJSONArray("lines")?.let { a -> (0 until a.length()).map { a.optString(it, "") } } ?: emptyList())
                 else -> Unknown(type)
             }

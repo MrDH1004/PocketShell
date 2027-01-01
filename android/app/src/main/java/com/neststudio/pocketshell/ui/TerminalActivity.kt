@@ -153,6 +153,12 @@ class TerminalActivity : AppCompatActivity() {
         val text = r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim().orEmpty()
         if (text.isNotEmpty()) insertText(text)
     }
+    private val adminFlow = AdminFlow(this)
+    /** Admin terminal: its id at the PC (signed to type in it again after an app restart); null for a normal session. */
+    private var adminSid: String? = null
+    private var adminAttach: kotlinx.coroutines.Job? = null
+    private var adminRefusedAt = 0L
+
     /** In-app voice input (tap to start, tap to stop); the system popup above stays the fallback without the mic permission. */
     private var dictation: VoiceDictation? = null
     private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -200,6 +206,7 @@ class TerminalActivity : AppCompatActivity() {
         zoom.onOverscrollY = { terminalView.scrollByFinger(it) } // zoomed: dragging past the edge scrolls history
         // Pinch magnifies the picture (gallery zoom); the grid and the PC width change only with the font size
         // (view settings), which re-fits live.
+        adminSid = intent.getStringExtra(EXTRA_ADMIN)
         titleView.text = titled(intent.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { sessionId })
         // Watching only: the keyboard never opens by itself (the window asks for it to be always visible otherwise).
         if (readOnly) window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
@@ -212,6 +219,7 @@ class TerminalActivity : AppCompatActivity() {
                     terminalView.resetRemoteOffset()
                     drawExternal()
                 }
+                if (adminSid != null && connection?.sealer == null) return attachAdmin()
                 connection?.sendInput(data)
             }
 
@@ -223,6 +231,8 @@ class TerminalActivity : AppCompatActivity() {
         connection = TerminalConnection(apiClient.http, apiClient.hosts, pairing.port, pairing.token, com.neststudio.pocketshell.net.HandlerPoster, connectionListener) {
             if (viewCols > 0) viewCols to viewRows else 80 to 24
         }
+
+        if (adminSid != null) showAsAdmin()
 
         terminalView.setTerminalViewClient(viewClient)
         terminalView.setLinkRanges(linkMarker)
@@ -264,7 +274,50 @@ class TerminalActivity : AppCompatActivity() {
         }
 
         if (sessionKind == SessionInfo.KIND_HISTORY) resumeHistory() else connection?.sessionId = sessionId
-        if (savedInstanceState == null && !readOnly) deliverShared()
+        if (savedInstanceState == null && !readOnly && adminSid == null) deliverShared()
+        if (adminSid != null && connection?.sealer == null) main.post { attachAdmin() }
+    }
+
+    /** Red mark, sealed input. Only what the user types is sent: an image would be attached by a path the PC names. */
+    private fun showAsAdmin() {
+        titleView.apply {
+            setTextColor(ContextCompat.getColor(context, R.color.diff_del))
+            compoundDrawablePadding = (4 * resources.displayMetrics.density).toInt()
+            setAdminShield(14)
+        }
+        findViewById<View>(R.id.pasteImageButton).visibility = View.GONE
+        session.mMuteReplies = true
+        connection?.admin = true
+        connection?.sealer = AdminFlow.sealer(sessionId)
+    }
+
+    /** Admin terminal without its input key (the app was restarted): fingerprint or screen lock again, until then only the screen. */
+    private fun attachAdmin() {
+        val client = api ?: return
+        val sid = adminSid ?: return
+        if (adminAttach?.isActive == true || !session.isRunning) return
+        adminAttach = lifecycleScope.launch {
+            try {
+                val s = adminFlow.attach(client, pcId, sessionId, sid)
+                connection?.sealer = s
+                if (s == null) Toast.makeText(this@TerminalActivity, R.string.admin_need_auth, Toast.LENGTH_LONG).show()
+            } catch (e: IOException) {
+                Toast.makeText(this@TerminalActivity, e.message ?: getString(R.string.admin_err_open), Toast.LENGTH_LONG).show()
+            } catch (e: org.json.JSONException) {
+                Toast.makeText(this@TerminalActivity, R.string.admin_err_open, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    /** The PC did not take what was typed: a new connection starts the count over; refused again at once, the key is wrong. */
+    private fun onInputRefused() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - adminRefusedAt < ADMIN_REFUSED_TWICE_MS) {
+            AdminFlow.forget(sessionId)
+            connection?.sealer = null
+            attachAdmin()
+        } else connection?.reconnectNow()
+        adminRefusedAt = now
     }
 
     /**
@@ -426,9 +479,11 @@ class TerminalActivity : AppCompatActivity() {
                     try {
                         val s = client.session(sessionId)
                         lastSnapshot = s
-                        onAgentKnown(s.state == SessionInfo.STATE_RUNNING && com.neststudio.pocketshell.core.ChatView.offered(s.agent))
-                        offerQuestions(guest == null && s.state == SessionInfo.STATE_RUNNING && s.agent != null)
-                        askedPrompt = s.prompt.takeIf { s.agentState == com.neststudio.pocketshell.core.AgentState.WAITING }
+                        // Chat, questions and answering go through the PC's server: not for admin terminals.
+                        val offers = s.state == SessionInfo.STATE_RUNNING && adminSid == null
+                        onAgentKnown(offers && com.neststudio.pocketshell.core.ChatView.offered(s.agent))
+                        offerQuestions(guest == null && offers && s.agent != null)
+                        askedPrompt = s.prompt.takeIf { offers && s.agentState == com.neststudio.pocketshell.core.AgentState.WAITING }
                         showQuickReplies(quickShown())
                     } catch (e: IOException) {
                         // offline or the session ended: the connection status already says so
@@ -441,7 +496,8 @@ class TerminalActivity : AppCompatActivity() {
     }
 
     /** The session's name, marked when it is shared with this phone for watching only. */
-    private fun titled(name: CharSequence): String = if (readOnly) "$name · " + getString(R.string.guest_view_only) else name.toString()
+    private fun titled(name: CharSequence): String = if (readOnly) "$name · " + getString(R.string.guest_view_only)
+        else if (adminSid != null) getString(R.string.admin_badge) + " · " + name else name.toString()
 
     /**
      * The prompt to offer as buttons: with [UiPrefs.quickReplies] on, and a permission prompt also in the chat view
@@ -912,6 +968,11 @@ class TerminalActivity : AppCompatActivity() {
         override fun onControl(message: ServerMessage) {
             when (message) {
                 is ServerMessage.Hello -> message.session?.let { s ->
+                    if (s.adminSid != null && adminSid == null) { // opened from a notification, which does not know
+                        adminSid = s.adminSid
+                        showAsAdmin()
+                        if (connection?.sealer == null) attachAdmin()
+                    }
                     titleView.text = titled(s.displayTitle)
                 }
                 is ServerMessage.Size -> {
@@ -935,7 +996,9 @@ class TerminalActivity : AppCompatActivity() {
                     promptMic?.onScreenChanged()
                     setStatus("연결됨 · 화면 ${viewCols}×${viewRows}")
                 }
+                is ServerMessage.InputRefused -> onInputRefused()
                 is ServerMessage.Exit -> {
+                    AdminFlow.forget(sessionId)
                     connection?.autoReconnect = false
                     session.markExited(message.code, "\r\n\u001b[0m[세션 종료 (코드 ${message.code})]\r\n")
                     setStatus("세션 종료 (코드 ${message.code})")
@@ -1230,7 +1293,7 @@ class TerminalActivity : AppCompatActivity() {
 
     private fun insertText(text: String) {
         // Not connected (reconnecting): the words are kept and typed once the session is back.
-        if (!socketOpen && !readOnly && sessionId.isNotEmpty() && sessionKind != SessionInfo.KIND_HISTORY) {
+        if (!socketOpen && !readOnly && adminSid == null && sessionId.isNotEmpty() && sessionKind != SessionInfo.KIND_HISTORY) {
             queueMessage(text, enter = false, source = "voice")
             return
         }
@@ -1897,6 +1960,8 @@ class TerminalActivity : AppCompatActivity() {
         private const val EXTRA_KIND = "kind"
         private const val EXTRA_PID = "pid"
         private const val EXTRA_TITLE = "title"
+        private const val EXTRA_ADMIN = "adminSid"
+        private const val ADMIN_REFUSED_TWICE_MS = 5000L
 
         fun intent(context: Context, s: SessionInfo): Intent =
             Intent(context, TerminalActivity::class.java)
@@ -1904,5 +1969,6 @@ class TerminalActivity : AppCompatActivity() {
                 .putExtra(EXTRA_KIND, if (s.isHistory) SessionInfo.KIND_HISTORY else s.kind)
                 .putExtra(EXTRA_PID, s.pid ?: -1)
                 .putExtra(EXTRA_TITLE, s.displayTitle)
+                .putExtra(EXTRA_ADMIN, s.adminSid)
     }
 }

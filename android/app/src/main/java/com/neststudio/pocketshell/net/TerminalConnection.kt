@@ -63,6 +63,14 @@ class TerminalConnection(
     /** False after the remote shell exited: a dropped socket is then not re-opened. */
     var autoReconnect: Boolean = true
 
+    /** Admin terminal: what is typed goes out sealed; without the key ([sealer] null) nothing is sent. */
+    var admin: Boolean = false
+    var sealer: com.neststudio.pocketshell.core.AdminSealer? = null
+        set(value) {
+            field = value
+            if (state == State.OPEN) value?.newConnection()
+        }
+
     val isOpen: Boolean get() = state == State.OPEN
 
     /** Start (or keep) the connection; connects immediately if not connected. */
@@ -102,7 +110,9 @@ class TerminalConnection(
     }
 
     fun sendInput(bytes: ByteArray) {
-        if (state == State.OPEN) socket?.send(bytes.toByteString())
+        if (state != State.OPEN) return
+        val out = if (admin) sealer?.seal(bytes) ?: return else bytes
+        socket?.send(out.toByteString())
     }
 
     fun sendResize(cols: Int, rows: Int) {
@@ -141,6 +151,7 @@ class TerminalConnection(
                 post {
                     state = State.OPEN
                     backoff.reset()
+                    sealer?.newConnection()
                     listener.onConnected(host)
                 }
             }
@@ -164,6 +175,11 @@ class TerminalConnection(
                     socket = null
                     // Only 4401 (revoked) is final; 4408 (slow consumer), 1009 and others reconnect and replay.
                     if (code == CLOSE_REVOKED) fatal("기기 인증이 취소되었습니다 (4401). 다시 페어링하세요.", true)
+                    else if (code == CLOSE_TAKEN) { // admin terminal: one screen at a time; coming back here connects again
+                        state = State.IDLE
+                        started = false
+                        listener.onFatal("연결 끊김: 다른 화면에서 이 관리자 세션을 열었습니다", false)
+                    }
                     else lost("연결 종료 ($code)")
                 }
             }
@@ -174,6 +190,7 @@ class TerminalConnection(
                     socket = null
                     when {
                         httpCode == 401 -> fatal("인증 실패 (401). 다시 페어링하세요.", true)
+                        httpCode == 403 && admin -> fatal("관리자 세션은 연 폰에서만 볼 수 있습니다.", false)
                         httpCode == 404 -> fatal("세션을 찾을 수 없습니다 (404).", false)
                         !opened && httpCode == null && index + 1 < hosts.size -> tryHost(index + 1)
                         else -> lost(t.message ?: t.javaClass.simpleName)
@@ -200,5 +217,6 @@ class TerminalConnection(
 
     private companion object {
         const val CLOSE_REVOKED = 4401
+        const val CLOSE_TAKEN = 4409
     }
 }

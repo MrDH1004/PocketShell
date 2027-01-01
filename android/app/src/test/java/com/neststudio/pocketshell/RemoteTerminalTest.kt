@@ -41,6 +41,21 @@ class RemoteTerminalTest {
         emulator.screen.allocateFullLineIfNecessary(emulator.screen.externalToInternalRow(r))
 
     @Test
+    fun anAdminTerminalSendsOnlyWhatIsTyped() {
+        val (s, t) = newSession()
+        val queries = "\u001b[6n\u001bP+q6162\u001b\\\u001b[c"
+        s.feed(queries)
+        assertTrue(t.sent.size() > 0)
+        t.sent.reset()
+        s.mMuteReplies = true
+        s.feed(queries)
+        assertEquals(0, t.sent.size())
+        s.write("dir\r")
+        s.emulator.paste("x")
+        assertEquals("dir\rx", t.sent.toString("UTF-8"))
+    }
+
+    @Test
     fun truecolorForegroundIsExact24BitColor() {
         val (s, _) = newSession()
         s.feed("\u001b[38;2;255;100;0mX")

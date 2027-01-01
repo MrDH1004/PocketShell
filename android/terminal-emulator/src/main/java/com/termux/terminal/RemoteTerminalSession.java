@@ -41,6 +41,13 @@ public final class RemoteTerminalSession extends TerminalOutput {
     /** Set by the application for user identification of session. */
     public String mSessionName;
 
+    /**
+     * Admin terminals: answers the emulator gives by itself to queries in the output are not sent. Some of them repeat
+     * text from the output, which would then count as typed by the user. ConPTY needs none of them.
+     */
+    public boolean mMuteReplies;
+    private boolean mInOutput;
+
     private boolean mFinished;
     private int mExitStatus;
 
@@ -62,7 +69,7 @@ public final class RemoteTerminalSession extends TerminalOutput {
             if (mPendingOutput.size() > 0) {
                 byte[] pending = mPendingOutput.toByteArray();
                 mPendingOutput.reset();
-                mEmulator.append(pending, pending.length);
+                feed(pending, pending.length);
             }
         } else {
             mEmulator.resize(columns, rows, cellWidthPixels, cellHeightPixels);
@@ -79,13 +86,22 @@ public final class RemoteTerminalSession extends TerminalOutput {
             return;
         }
         if (offset == 0) {
-            mEmulator.append(data, length);
+            feed(data, length);
         } else {
             byte[] copy = new byte[length];
             System.arraycopy(data, offset, copy, 0, length);
-            mEmulator.append(copy, length);
+            feed(copy, length);
         }
         notifyScreenUpdate();
+    }
+
+    private void feed(byte[] data, int length) {
+        mInOutput = true;
+        try {
+            mEmulator.append(data, length);
+        } finally {
+            mInOutput = false;
+        }
     }
 
     /**
@@ -119,7 +135,7 @@ public final class RemoteTerminalSession extends TerminalOutput {
     /** Write data to the remote shell. */
     @Override
     public void write(byte[] data, int offset, int count) {
-        if (count <= 0) return;
+        if (count <= 0 || (mInOutput && mMuteReplies)) return;
         byte[] copy = new byte[count];
         System.arraycopy(data, offset, copy, 0, count);
         mTransport.sendInput(copy);

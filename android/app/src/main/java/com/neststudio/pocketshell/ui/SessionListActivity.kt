@@ -59,6 +59,7 @@ class SessionListActivity : AppCompatActivity() {
     private lateinit var hostUpdateApply: Button
     private var hostUpdateStatus: HostUpdateStatus? = null
     private val adapter = SessionAdapter(::openSession, ::showSessionActions)
+    private val adminFlow = AdminFlow(this)
     /** 최근 정리: selection, swipe, folder deletion. Null for a guest. */
     private var cleaner: RecentCleaner? = null
     private val appUpdate = AppUpdateController(this)
@@ -584,10 +585,14 @@ class SessionListActivity : AppCompatActivity() {
             }
             return
         }
+        if (s.isAdmin && s.adminDevice != (application as PkshellApp).pairing()?.deviceId) {
+            Toast.makeText(this, R.string.admin_other_phone, Toast.LENGTH_LONG).show()
+            return
+        }
         startActivity(TerminalActivity.intent(this, s))
         // The app icon's long-press list: the folders opened last (not for a session shared by someone else).
         val pc = (application as PkshellApp).pairing()
-        if (pc != null && pc.share == null) ShortcutActivity.noteOpened(this, pc.id, s)
+        if (pc != null && pc.share == null && !s.isAdmin) ShortcutActivity.noteOpened(this, pc.id, s)
     }
 
     /** POST /api/external/{pid}/adopt: a new host session in the console's folder (the running program stays put). */
@@ -817,6 +822,8 @@ class SessionListActivity : AppCompatActivity() {
         val group = view.findViewById<RadioGroup>(R.id.shellGroup)
         group.check(R.id.shellPwsh)
         val titleInput = view.findViewById<EditText>(R.id.titleInput)
+        val admin = view.findViewById<android.widget.CheckBox>(R.id.adminCheck)
+        offerAdmin(admin, view.findViewById(R.id.adminNote), group)
         AlertDialog.Builder(this)
             .setTitle(R.string.new_session)
             .setView(view)
@@ -827,10 +834,52 @@ class SessionListActivity : AppCompatActivity() {
                     R.id.shellBash -> "bash"
                     else -> "pwsh"
                 }
-                createSession(shell, titleInput.text?.toString())
+                if (admin.isChecked) createAdminSession(shell, titleInput.text?.toString()) else createSession(shell, titleInput.text?.toString())
             }
             .setNegativeButton(R.string.cancel, null)
             .show()
+    }
+
+    /** "관리자 권한으로 열기": shown once the PC says it knows admin terminals. Checked: only the shells it opens that way. */
+    private fun offerAdmin(box: android.widget.CheckBox, note: View, shells: RadioGroup) {
+        val api = (application as PkshellApp).api() ?: return
+        if (guest != null) return
+        val others = listOf(R.id.shellPwsh, R.id.shellBash).map { shells.findViewById<View>(it) }
+        var before = shells.checkedRadioButtonId
+        box.setOnCheckedChangeListener { _, on ->
+            note.visibility = if (on) View.VISIBLE else View.GONE
+            others.forEach { it.isEnabled = !on }
+            if (on) {
+                before = shells.checkedRadioButtonId
+                if (others.any { it.id == before }) shells.check(R.id.shellPowershell)
+            } else shells.check(before)
+        }
+        lifecycleScope.launch {
+            try {
+                api.adminStatus()
+                box.visibility = View.VISIBLE
+            } catch (e: IOException) {
+                // an older host (404) or no connection: no box
+            } catch (e: org.json.JSONException) {
+            }
+        }
+    }
+
+    private fun createAdminSession(shell: String, title: String?) {
+        val app = application as PkshellApp
+        val api = app.api() ?: return
+        val pc = app.pairing() ?: return
+        lifecycleScope.launch {
+            try {
+                adminFlow.open(api, pc.id, shell, title, UiPrefs(this@SessionListActivity).lastGrid)?.let(::openSession)
+            } catch (e: ApiException) {
+                showInfo(e.message?.takeIf { it.isNotBlank() } ?: getString(R.string.admin_err_open))
+            } catch (e: IOException) {
+                showMessage(ErrorText.of(this@SessionListActivity, R.string.admin_err_open, e))
+            } catch (e: org.json.JSONException) {
+                showMessage(ErrorText.of(this@SessionListActivity, R.string.admin_err_open, e))
+            }
+        }
     }
 
     private fun createSession(shell: String, title: String?) {
@@ -980,7 +1029,7 @@ class SessionListActivity : AppCompatActivity() {
     private fun confirmEnd(s: SessionInfo) {
         AlertDialog.Builder(this)
             .setTitle(getString(R.string.end_title, nameOf(s)))
-            .setMessage(if (s.isExternal) R.string.end_external_confirm else R.string.end_host_confirm)
+            .setMessage(if (s.isExternal) R.string.end_external_confirm else if (s.isAdmin) R.string.admin_end_confirm else R.string.end_host_confirm)
             .setPositiveButton(R.string.end_action) { _, _ -> runSessionAction(R.string.err_end_session) { it.end(s.id) } }
             .setNegativeButton(R.string.cancel, null)
             .show()
@@ -1056,6 +1105,12 @@ private sealed class Row {
     data class Item(val session: SessionInfo, val recent: Boolean = false) : Row()
     /** End of a paged 최근: the rest of it ([left] more). Reaching it loads the next page by itself. */
     data class More(val left: Int) : Row()
+}
+
+/** The red shield before the text, [sizeDp] high. */
+internal fun TextView.setAdminShield(sizeDp: Int) {
+    val px = (sizeDp * resources.displayMetrics.density).toInt()
+    setCompoundDrawablesRelative(ContextCompat.getDrawable(context, R.drawable.ic_shield_admin)?.apply { setBounds(0, 0, px, px) }, null, null, null)
 }
 
 private class SessionAdapter(
@@ -1353,6 +1408,10 @@ private class SessionAdapter(
                 reveal(holder.itemView, position)
                 v.findViewById<TextView>(R.id.title).text = s.displayTitle
                 v.findViewById<View>(R.id.pcBadge).visibility = if (s.isExternal) View.VISIBLE else View.GONE
+                v.findViewById<TextView>(R.id.adminBadge).apply {
+                    visibility = if (s.isAdmin) View.VISIBLE else View.GONE
+                    if (s.isAdmin) setAdminShield(11)
+                }
                 val live = s.isExternal || s.isRunningHost
                 v.findViewById<View>(R.id.stateDot).backgroundTintList = android.content.res.ColorStateList.valueOf(
                     androidx.core.content.ContextCompat.getColor(v.context, if (live) R.color.live else R.color.text_muted),

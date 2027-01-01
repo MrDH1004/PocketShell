@@ -60,6 +60,25 @@
                 android:textColor="@color/text_primary"
                 android:textSize="16sp" />
 
+            <!-- Admin terminal -->
+            <TextView
+                android:id="@+id/adminBadge"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/bg_badge"
+                android:drawablePadding="3dp"
+                android:fontFamily="sans-serif-medium"
+                android:gravity="center_vertical"
+                android:paddingStart="5dp"
+                android:paddingTop="1dp"
+                android:paddingEnd="6dp"
+                android:paddingBottom="1dp"
+                android:text="@string/admin_badge"
+                android:textColor="@color/diff_del"
+                android:textSize="11sp"
+                android:visibility="gone" />
+
             <!-- A console opened on the PC itself (not started by PocketShell) -->
             <TextView
                 android:id="@+id/pcBadge"

@@ -149,7 +149,7 @@ class ShareActivity : AppCompatActivity() {
             val results = pcs.map { p ->
                 async {
                     val list = try {
-                        withTimeoutOrNull(LOAD_TIMEOUT_MS) { app.apiFor(p).sessions() }
+                        withTimeoutOrNull(LOAD_TIMEOUT_MS) { app.apiFor(p).sessions().filter { !it.isAdmin } }
                     } catch (e: ApiException) {
                         null
                     } catch (e: IOException) {

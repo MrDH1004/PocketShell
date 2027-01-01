@@ -542,6 +542,24 @@ class ApiClient(
         return SessionInfo.fromJson(JSONObject(request("POST", "/api/sessions", body)))
     }
 
+    /** Admin terminals (host ≥ 0.2.239, DESIGN.md §20); older hosts answer 404. */
+    suspend fun adminStatus(): com.neststudio.pocketshell.core.AdminStatus =
+        com.neststudio.pocketshell.core.AdminStatus.parse(request("GET", "/api/admin"))
+
+    /** Asks the PC to approve this phone's [key] (SubjectPublicKeyInfo, base64). */
+    suspend fun adminRegister(key: String) {
+        request("POST", "/api/admin/register", JSONObject().put("key", key))
+    }
+
+    /** The PC may have to start its elevated part first. */
+    suspend fun adminChallenge(): JSONObject = JSONObject(request("POST", "/api/admin/challenge", client = patient()))
+
+    /** Signed requests work once: never sent twice. */
+    suspend fun adminOpen(body: JSONObject): JSONObject = JSONObject(request("POST", "/api/admin/sessions", body, client = patient(), once = true))
+
+    suspend fun adminAttach(id: String, body: JSONObject): JSONObject =
+        JSONObject(request("POST", "/api/admin/sessions/$id/attach", body, client = patient(), once = true))
+
     /** `POST /api/files/run` (host ≥ 0.2.235): a new PowerShell session in the folder of the .bat / .cmd [path] that runs it. Never sent twice. */
     suspend fun runBatch(path: String, grid: Pair<Int, Int>?): SessionInfo {
         val body = JSONObject().put("path", path)
