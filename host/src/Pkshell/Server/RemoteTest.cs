@@ -70,6 +70,7 @@ internal sealed class RemoteTest : IInputSink, IRemoteClipboard, ISyntheticDeskt
         {
             foreach (var e in events) Apply(e);
             _version++;
+            Monitor.PulseAll(_gate);
             Record(string.Join(" | ", events.Select(Describe)));
             return events.Count;
         }
@@ -156,6 +157,10 @@ internal sealed class RemoteTest : IInputSink, IRemoteClipboard, ISyntheticDeskt
     public IReadOnlyList<MonitorInfo> Monitors { get; } =
         [new(0, "TEST1", 0, 0, 2560, 1440, true, 1), new(1, "TEST2", -1920, 200, 1920, 1080, false, 1)];
     public long Version { get { lock (_gate) return _version; } }
+    public bool WaitForChange(long seen, int timeoutMs)
+    {
+        lock (_gate) return _version != seen || timeoutMs > 0 && Monitor.Wait(_gate, timeoutMs) && _version != seen;
+    }
     public bool Secure => Environment.TickCount64 < _secureUntil;
     public (int X, int Y) Pointer { get { lock (_gate) return _pointer; } }
 

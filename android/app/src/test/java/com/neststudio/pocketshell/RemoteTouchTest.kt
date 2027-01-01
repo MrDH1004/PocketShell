@@ -239,6 +239,18 @@ class RemoteTouchTest {
 
     // ---- the picture
 
+    @Test
+    fun rotationKeepsTheSizeOfAZoomedPicture() {
+        val v = RemoteViewport().apply { setView(1080f, 2340f, 0f, 250f, 0f, 190f); setContent(1920, 1080, 2560) }
+        v.setView(2340f, 1080f, 0f, 0f, 0f, 0f)
+        assertEquals(1f, v.zoom, 1e-3f) // whole stays whole
+        v.setView(1080f, 2340f, 0f, 250f, 0f, 190f)
+        v.zoomBy(3f, 540f, 1200f)
+        val w = v.width
+        v.setView(2340f, 1080f, 0f, 0f, 0f, 0f)
+        assertEquals(w, v.width, 1f)
+    }
+
     private fun portrait() = RemoteViewport().apply {
         setView(1080f, 2340f, 0f, 200f, 0f, 200f)
         setContent(1920, 1080, 2560)

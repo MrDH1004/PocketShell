@@ -86,7 +86,7 @@ Session { id: string(12 hex), kind: "host"|"external"|"history"|"recent",
   - 루프백 포트는 다른 앱도 닿을 수 있어, 실행마다 임의 Basic 비밀번호를 요구(없으면 407). WebView는 `onReceivedHttpAuthRequest`(realm "PocketShell")에서 그 값으로 응답. 사이트 자체 로그인(Basic 등)은 입력 창, 인증서 오류는 경고 후 사용자가 계속/취소.
   - 주소창(스킴 없으면 http://), 뒤로·앞으로·새로고침, 즐겨찾기(⋮ > 추가, 목록에서 길게 눌러 삭제), 마지막 주소 기억. 다운로드는 미지원.
   - 한계: PC가 꺼져 있거나 호스트가 안 돌면 안 열림. 사내 보안 정책 확인은 사용자 몫.
-- PC 화면(`Pkshell.Core/Screen/`, 폰 `ScreenActivity`): PC 바탕 화면을 실시간으로 본다. 처음엔 보기 전용, `조작`을 켜면 크롬 원격 데스크톱처럼 터치·키보드로 PC를 조작(아래 "원격 조작").
+- PC 화면(`Pkshell.Core/Screen/`, 폰 `ScreenActivity`): PC 바탕 화면을 실시간으로 본다. 크롬 원격 데스크톱처럼 터치·키보드로 PC를 조작(아래 "원격 조작", 손동작은 19절).
   - 호스트 `wss://…/ws/screen?max=1920&fps=30[&monitor=0&kbps=3000]`: 기기 토큰 인증, 공유 게스트는 403(ShareAccess). 잠긴 PC는 업그레이드 전에 423 `{error, code:"pc_locked"}`(클립보드와 같은 `ClipboardImage.IsSessionLocked`).
   - 이진 메시지 = H.264 Annex-B 접근 단위 1개 + 16바이트 빅엔디언 헤더: 버전(1) u8, 플래그 u8(1=키 프레임, 2=SPS/PPS 포함), 폭 u16, 높이 u16, 예약 u16, 캡처 시각 µs i64. 키 프레임은 항상 SPS/PPS를 앞에 붙임(`AnnexB.WithParameterSets`). 텍스트 = JSON 제어: 호스트 → `{"type":"hello",encoder:"hw"|"sw",name,width,height,fps,monitor(장치 이름),index,monitors:[{index,name,x,y,width,height,primary,rotation}]}`(모니터 사각형 = 물리 픽셀, 회전 적용), `{"type":"state",state:"live"|"locked"|"screensaver"|"paused"|"error",message}`, `{"type":"cursor",x,y,visible}`(마우스 포인터, 스트림 모니터의 0..1, 바뀔 때만 최대 20Hz, 다른 모니터·숨김이면 visible false), 원격 조작 메시지(아래). 폰 → `{"type":"keyframe"}`, `{"type":"monitor","index":n}`(모니터 전환), 원격 조작 메시지.
   - 모니터 전환: 번호 = 주 모니터 먼저, 그다음 어댑터·출력 순서(`DesktopCapture.FindOutput`). `monitor` 메시지는 누군가 조작 중이면 그 기기만 보낼 수 있고(아니면 무시), 끌기 중인 버튼을 먼저 뗀 뒤 공유 스트림의 옵션을 바꿔 파이프라인을 다시 만들고 새 hello를 보냄(같은 스트림을 보는 다른 폰도 함께 바뀜, 새 시청자의 `monitor=` 질의와 같은 규칙). 폰은 모니터가 2개 이상일 때만 상단 `모니터` 버튼(선택 대화상자), 다시 연결할 때 `&monitor=n`으로 같은 모니터를 요청.
@@ -95,18 +95,17 @@ Session { id: string(12 hex), kind: "host"|"external"|"history"|"recent",
   - 시청자별 큐(최대 3프레임): 가득 차면 델타 프레임을 버리고 다음 키 프레임까지 델타는 모두 버린 뒤 키 프레임 요청. 새 시청자도 키 프레임부터.
   - 정지 화면은 복제가 프레임을 안 줘서 첫 그림은 GDI(BitBlt)로 한 번 읽음. 모니터 절전 중에는 DWM이 합성을 멈춰 복제·GDI 모두 옛 그림이라, 보는 동안 30초마다 `SetThreadExecutionState(ES_DISPLAY_REQUIRED)`로 디스플레이를 켜 둠(ES_CONTINUOUS 없음, 끝나면 평소대로 꺼짐).
   - ACCESS_LOST(해상도 변경·전체 화면 전환)는 바로 다시 만들고, 연속 실패(잠금·UAC·화면 보호기 = 보안/별도 데스크톱)면 state 알림 후 0.1초→최대 2초 간격으로 재시도. 로그: 시작(모니터·크기·인코더 hw/sw)·정지·HRESULT 오류.
-  - 폰: 세션 목록 ⋮ > PC 화면. TextureView + MediaCodec("video/avc", csd-0/1, API 30+ KEY_LOW_LATENCY), 크기가 바뀌면 키 프레임에서 다시 설정. 폰 쪽 큐도 같은 키 프레임 규칙(`FrameDropQueue`). 핀치 확대·끌기(`ZoomPanLayout`), 가로 회전, 화면 켜짐 유지. onPause에서 소켓을 닫아 PC 캡처가 멈춤. 423이면 잠금 안내 대화상자, 실패·끊김이면 다시 연결 버튼.
+  - 폰: 세션 목록 ⋮ > PC 화면. TextureView + MediaCodec("video/avc", csd-0/1, API 30+ KEY_LOW_LATENCY), 크기가 바뀌면 키 프레임에서 다시 설정. 폰 쪽 큐도 같은 키 프레임 규칙(`FrameDropQueue`). 핀치 확대·끌기(`RemoteViewport`), 가로 회전, 화면 켜짐 유지. onPause에서 소켓을 닫아 PC 캡처가 멈춤. 423이면 잠금 안내 대화상자, 실패·끊김이면 다시 연결 버튼.
   - 마우스 포인터: 영상에는 없음. 캡처 스레드(모니터별 DPI 인식)가 `GetCursorInfo`를 50ms마다 읽어 바뀌면 `cursor` 메시지, 폰이 화살표(`ic_cursor`)를 확대·이동에 맞춰 그림. 모양은 항상 화살표.
   - 한계: 화면 보호기가 돌면 PC에서 입력이 있어야 다시 보임.
 - PC 화면 원격 조작(0.2.188+, `Screen/RemoteInput.cs` `RemoteControl`, `Screen/Win32InputSink.cs`, `Server/ScreenFocus.cs`, 폰 `core/RemoteControl.kt`):
-  - 허용: config.json `remoteControl`(기본 true). 페어링된 기기만(공유 게스트는 `/ws/screen` 자체가 403), 한 번에 한 기기만 조작. 폰 → `{"type":"control","on":true|false}`, 호스트 → `{"type":"control",allowed,active,message,code}`(접속 직후와 요청마다; code = busy "다른 기기가 조작 중" / disabled "PC 설정에서 원격 조작이 꺼져 있음" / ended: PC에서 끊음·기기 등록 취소·같은 기기의 새 연결로 넘어감). 같은 기기(기기 ID)가 새 연결로 다시 요청하면(옛 연결이 반쯤 열린 채 남은 경우) 새 연결이 이어받음(옛 연결의 눌린 버튼은 뗌). 기기 해지(`DELETE /api/devices/{id}`)는 소켓을 닫기 전에 조작부터 끝내고, 입력 메시지마다 기기가 아직 등록돼 있는지도 확인. allowed false면 폰은 `조작` 버튼을 숨김. 화면을 열면 항상 보기 전용으로 시작, 한 번 탭하면 조작. 화면을 떠났다 돌아오면(onPause→onResume) 사용자가 켜 둔 조작을 다시 요청.
+  - 허용: config.json `remoteControl`(기본 true). 페어링된 기기만(공유 게스트는 `/ws/screen` 자체가 403), 한 번에 한 기기만 조작. 폰 → `{"type":"control","on":true|false}`, 호스트 → `{"type":"control",allowed,active,message,code}`(접속 직후와 요청마다; code = busy "다른 기기가 조작 중" / disabled "PC 설정에서 원격 조작이 꺼져 있음" / ended: PC에서 끊음·기기 등록 취소·같은 기기의 새 연결로 넘어감). 같은 기기(기기 ID)가 새 연결로 다시 요청하면(옛 연결이 반쯤 열린 채 남은 경우) 새 연결이 이어받음(옛 연결의 눌린 버튼은 뗌). 기기 해지(`DELETE /api/devices/{id}`)는 소켓을 닫기 전에 조작부터 끝내고, 입력 메시지마다 기기가 아직 등록돼 있는지도 확인. allowed false면 폰은 `조작` 버튼을 숨김. 화면을 열면 연결마다 한 번 조작을 요청(0.2.238+, `보기만 하기`면 안 함). 거절되거나 PC에서 끊으면 `조작 켜기`를 눌러야 다시 요청.
   - 입력 메시지(조작 중인 기기 것만, 나머지는 무시): `{"type":"mouse","action":"move|down|up|click|wheel",x,y(스트림 모니터의 0..1),monitor(마지막 hello의 index, 다르면 버림),button:"left|right|middle",count(1..3),dx,dy(WHEEL_DELTA 단위, ±2400으로 자름; dy>0 = 위로)}`, `{"type":"key",vk,mods:["ctrl","alt","shift","win"]}`(완결된 한 번 누름: 수정 키 누름→키 누름·뗌→수정 키 뗌, 키를 누른 채 두는 메시지는 없음), `{"type":"text",text}`(최대 500자, UTF-16 단위마다 `KEYEVENTF_UNICODE` 누름·뗌 → PC의 IME·자판 상태와 무관, 줄바꿈 = Enter(CRLF는 1번), 탭 = Tab, 다른 제어 문자는 버림). VK는 0x08..0xFE, VK_SLEEP(0x5F) 제외. 글자 500자는 서로게이트 쌍을 자르지 않음. 숫자 아닌 값·NaN은 버림, 좌표는 0..1로 자름.
-  - 좌표: 호스트가 스트림 모니터 사각형(캡처 스레드에서 `GetMonitorInfo`, 물리 픽셀)으로 픽셀을 구하고(모니터 마지막 픽셀까지), 가상 데스크톱(`SM_*VIRTUALSCREEN`, 모니터별 DPI 인식 컨텍스트) 기준 0..65535로 정규화(ceil(p×65536/폭): Windows가 floor(a×폭/65536)로 되돌리면 같은 픽셀)해 `MOUSEEVENTF_MOVE|ABSOLUTE|VIRTUALDESK`. 모니터 위치(음수 좌표 포함)·DPI 배율·회전(영상과 사각형 모두 회전 적용 상태)은 호스트만 다루고 폰은 0..1만 씀. 폰: ZoomPanLayout 확대·이동을 되돌리고 레터박스를 빼서 0..1(`ScreenGeometry.toPc`, 검은 띠 탭은 무시, 끌기는 가장자리로 붙임).
+  - 좌표: 호스트가 스트림 모니터 사각형(캡처 스레드에서 `GetMonitorInfo`, 물리 픽셀)으로 픽셀을 구하고(모니터 마지막 픽셀까지), 가상 데스크톱(`SM_*VIRTUALSCREEN`, 모니터별 DPI 인식 컨텍스트) 기준 0..65535로 정규화(ceil(p×65536/폭): Windows가 floor(a×폭/65536)로 되돌리면 같은 픽셀)해 `MOUSEEVENTF_MOVE|ABSOLUTE|VIRTUALDESK`. 모니터 위치(음수 좌표 포함)·DPI 배율·회전(영상과 사각형 모두 회전 적용 상태)은 호스트만 다루고 폰은 0..1만 씀. 폰: `RemoteViewport`의 확대·이동을 되돌려 0..1(`toPc`, 검은 띠 탭은 무시, 끌기는 가장자리로 붙임).
   - 안전: 초당 120개(버스트 120) 넘는 메시지는 버림(글자는 50자마다 1개 더), 단 마우스 `up`과 `control`은 제한 없음. `up`은 모니터가 바뀌었거나 좌표가 없어도(그땐 이동 없이) 항상 뗌. 조작자 확인·주입은 한 잠금 안에서 하고, 소켓이 닫히면 수신 작업이 끝난 뒤에 조작을 끝냄(끝난 뒤 들어가는 입력 없음). 끌기로 누른 버튼은 조작 끝·소켓 끊김·모니터 변경·조작 시작 시 모두 뗌. SendInput이 일부만 넣으면 그때까지 눌린 키(수정 키)·버튼을 뗌. 잠금 화면(`IsSessionLocked`)이면 주입 안 함. 조작 시작·끝 로그(기기 ID), 시작·끝마다 이름 있는 이벤트 `Local\PocketShell.RemoteControl.{port}` → 트레이가 `GET /api/screen/control`(이 PC만, `{active,device,name}`)을 읽어 조작 중인 동안 빨간 점 아이콘·툴팁 "폰에서 원격 조작 중"·메뉴 "원격 조작 끊기 (기기)"(`POST /api/screen/control/stop`), 시작 때 풍선 알림. 이벤트를 놓쳐도 30초마다 다시 읽음(트레이가 없으면 로그만).
   - UIPI: 호스트가 관리자 권한이 아니고 대상 창(마우스 = 그 점의 최상위 창, 키 = 전경 창)의 프로세스가 관리자 권한(TokenElevation)이면 SendInput이 조용히 버려지므로 `{"type":"notice",message:"관리자 권한 창은 조작할 수 없음 …"}`(5초에 1번). SendInput이 일부만 넣으면(보안 데스크톱 등) "PC가 입력을 받지 않음" 알림.
   - 텍스트 칸 감지(읽기 전용, 한 번에 하나만 — 앞 검사가 안 끝났으면 모름): 클릭·버튼 뗌·Tab/Enter/Esc/수정 키 조합 250ms 뒤 마지막 것만 `ScreenFocus.Editable`: 전경 창이 콘솔(conhost·Windows Terminal)이면 true, 아니면 UI Automation 포커스 요소가 Edit(값 읽기 전용이 아니면) 또는 쓰기 가능한 값을 가진 Document면 true, 다른 컨트롤이면 false, UIA 실패면 전경 스레드의 시스템 캐럿. 1초 넘게 걸리면 모름(안 보냄). → `{"type":"focus",editable}`.
-  - 폰 손동작(`TouchGestures`, 조작 중, ZoomPanLayout가 모든 터치를 가로챔): 한 손가락 탭 = 왼쪽 클릭(450ms 안·가까운 두 번째 탭은 첫 탭 자리로 붙여 PC가 더블클릭으로 인식), 450ms 누르고 있다 떼기 = 오른쪽 클릭(진동), 누르고 있다 끌기 = 왼쪽 버튼 끌기(down → move 최대 50/s → up), 바로 밀기 = 휠 스크롤(손가락 40dp = 1칸, 최대 30/s, 처음 닿은 자리에서), 두 손가락 = 보기 확대(핀치)·이동(함께 끌기), 두 번째 손가락이 닿으면 진행 중인 끌기를 그 자리에서 뗌. 요청서의 "두 손가락 = 휠"은 확대·이동과 겹쳐 한 손가락 밀기로 바꿈.
-  - 키보드: 아래 키 줄(조작 중만) `⌨ Esc Tab Ctrl Alt Shift Win ← ↑ ↓ → Del Home End`. Ctrl/Alt/Shift/Win은 한 번 쓰는 고정 키(다음 키·글자에 붙고 풀림, 켜진 Win을 다시 누르면 Win 단독 = 시작 메뉴). 고정 키 + 영문자·숫자·공백 한 글자 = 그 키의 조합(Ctrl+C/V/Z, Win+E), 그 밖의 글자는 그냥 글자. Ctrl+Alt+Del(SAS)은 불가라 없음. 휴대폰 키보드는 숨은 입력 뷰(`RemoteKeyInput`, 터미널과 같은 입력 형식이라 한글 조합)로 받음: 조합 중 글자는 폰 미리보기에만, 확정된 글자만 PC로(`ImeBridge`), 조합 없을 때 지우기 = Backspace/Delete, IME 키 이벤트(Enter·Del·방향키 등)는 VK. `⌨`로 열고 닫음. 자동: `focus` editable true면 키보드를 열고, false면 자동으로 연 키보드만 닫음(`⌨`로 연 것은 그대로).
+  - 폰 손동작·키보드·클립보드: 19절.
 - 브라우저 웹 보기(0.2.132+, `Server/WebForward.cs`): 브라우저 페이지는 frame에 프록시를 걸 수 없어 PC의 localhost 개발 서버만 지원.
   - `POST /api/web/open {port}` (기기 토큰): 그 포트용 HTTPS 리스너를 시작(재사용)하고 `{target, port}`. 포트 = 20000 + 대상 포트(쓰는 중이면 빈 포트). 주소·인증서는 호스트와 같음(SNI로 Tailscale/자체 서명 선택). HTTP/1.1·HTTP/2. 응답에 `pkshell_web` 쿠키(HttpOnly·Secure·SameSite=Lax, 기기별 임의 값, 호스트 실행 동안만). 쿠키는 포트와 무관해 같은 이름의 다른 포트(리스너)에도 감 → 쿠키 없거나 해지된 기기면 401 페이지.
   - `GET /api/web/ports`: PC에서 대기 중이고 `/`가 웹 페이지인 포트(`WebServers.PagesOnly`).
@@ -460,3 +459,51 @@ Claude 챗만. 세션(터미널)의 권한·빠른 승인·목록과는 따로�
 - 탐색기: 선택 모드 ⋮와 항목 메뉴의 "압축"(이름·형식), 압축 파일을 누르면 `ArchiveActivity`(목록, 압축 풀기, 다운로드, ⋮ 다른 앱으로 열기). 터미널·챗의 압축 파일 경로를 눌러도 같은 화면이 열리고(`PcLinks`), 풀기를 시작하면 그 폴더의 PC 탐색기로 간다. PC가 기능이 없거나 못 읽는 형식이면 전처럼 파일 보기의 "다른 앱으로 열기". 진행은 탐색기 아래 `ArchiveJobsBar`(줄마다 취소, 최대 3줄), 화면을 떠났다 돌아오면 끝난 결과를 보여 준다. 빠지거나 바뀐 항목은 대화상자.
 - 알림을 누르면 PC 탐색기가 결과 폴더에서 열린다. 탐색기가 보이는 동안은 알림 없음.
 - 확인: `ArchiveTests`, `ArchivesTest`, 개발 호스트에 `qa/archive_check.py <포트> <데이터 폴더> <빈 작업 폴더> [MB] [파일 수]`.
+
+## 19. PC 화면 조작: 손동작·키보드·클립보드 (0.2.238+)
+크롬 원격 데스크톱처럼 설명 없이 쓰는 것이 목표. 스트림과 입력 메시지의 기본은 3절의 PC 화면 항목. 조작이 허용된 PC면 화면을 열 때 조작도 켜짐(`보기만 하기`를 고르면 다음에도 보기만).
+
+### 19.1 우선순위
+1. 손가락으로 마우스의 모든 것: 왼쪽·오른쪽·가운데·두 번 클릭, 끌기, 스크롤, 확대.
+2. 입력칸을 누르면 키보드가 나오고, 입력하는 줄이 키보드 위에 보임. 한글은 조합되는 대로 PC에 나타남.
+3. 키보드에 없는 키(Esc, Ctrl 조합, F1~F12)와 자주 쓰는 단축키.
+4. 클립보드 양방향(글만).
+5. 작은 화면: 가로에서 위아래 줄이 숨고, 모니터마다 확대 위치를 기억하고, 돌려도 글자 크기를 지키고, 끊기면 다시 연결.
+
+### 19.2 손동작 (`core/RemoteGestures.kt`, 화면은 `ui/ScreenActivity.kt`)
+| 손동작 | 터치 모드(기본) | 트랙패드 모드 |
+|---|---|---|
+| 탭 | 그 자리 클릭 | 포인터 자리 클릭 |
+| 두 번 탭 | 더블클릭(450ms 안의 둘째 탭은 첫 자리로 붙임) | 더블클릭 |
+| 두 손가락 탭 | 오른쪽 클릭(손가락 가운데) | 오른쪽 클릭 |
+| 세 손가락 탭 | 가운데 클릭 | 가운데 클릭 |
+| 길게 눌렀다 떼기(450ms, 진동) | 오른쪽 클릭 | 오른쪽 클릭 |
+| 길게 누른 채 끌기 | 끌기(가장자리에서 화면이 따라 이동) | 끌기 |
+| 한 손가락 밀기 | 확대했으면 화면 이동, 아니면 스크롤 | 포인터 이동(속도에 따라 0.7~2.4배, 화면이 따라감) |
+| 두 손가락 밀기 | 스크롤(가로·세로 고정, 관성) | 스크롤 |
+| 벌리기·오므리기 | 확대·축소와 이동 | 확대·축소와 이동 |
+
+보기만 할 때는 밀기 = 이동, 벌리기 = 확대. 끌기 중 둘째 손가락이 닿으면 그 자리에서 놓음. 포인터는 폰이 바로 그리고 PC가 뒤따름. PC가 포인터를 숨기면(입력 중 등) 마지막 자리를 지키고, 다른 모니터로 바꾸면 보이는 곳의 가운데에서 시작.
+
+### 19.3 키보드와 키 줄
+- 입력칸 감지가 true면 키보드를 열고, `caret`/`field`로 입력하는 줄을 키보드 위로 옮김. 포커스가 떠나면 자동으로 연 것만 닫음.
+- `ImeBridge`: 확정된 앞부분은 바로 보내고 조합 중인 마지막 한글 음절만 기다림(0.7초 뒤에는 그대로 보냄). 고쳐진 글자는 Backspace로 지우고 다시 보냄.
+- 키 줄: `⌨ 단축키 Esc Tab Ctrl Alt Shift Win ← ↑ ↓ → 한/영 Enter Del Home End PgUp PgDn F1~F12`. 수정 키는 탭 = 한 번, 두 번 탭 = 고정(밑줄), Win 두 번 = 시작 메뉴. 방향키·Del·PgUp·PgDn은 누르고 있으면 반복. 켜진 Ctrl·Shift·Alt는 클릭과 스크롤에도 붙음.
+- 단축키: 복사, 붙여넣기, 잘라내기, 실행 취소, 모두 선택, 저장, 창 전환, 바탕 화면, 창 닫기, 작업 관리자, 화면 캡처.
+
+### 19.4 추가된 메시지 (모두 덧붙임, 옛 앱·옛 호스트와 함께 동작)
+- `control` 상태에 `features`: `mouseMods`, `alive`, `caret`, `clipboard`. 없으면 폰이 그 기능을 숨기거나 쓰지 않음.
+- `mouse` click·wheel에 `mods`. down에 `alive:true`면 3초 동안 아무 메시지도 없을 때 호스트가 버튼을 뗌(끊긴 연결에 눌린 채 남지 않게).
+- `focus`에 `caret`·`field`([x,y,폭,높이] 0..1), 뒤이어 `caret` 메시지. 내용은 읽지 않음.
+- `{"type":"clip","action":"set",text}` = PC 클립보드에 넣고 Ctrl+V, `"get"` → `{"type":"clip",text,truncated,error}`. 10만 자까지, 메뉴에서 누를 때만. 글자는 로그에 남기지 않음.
+- 속도 제한은 이동·휠과 클릭·키·글자를 따로 셈(각 초당 120): 이동이 많아도 클릭이 버려지지 않음.
+- 지연: 인코더가 일하는 동안 2ms마다 확인하고, 보는 사람이 있는 동안만 타이머를 1ms로(`timeBeginPeriod`; 기본 15.6ms면 짧은 대기도 그만큼 늘어남).
+- 권한은 그대로: 조작 중인 기기만, 공유 게스트는 화면 자체가 403.
+
+### 19.5 시험 빌드
+`-p:RemoteTest=true`(Debug만, Release는 컴파일 오류)면 입력은 기록만, 클립보드는 가짜, 화면은 그려 낸 바탕 화면(`Server/RemoteTest.cs`, `SyntheticDesktop.cs`). 포트 7380이거나 `--home`이 없으면 시작하지 않음. 실제 입력은 이 빌드로 확인되지 않음.
+
+### 19.6 넣지 않은 것
+- Ctrl+Alt+Del, 잠금 화면·UAC 조작: LocalSystem 서비스가 필요.
+- 세 손가락 밀기, 수정 키를 누른 채 끌기, 파일 전송(PC 탐색기가 함), 화면 가리기.
+- TailRemote를 넣거나 가져다 쓰기: AGPL-3.0이라 합친 앱에도 그 조건이 걸리고, C++ WebRTC/UDP 구성이라 포트·페어링·방화벽 규칙이 따로 필요하고, 잠금 화면 조작에는 서비스가 필요. 공개된 기능 목록만 참고하고 코드는 보지 않음. 지금 구조(같은 포트의 TLS WebSocket, 같은 페어링)를 유지.

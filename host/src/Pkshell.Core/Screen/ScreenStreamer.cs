@@ -167,6 +167,12 @@ public sealed class ScreenStreamer : IDisposable
     [DllImport("kernel32.dll")]
     private static extern uint SetThreadExecutionState(uint flags);
 
+    [DllImport("winmm.dll")]
+    private static extern uint timeBeginPeriod(uint ms);
+
+    [DllImport("winmm.dll")]
+    private static extern uint timeEndPeriod(uint ms);
+
     private void Run(Thread? previous)
     {
         // A worker that is still releasing everything from the last viewer finishes first.
@@ -175,6 +181,8 @@ public sealed class ScreenStreamer : IDisposable
         // Physical pixels for the GDI fallback, matching the duplication's desktop coordinates.
         SetThreadDpiAwarenessContext(new IntPtr(-4)); // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
         bool mfStarted = false;
+        // Waits otherwise last up to a 15.6 ms timer tick, and every picture goes out that much later. Only while someone watches.
+        bool fineTimer = timeBeginPeriod(1) == 0;
         try
         {
             MediaFactory.MFStartup(useLightVersion: true).CheckError(); // MFSTARTUP_LITE: no network sources
@@ -241,6 +249,7 @@ public sealed class ScreenStreamer : IDisposable
         }
         finally
         {
+            if (fineTimer) timeEndPeriod(1);
             if (mfStarted) MediaFactory.MFShutdown();
             if (coHr >= 0) CoUninitialize();
             Log.Info("screen: stopped (no viewers)");

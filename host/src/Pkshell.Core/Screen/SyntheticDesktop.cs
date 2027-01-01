@@ -13,6 +13,8 @@ public interface ISyntheticDesktop
     IReadOnlyList<MonitorInfo> Monitors { get; }
     /// <summary>Goes up with every change of the picture.</summary>
     long Version { get; }
+    /// <summary>Like AcquireNextFrame: returns at once on a change after <paramref name="seen"/>, else false after the time.</summary>
+    bool WaitForChange(long seen, int timeoutMs);
     /// <summary>A secure desktop (UAC) is simulated: nothing can be captured.</summary>
     bool Secure { get; }
     (int X, int Y) Pointer { get; }

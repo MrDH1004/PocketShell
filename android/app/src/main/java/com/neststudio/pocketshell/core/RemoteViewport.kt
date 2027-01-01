@@ -58,9 +58,11 @@ class RemoteViewport {
     fun setView(w: Float, h: Float, left: Float, top: Float, right: Float, bottom: Float) {
         if (w == viewW && h == viewH && left == this.left && top == this.top && right == this.right && bottom == this.bottom) return
         val l = look()
+        val before = if (valid) fit else 0f
         viewW = w; viewH = h
         this.left = left; this.top = top; this.right = right; this.bottom = bottom
-        show(l)
+        // Rotated while zoomed: letters keep their size. The whole picture stays the whole picture.
+        show(if (before > 0f && valid && l.zoom > 1f) l.copy(zoom = l.zoom * before / fit) else l)
     }
 
     /** [px] = height from the view's bottom that the keyboard (and the key row on it) covers; 0 = closed. */

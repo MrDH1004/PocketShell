@@ -205,11 +205,7 @@ public sealed unsafe class DesktopCapture : IDisposable
 #if REMOTE_TEST
         var scene = SyntheticDesktop.Current;
         if (scene.Secure) throw new DesktopUnavailableException("synthetic secure desktop", DxgiAccessLost);
-        for (int waited = 0; scene.Version == _sceneVersion; waited++)
-        {
-            if (waited >= timeoutMs) return false;
-            Thread.Sleep(1);
-        }
+        if (!scene.WaitForChange(_sceneVersion, timeoutMs)) return false;
         _sceneVersion = scene.Version;
         var pixels = _scenePixels ??= new uint[_texWidth * _texHeight];
         scene.Render(Monitor.Index, pixels);
