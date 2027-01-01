@@ -864,7 +864,7 @@ public sealed partial class HostServer : IDisposable
             error,
             runningSessions = stops,
             workingAgents = working,
-            sessions = running.Select(s => new { id = s.Id, title = s.Title, agent = s.Agent, agentState = s.AgentState })
+            sessions = running.Select(s => new { id = s.Id, title = (s.AdminDevice != null ? "관리자: " : "") + s.Title, agent = s.Agent, agentState = s.AgentState })
                 .Concat(archives.Select(a => new { id = "archive", title = "압축 작업: " + a, agent = (string?)null, agentState = (string?)null })),
         };
         if (stops > 0 && !force) return (409, Refused($"{running.Count} host session(s) and {archives.Count} archive job(s) running; close them or use force"));

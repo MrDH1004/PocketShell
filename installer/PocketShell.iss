@@ -7,6 +7,8 @@
 ;   for administrator rights).
 ; - Stops a running PocketShell (tray + server) before copying, then starts the tray with --pair so the PIN window
 ;   opens right away.
+; - Uninstall first turns admin terminals off when they are on (asks for administrator rights: a task and a folder in
+;   Program Files, see docs/DESIGN.md section 20).
 ; - Uninstall removes the program, the Start menu entry and the auto-start entry; %APPDATA%\PocketShell (certificate,
 ;   paired phones, history, logs) is kept unless the user chooses to delete it.
 
@@ -62,6 +64,8 @@ korean.ConfirmStop=PocketShell이 실행 중입니다. 설치하려면 종료해
 korean.InstallCancelled=설치를 취소했습니다. PocketShell은 그대로 실행 중입니다.
 korean.RunAfter=PocketShell 실행하고 휴대폰 연결 (PIN) 창 열기
 korean.DesktopIcon=바탕 화면에 바로 가기 만들기
+korean.AdminOff=폰의 관리자 터미널이 켜져 있습니다. 이어서 나오는 Windows 확인 창에서 예를 누르면 함께 지웁니다.
+korean.AdminLeft=관리자 터미널 구성요소를 지우지 못했습니다. 다음 폴더와 작업 스케줄러의 "PocketShell Admin" 작업이 남아 있습니다.%n%n%1
 korean.DeleteData=PocketShell 데이터(인증서, 연결된 폰, 세션 기록, 로그)도 지울까요?%n%n다시 설치해서 쓸 거라면 아니요를 누르세요. 지우면 폰을 다시 PIN으로 연결해야 합니다.
 
 [Tasks]
@@ -212,10 +216,26 @@ begin
   Sleep(800);
 end;
 
+{ Admin terminals: the same commands as the tray's "끄기" (AdminSetup.UninstallArguments). psh-admin refuses when another user set it up. }
+procedure TurnOffAdminTerminals;
+var
+  Dir: String;
+  Code: Integer;
+begin
+  Dir := ExpandConstant('{commonpf64}\PocketShellAdmin');
+  if not FileExists(Dir + '\psh-admin.exe') then exit;
+  if not UninstallSilent then MsgBox(CustomMessage('AdminOff'), mbInformation, MB_OK);
+  if not ShellExec('runas', ExpandConstant('{sys}\cmd.exe'), '/D /E:ON /V:OFF /S /C ""' + Dir + '\psh-admin.exe" uninstall && rd /s /q "' + Dir + '""',
+      ExpandConstant('{sys}'), SW_HIDE, ewWaitUntilTerminated, Code) then Code := -1;
+  if ((Code <> 0) or DirExists(Dir)) and not UninstallSilent then
+    MsgBox(FmtMessage(CustomMessage('AdminLeft'), [Dir]), mbError, MB_OK);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   AutoStart: String;
 begin
+  if CurUninstallStep = usUninstall then TurnOffAdminTerminals;
   { The tray adds the auto-start entry on first run. Remove it only when it points at this install. }
   if CurUninstallStep = usUninstall then
     if RegQueryStringValue(HKCU, RunKey, 'PocketShell', AutoStart) and

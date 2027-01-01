@@ -117,6 +117,7 @@ namespace Pkshell.Admin
         /// <summary>The caller deletes the folder afterwards (a program cannot delete itself).</summary>
         private static int Uninstall()
         {
+            if (_place.Config() is { } c && !string.Equals(c.UserSid, _place.UserSid, StringComparison.Ordinal)) return AdminSetup.OtherUserInstalled;
             if (_place.Secure) AdminTask.Delete(AdminPlace.TaskName);
             StopBroker();
             File.Delete(_place.DevicesFile);

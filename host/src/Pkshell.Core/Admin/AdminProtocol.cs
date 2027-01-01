@@ -56,7 +56,7 @@ public static class AdminProtocol
             key.ImportSubjectPublicKeyInfo(der, out int read); // refuses a point that is not on the curve
             return read == der.Length ? der : null;
         }
-        catch (Exception ex) when (ex is FormatException or CryptographicException) { return null; }
+        catch (Exception ex) when (ex is FormatException or CryptographicException or PlatformNotSupportedException) { return null; } // the last: how CNG reports a point that is not on the curve
     }
 
     /// <summary>Code people compare on phone and PC: first 8 bytes of the key's SHA-256, "XXXX-XXXX-XXXX-XXXX".</summary>

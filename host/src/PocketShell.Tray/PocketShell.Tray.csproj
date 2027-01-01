@@ -14,6 +14,10 @@
     <EmbeddedResource Include="..\..\..\assets\tray-stopped.ico" LogicalName="tray-stopped.ico" />
     <EmbeddedResource Include="..\..\..\assets\pocketshell.ico" LogicalName="app.ico" />
   </ItemGroup>
+  <!-- scripts\release.ps1: SHA-256 of the psh-admin.exe published with it. The tray sets up admin terminals only from that file. -->
+  <ItemGroup Condition="'$(AdminBrokerSha256)' != ''">
+    <AssemblyMetadata Include="AdminBrokerSha256" Value="$(AdminBrokerSha256)" />
+  </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Pkshell.Core\Pkshell.Core.csproj" />
   </ItemGroup>

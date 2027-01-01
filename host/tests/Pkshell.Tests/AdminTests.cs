@@ -422,7 +422,7 @@ public class AdminSetupTests
         {
             var place = Place with { Dir = Path.Combine(root, "Admin dir") };
             var src = Path.Combine(root, "source & co.exe");
-            File.Copy(Path.Combine(Environment.SystemDirectory, "where.exe"), src); // exit 2 for these arguments, 1 when nothing is found
+            File.Copy(Path.Combine(Environment.SystemDirectory, "find.exe"), src); // exits 2 for these arguments
             Assert.Equal(2, Run(AdminSetup.InstallArguments(place, src, @"C:\x\psh.exe")!));
             Assert.Equal(new FileInfo(src).Length, new FileInfo(Path.Combine(place.Dir, "psh-admin-setup.exe")).Length);
             File.Copy(Path.Combine(Environment.SystemDirectory, "whoami.exe"), place.Exe);

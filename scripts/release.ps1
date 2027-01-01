@@ -5,7 +5,7 @@
 .DESCRIPTION
   1. version.properties: versionName=<Version>, versionCode=<previous + 1>
   2. host: dotnet publish psh (server/CLI) + PocketShell (tray) into one folder (win-x64, framework-dependent), plus
-     psh-helper.exe (Native AOT; needs the Visual Studio C++ build tools);
+     psh-helper.exe and psh-admin.exe (Native AOT; needs the Visual Studio C++ build tools);
      zipped after step 3 with the APK under android\ (phone updates over the LAN)
   3. Android: gradlew assembleRelease (release is signed with the same key as v0.1.0, the default debug
      keystore %USERPROFILE%\.android\debug.keystore) -> pocketshell-android-v<Version>.apk; signer certificate is
@@ -146,12 +146,21 @@ try {
     $pub = Join-Path $Work 'host'
     Invoke-Checked 'dotnet' @('publish', (Join-Path $Root 'host\src\Pkshell\Pkshell.csproj'), '-c', 'Release', '-r', 'win-x64',
         '--self-contained', 'false', '-o', $pub, '--artifacts-path', (Join-Path $Work 'artifacts'), '-nologo')
-    Invoke-Checked 'dotnet' @('publish', (Join-Path $Root 'host\src\PocketShell.Tray\PocketShell.Tray.csproj'), '-c', 'Release', '-r', 'win-x64',
-        '--self-contained', 'false', '-o', $pub, '--artifacts-path', (Join-Path $Work 'artifacts'), '-nologo')
-    # psh-helper.exe (Native AOT: pty-hold / console-reader at a few MB each). The AOT linker step finds MSVC through vswhere.exe.
+    # Native AOT (psh-admin, psh-helper): the linker step finds MSVC through vswhere.exe.
     $vsInstaller = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer'
     if (-not (Test-Path (Join-Path $vsInstaller 'vswhere.exe'))) { throw "vswhere.exe not found in $vsInstaller (Native AOT needs Visual Studio C++ build tools)" }
     if (($env:PATH -split ';') -notcontains $vsInstaller) { $env:PATH = "$env:PATH;$vsInstaller" }
+    # psh-admin.exe (elevated side of admin terminals, DESIGN 20) before the tray: the tray knows its hash and sets up only that file.
+    Invoke-Checked 'dotnet' @('publish', (Join-Path $Root 'host\src\Pkshell.Admin\Pkshell.Admin.csproj'), '-c', 'Release',
+        '-o', $pub, '--artifacts-path', (Join-Path $Work 'artifacts'), '-nologo')
+    $adminExe = Join-Path $pub 'psh-admin.exe'
+    $adminVer = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($adminExe).ProductVersion
+    if (-not $adminVer -or $adminVer.Split('+')[0] -ne $Version) { throw "published psh-admin.exe reports version '$adminVer', expected $Version" }
+    if ([System.Text.Encoding]::Unicode.GetString([System.IO.File]::ReadAllBytes($adminExe)).Contains('PKSHELL_ADMIN_TEST')) { throw "psh-admin.exe is a test build" }
+    $adminHash = Get-Sha256 $adminExe
+    Invoke-Checked 'dotnet' @('publish', (Join-Path $Root 'host\src\PocketShell.Tray\PocketShell.Tray.csproj'), '-c', 'Release', '-r', 'win-x64',
+        '--self-contained', 'false', '-o', $pub, '--artifacts-path', (Join-Path $Work 'artifacts'), "-p:AdminBrokerSha256=$adminHash", '-nologo')
+    # psh-helper.exe (Native AOT: pty-hold / console-reader at a few MB each).
     Invoke-Checked 'dotnet' @('publish', (Join-Path $Root 'host\src\Pkshell.Helper\Pkshell.Helper.csproj'), '-c', 'Release',
         '-o', $pub, '--artifacts-path', (Join-Path $Work 'artifacts'), '-nologo')
     $helperVer = [System.Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $pub 'psh-helper.exe')).ProductVersion
@@ -161,6 +170,7 @@ try {
         $pv = [System.Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $pub "$exe.dll")).ProductVersion
         if ($pv.Split('+')[0] -ne $Version) { throw "published $exe.dll reports version '$pv', expected $Version" }
     }
+    if ((Get-Sha256 $adminExe) -ne $adminHash) { throw "psh-admin.exe changed after its hash went into the tray" }
     Get-ChildItem $pub -Filter '*.pdb' | Remove-Item -Force
 
     # -------------------------------------------------------------- 3. APK

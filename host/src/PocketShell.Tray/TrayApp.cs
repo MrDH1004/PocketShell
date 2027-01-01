@@ -44,6 +44,10 @@ internal sealed class TrayApp : ApplicationContext
     private readonly EventWaitHandle _remoteControlEvent;
     /// <summary>The running icon with a red dot: shown for as long as a phone controls the PC.</summary>
     private readonly Icon _controlIcon;
+    /// <summary>Set by the server when a phone asks to be registered for admin terminals.</summary>
+    private readonly EventWaitHandle _adminEvent;
+    /// <summary>"관리자 터미널 승인 대기 (폰)…", only while a phone waits.</summary>
+    private readonly ToolStripMenuItem _adminWaiting;
     /// <summary>"원격 조작 끊기 (기기)", only while a phone controls.</summary>
     private readonly ToolStripMenuItem _remoteStop;
     /// <summary>Name of the controlling device; null when nobody controls.</summary>
@@ -87,9 +91,10 @@ internal sealed class TrayApp : ApplicationContext
         _autoStart = new ToolStripMenuItem("Windows 시작 시 자동 실행", null, (_, _) => ToggleAutoStart());
         _updateItem = new ToolStripMenuItem("업데이트 확인…", null, async (_, _) => await CheckUpdateAsync());
         _updateNow = new ToolStripMenuItem("업데이트 설치…", null, async (_, _) => await CheckUpdateAsync()) { Font = bold, Visible = false };
+        _adminWaiting = new ToolStripMenuItem("관리자 터미널 승인 대기…", null, (_, _) => ShowAdmin()) { Font = bold, Visible = false };
         // Main actions first; settings and help in two submenus (was one long list of 12).
         var settings = new ToolStripMenuItem("설정");
-        settings.DropDownItems.AddRange(new ToolStripItem[] { _autoStart, _updateItem });
+        settings.DropDownItems.AddRange(new ToolStripItem[] { _autoStart, _updateItem, new ToolStripMenuItem("관리자 터미널 허용…", null, (_, _) => ShowAdmin()) });
         var help = new ToolStripMenuItem("도움말");
         help.DropDownItems.AddRange(new ToolStripItem[]
         {
@@ -101,12 +106,12 @@ internal sealed class TrayApp : ApplicationContext
         var menu = new ContextMenuStrip();
         menu.Items.AddRange(new ToolStripItem[]
         {
-            _status, _remoteStop, new ToolStripSeparator(),
+            _status, _remoteStop, _adminWaiting, new ToolStripSeparator(),
             pair, new ToolStripMenuItem("연결된 기기…", null, (_, _) => ShowDevices()), new ToolStripMenuItem("프로젝트 폴더…", null, (_, _) => ShowProjects()), _updateNow, new ToolStripSeparator(),
             _serverToggle, settings, help, new ToolStripSeparator(),
             new ToolStripMenuItem("종료 (서버도 중지)", null, async (_, _) => await ExitAsync()),
         });
-        menu.Opening += (_, _) => { Refresh(); _ = PollUpdateAsync(); };
+        menu.Opening += (_, _) => { Refresh(); _ = PollUpdateAsync(); _ = RefreshAdminAsync(announce: false); };
 
         _icon = new NotifyIcon { Icon = _stoppedIcon, ContextMenuStrip = menu, Visible = true, Text = Brand.Name };
         _icon.DoubleClick += (_, _) => ShowPin();
@@ -114,7 +119,8 @@ internal sealed class TrayApp : ApplicationContext
         FirstRunAutoStart();
         _restartEvent = new EventWaitHandle(false, EventResetMode.AutoReset, Brand.TrayRestartEventName(_server.Port));
         _remoteControlEvent = new EventWaitHandle(false, EventResetMode.AutoReset, Brand.RemoteControlEventName(_server.Port));
-        _timer =new System.Windows.Forms.Timer { Interval = 2000 };
+        _adminEvent = new EventWaitHandle(false, EventResetMode.AutoReset, Brand.AdminRequestEventName(_server.Port));
+        _timer = new System.Windows.Forms.Timer { Interval = 2000 };
         _timer.Tick += async (_, _) => await TickAsync();
         _timer.Start();
         _ = StartupAsync(openPin);
@@ -272,6 +278,7 @@ internal sealed class TrayApp : ApplicationContext
         if (_restartEvent.WaitOne(0)) _restartHinted = true;
         // Remote control changed (event), and every 30 s in case an event was missed (tray restarted meanwhile).
         if (_remoteControlEvent.WaitOne(0) || (_server.IsRunning && ++_remoteTicks % 15 == 0)) await RefreshRemoteAsync();
+        if (_adminEvent.WaitOne(0)) await RefreshAdminAsync(announce: true);
         if (ShouldRestartForUpdate(hinted: _restartHinted))
         {
             // An open update window first shows "설치 완료" for a moment; the tray then restarts on the new files.
@@ -381,6 +388,36 @@ internal sealed class TrayApp : ApplicationContext
         _devicesForm.FormClosed += (_, _) => _devicesForm = null;
         _devicesForm.Show();
         _devicesForm.Activate();
+    }
+
+    private AdminForm? _adminForm;
+
+    private void ShowAdmin()
+    {
+        if (_adminForm is { IsDisposed: false })
+        {
+            _adminForm.Activate();
+            return;
+        }
+        _adminForm = new AdminForm(_home, _server.Port, _server.CliPath);
+        _adminForm.FormClosed += (_, _) => _adminForm = null;
+        _adminForm.Show();
+        _adminForm.Activate();
+    }
+
+    /// <summary>Which phone waits to be approved for admin terminals: menu item, and a balloon when it just asked.</summary>
+    private async Task RefreshAdminAsync(bool announce)
+    {
+        try
+        {
+            var waiting = (await AdminStatus.ReadAsync(_home, _server.Port))?.Phones.FirstOrDefault(p => p.Pending);
+            _adminWaiting.Visible = waiting != null;
+            _adminWaiting.Text = $"관리자 터미널 승인 대기 ({waiting?.Name})…";
+            if (waiting == null || !announce) return;
+            if (_adminForm is { IsDisposed: false }) await _adminForm.ReloadAsync();
+            else _icon.ShowBalloonTip(8000, Brand.Name, $"폰({waiting.Name})이 관리자 터미널 등록을 요청했습니다. 직접 요청했다면 트레이 메뉴에서 승인하세요.", ToolTipIcon.Warning);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or TaskCanceledException or UnauthorizedAccessException) { } // server away: nothing to show
     }
 
     private FeedbackForm? _feedbackForm;
