@@ -26,6 +26,8 @@ public sealed class HostSession : IDisposable
     public event Action<HostSession>? Exited;
 
     public bool IsRunning { get { lock (Hub.SyncRoot) return _meta.State == "running"; } }
+    /// <summary>Admin terminal: the phone that opened it; else null. Never changes.</summary>
+    public string? AdminDevice { get; }
     public int? ShellPid => _pty?.Pid;
     /// <summary>The shell runs in a holder process and keeps running through a host update (see <see cref="Detach"/>).</summary>
     public bool SurvivesHost => _pty?.SurvivesHost == true && IsRunning;
@@ -34,6 +36,7 @@ public sealed class HostSession : IDisposable
     {
         Dir = dir;
         Id = meta.Id;
+        AdminDevice = meta.AdminDevice;
         _meta = meta;
         _scrollback = new ScrollbackFile(Path.Combine(dir, "output.vt"));
         Hub = new OutputHub(_scrollback);
@@ -53,6 +56,13 @@ public sealed class HostSession : IDisposable
         try { meta = JsonSerializer.Deserialize<SessionDto>(File.ReadAllText(metaPath, Encoding.UTF8), Json.Options); }
         catch (JsonException ex) { Log.Warn($"skip session {dir}: bad meta.json ({ex.Message})"); return null; }
         if (meta == null || string.IsNullOrEmpty(meta.Id)) return null;
+        if (meta.AdminDevice != null)
+        {
+            // Ended with the host that had it; what it printed is not kept.
+            try { Directory.Delete(dir, true); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Warn($"failed to delete {dir}: {ex.Message}"); }
+            return null;
+        }
         if (meta.State == "running" && launcher != null && Reattach(dir, meta, launcher) is { } live) return live;
         HolderPtyLauncher.TryDelete(PtySpec.PathIn(dir));
         meta.State = "exited";
@@ -88,7 +98,7 @@ public sealed class HostSession : IDisposable
 
     /// <summary>Creates and starts a new ConPTY session.</summary>
     public static HostSession Start(string sessionsRoot, ShellLaunch launch, string title, int cols, int rows, string? resumedFrom, byte[]? initialOutput,
-        IPtyLauncher? launcher = null)
+        IPtyLauncher? launcher = null, Admin.AdminRequest? admin = null)
     {
         var id = Ids.NewHexId(12);
         var dir = Path.Combine(sessionsRoot, id);
@@ -98,7 +108,7 @@ public sealed class HostSession : IDisposable
         {
             Id = id, Kind = "host", Title = title, Shell = launch.Shell, Cwd = launch.WorkingDirectory,
             State = "running", CreatedAt = now, LastActivity = now, Cols = cols, Rows = rows,
-            ResumedFrom = resumedFrom,
+            ResumedFrom = resumedFrom, AdminDevice = admin?.Device, AdminSid = admin?.Nonce,
         };
         var s = new HostSession(dir, meta);
         if (initialOutput is { Length: > 0 }) s._scrollback.Append(initialOutput);
@@ -309,10 +319,19 @@ public sealed class HostSession : IDisposable
         if (data != null) WriteInput(data);
     }
 
+    /// <summary>Admin terminal: a frame sealed by its phone, passed on as it is (<see cref="Admin.AdminInput"/>).</summary>
+    public void WriteSealed(byte[] frame)
+    {
+        var pty = _pty;
+        if (pty == null || AdminDevice == null || !IsRunning) return;
+        pty.Write(frame);
+        lock (Hub.SyncRoot) { _meta.LastActivity = Ids.IsoNow(); _dirty = true; }
+    }
+
     public void WriteInput(ReadOnlySpan<byte> data)
     {
         var pty = _pty;
-        if (pty == null || !IsRunning) return;
+        if (pty == null || AdminDevice != null || !IsRunning) return; // admin: only its phone types (the broker would refuse this too)
         pty.Write(EscapeKey.ForConPty(data));
         lock (Hub.SyncRoot) { _meta.LastActivity = Ids.IsoNow(); _dirty = true; _activity.Input(DateTime.UtcNow); }
     }

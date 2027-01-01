@@ -55,6 +55,12 @@ public sealed class SessionDto
     /// <summary>The folder is a linked git worktree (0.2.193+): "worktree 정리" can remove it once nothing runs there.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool Worktree { get; set; }
+    /// <summary>Admin terminal (0.2.239+, DESIGN §20): the phone (device id) that opened it and alone may use it.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? AdminDevice { get; set; }
+    /// <summary>Admin terminal: its id at the broker, which the phone signs to attach again.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? AdminSid { get; set; }
     /// <summary>What the agent wrote last (for the "done" event); not part of the session JSON.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public string? AgentPreview { get; set; }
@@ -71,6 +77,7 @@ public sealed class SessionDto
         Clients = Clients.Select(c => new ClientDto { Id = c.Id, Type = c.Type, Cols = c.Cols, Rows = c.Rows }).ToList(),
         Pid = Pid, ResumedFrom = ResumedFrom, Agent = Agent,
         AgentState = AgentState, AgentStateSince = AgentStateSince, Prompt = Prompt, FolderDeletable = FolderDeletable, AiSeen = AiSeen,
+        AdminDevice = AdminDevice, AdminSid = AdminSid,
     };
 
     /// <summary>Copies a tracker's state into this snapshot.</summary>
@@ -110,6 +117,8 @@ public static class ControlMessages
     /// <summary>External consoles: lines that scrolled off the window before this client attached (oldest first, VtFrame row bodies).</summary>
     public static string History(IReadOnlyList<string> lines) =>
         System.Text.Json.JsonSerializer.Serialize(new { type = "history", lines });
+    /// <summary>Admin terminal: the broker did not accept what the phone typed (wrong key or order); it must connect again.</summary>
+    public const string InputRefused = "{\"type\":\"input-refused\"}";
     public const string ReplayEnd = "{\"type\":\"replay-end\"}";
     public static string Hello(SessionDto s) =>
         "{\"type\":\"hello\",\"session\":" + System.Text.Json.JsonSerializer.Serialize(s, Util.Json.Options) + "}";

@@ -38,6 +38,8 @@ public static class Brand
     public static string TrayRestartEventName(int port) => $@"Local\PocketShell.TrayRestart.{port}";
     /// <summary>Set by the server when a phone starts controlling the PC (PC 화면); the tray shows a notification.</summary>
     public static string RemoteControlEventName(int port) => $@"Local\PocketShell.RemoteControl.{port}";
+    /// <summary>Set by the server when a phone asks to be registered for admin terminals; the tray shows it.</summary>
+    public static string AdminRequestEventName(int port) => $@"Local\PocketShell.AdminRequest.{port}";
 }
 
 /// <summary>

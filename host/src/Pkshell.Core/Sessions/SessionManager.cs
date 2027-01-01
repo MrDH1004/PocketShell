@@ -65,6 +65,24 @@ public sealed class SessionManager : IDisposable
         return Start(BatchRun.Launch(file), new CreateSessionRequest { Title = Path.GetFileName(file), Cols = cols, Rows = rows }, null, null);
     }
 
+    /// <summary>
+    /// An admin terminal (DESIGN §20): the shell runs in the elevated broker, which checks <paramref name="signed"/>.
+    /// Throws <see cref="Admin.AdminRefusedException"/>. It leaves no history and ends with this host.
+    /// </summary>
+    public (HostSession Session, Admin.AdminAnswer Answer) CreateAdmin(Admin.AdminClient client, Admin.AdminRequest signed, string? title, int cols, int rows)
+    {
+        cols = cols > 0 ? SizePolicy.Clamp(cols) : DefaultCols;
+        rows = rows > 0 ? SizePolicy.Clamp(rows) : DefaultRows;
+        var launcher = new Admin.AdminPtyLauncher(client, signed);
+        var launch = new ShellLaunch(signed.Shell, "(admin broker)", signed.Cwd.Length > 0 ? signed.Cwd : ShellLauncher.UserHome, new());
+        var s = HostSession.Start(_root, launch, string.IsNullOrWhiteSpace(title) ? signed.Shell : title.Trim(), cols, rows, null, null, launcher, signed);
+        launcher.BadInput = () => s.Hub.PublishText(ControlMessages.InputRefused);
+        s.Exited += OnSessionExited;
+        _sessions[s.Id] = s;
+        if (!s.IsRunning) OnSessionExited(s); // ended before anyone listened
+        return (s, launcher.Answer!);
+    }
+
     private HostSession Start(ShellLaunch launch, CreateSessionRequest req, string? resumedFrom, byte[]? initialOutput)
     {
         int cols = req.Cols is > 0 ? SizePolicy.Clamp(req.Cols.Value) : DefaultCols;
@@ -76,7 +94,11 @@ public sealed class SessionManager : IDisposable
         return s;
     }
 
-    private void OnSessionExited(HostSession s) => EnforceHistoryCap();
+    private void OnSessionExited(HostSession s)
+    {
+        if (s.AdminDevice != null && !_disposed) DeleteHistory(s); // what an administrator saw stays nowhere
+        EnforceHistoryCap();
+    }
 
     /// <summary>history → new host session with the same shell/cwd/title; old output replayed first.</summary>
     public HostSession Resume(string historyId)
@@ -181,6 +203,7 @@ public sealed class SessionManager : IDisposable
 
     private static void NoteAgents(List<HostSession> running)
     {
+        running = running.Where(s => s.AdminDevice == null).ToList();
         if (running.Count == 0) return;
         var procs = External.ExternalConsoles.SnapshotProcesses(); // empty (logged) if the snapshot fails
         if (procs.Count == 0) return; // keep what is known rather than clearing every agent

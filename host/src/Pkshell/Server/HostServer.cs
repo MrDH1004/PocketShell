@@ -201,6 +201,7 @@ public sealed partial class HostServer : IDisposable
         var attachArgs = new List<string> { "--port", _port.ToString(System.Globalization.CultureInfo.InvariantCulture) };
         if (!string.IsNullOrWhiteSpace(Pkshell.Core.Util.EnvVars.Get("HOME"))) { attachArgs.Add("--home"); attachArgs.Add(_home); }
         _wt = new WtTabLauncher(_exe, attachArgs);
+        StartAdmin();
 
         // Launched by an updating predecessor: the update is not committed until that process has exited (it may still
         // roll back and needs every *.old), so clean only after it is gone; tolerate a briefly busy port.
@@ -700,7 +701,9 @@ public sealed partial class HostServer : IDisposable
         var app = builder.Build();
         app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(20) });
         app.Use(AuthMiddleware);
+        app.Use(AdminSessionGuard);
         MapApi(app);
+        MapAdmin(app);
         app.Map("/ws/sessions/{id}", HandleWs);
         app.Map("/ws/tunnel", HandleTunnel);
         app.Map("/ws/screen", HandleScreen);
@@ -2086,6 +2089,7 @@ public sealed partial class HostServer : IDisposable
             if (result == RevokeResult.NotFound) return Error(404, "device not found");
             _remote.EndForDevice(id); // before the sockets close: no more input from it from now on
             int closed = await CutOffAsync([id], "device revoked");
+            _ = Task.Run(() => RevokeAdmin(id));
             Log.Info($"device revoked: {Named(id)} by {by} (closed {closed} connection(s))");
             return Results.NoContent();
         });
@@ -2309,7 +2313,8 @@ public sealed partial class HostServer : IDisposable
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
         try
         {
-            if (host != null) await RunHostWs(conn, host, clientType, cols, rows, openPcTab, replayKb, cts);
+            if (host?.AdminDevice != null) await RunAdminWs(conn, host, cols, rows, replayKb, cts);
+            else if (host != null) await RunHostWs(conn, host, clientType, cols, rows, openPcTab, replayKb, cts);
             else
             {
                 bridge = _externals.Bridge(pid, extInfo!);
@@ -2638,7 +2643,7 @@ public sealed partial class HostServer : IDisposable
     /// <summary>PKSHELL_LOG_INPUT=1 logs every inbound input frame (hex + text) — for diagnosing client input problems only.</summary>
     private static readonly bool LogInput = Pkshell.Core.Util.EnvVars.Get("LOG_INPUT") == "1";
 
-    private static async Task ReceiveLoop(WsConn conn, Action<byte[]> onInput, Action<int, int> onResize, CancellationToken ct)
+    private static async Task ReceiveLoop(WsConn conn, Action<byte[]> onInput, Action<int, int> onResize, CancellationToken ct, bool logInput = true)
     {
         var buf = new byte[64 * 1024];
         using var msg = new MemoryStream();
@@ -2662,7 +2667,7 @@ public sealed partial class HostServer : IDisposable
             msg.SetLength(0);
             if (res.MessageType == WebSocketMessageType.Binary)
             {
-                if (LogInput && data.Length > 0)
+                if (LogInput && logInput && data.Length > 0)
                     Log.Info($"input ({conn.DeviceId ?? "local"}): {Convert.ToHexString(data)} {System.Text.Json.JsonSerializer.Serialize(Encoding.UTF8.GetString(data))}");
                 if (data.Length > 0) onInput(data);
                 continue;

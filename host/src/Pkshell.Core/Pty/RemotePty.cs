@@ -21,11 +21,13 @@ public sealed class RemotePty : IPty
     private readonly Channel<(byte Type, byte[] Payload)> _outbox = Channel.CreateUnbounded<(byte, byte[])>(new UnboundedChannelOptions { SingleReader = true });
     private readonly Action<byte[]> _onOutput;
     private readonly Action<int> _onExit;
+    private Action? _onBadInput;
     private volatile bool _detached;
     private int _exitRaised;
 
     public int Pid { get; }
-    public bool SurvivesHost => true;
+    /// <summary>False for an admin session: its broker ends it with this connection.</summary>
+    public bool SurvivesHost { get; private init; } = true;
 
     private RemotePty(NamedPipeClientStream pipe, int pid, Action<byte[]> onOutput, Action<int> onExit)
     {
@@ -71,11 +73,19 @@ public sealed class RemotePty : IPty
                 throw new InvalidOperationException(Encoding.UTF8.GetString(h.Payload));
             }
             if (h.Type != PtyFrames.Hello) { pipe.Dispose(); return null; }
-            var p = new RemotePty(pipe, PtyFrames.Int(h.Payload, 1), onOutput, onExit);
-            Task.Factory.StartNew(p.ReadLoop, TaskCreationOptions.LongRunning);
-            Task.Factory.StartNew(p.SendLoop, TaskCreationOptions.LongRunning);
-            return p;
+            return new RemotePty(pipe, PtyFrames.Int(h.Payload, 1), onOutput, onExit).Run();
         }
+    }
+
+    /// <summary>An admin session on a connection the broker already answered (<see cref="Admin.AdminClient"/>).</summary>
+    internal static RemotePty ForAdmin(NamedPipeClientStream pipe, int pid, Action<byte[]> onOutput, Action<int> onExit, Action onBadInput) =>
+        new RemotePty(pipe, pid, onOutput, onExit) { SurvivesHost = false, _onBadInput = onBadInput }.Run();
+
+    private RemotePty Run()
+    {
+        Task.Factory.StartNew(ReadLoop, TaskCreationOptions.LongRunning);
+        Task.Factory.StartNew(SendLoop, TaskCreationOptions.LongRunning);
+        return this;
     }
 
     private void ReadLoop()
@@ -98,6 +108,7 @@ public sealed class RemotePty : IPty
                     code = PtyFrames.Int(payload, 0);
                     break;
                 }
+                else if (type == PtyFrames.BadInput) _onBadInput?.Invoke();
             }
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or ObjectDisposedException)
