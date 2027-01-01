@@ -10,6 +10,7 @@ import android.content.res.Configuration
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.net.ConnectivityManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -103,7 +104,7 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
     private lateinit var controlBox: View
     private lateinit var composingView: TextView
     private lateinit var monitorButton: ImageView
-    private lateinit var controlButton: ImageView
+    private lateinit var controlButton: View
     private lateinit var keyboardButton: ImageView
     private lateinit var modeButton: ImageView
     private lateinit var keys: ScreenKeyRow
@@ -717,7 +718,9 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         if (c.error != null) return say(getString(R.string.screen_pc_clip_failed))
         if (c.text.isEmpty()) return say(getString(R.string.screen_pc_clip_empty))
         getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText(getString(R.string.pc_screen), c.text))
-        say(getString(if (c.truncated) R.string.screen_pc_clip_cut else R.string.screen_pc_clip_done))
+        // Android 13+ shows the copied text itself.
+        if (c.truncated) say(getString(R.string.screen_pc_clip_cut))
+        else if (Build.VERSION.SDK_INT < 33) say(getString(R.string.screen_pc_clip_done))
     }
 
     // ---- menu
@@ -988,7 +991,8 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
     private fun handle(c: ScreenProtocol.Control) {
         when (c) {
             is ScreenProtocol.Control.Hello -> {
-                if (c.index != monitorIndex) {
+                val moved = c.index != monitorIndex
+                if (moved) {
                     // Another monitor: end a gesture in progress first (its button-up still goes out for the old one),
                     // then look at it the way it was left.
                     stopTouch()
@@ -1003,7 +1007,13 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
                 monitors = c.monitors
                 monitorButton.visibility = if (monitors.size > 1) View.VISIBLE else View.GONE
                 viewport.setContent(c.width, c.height, c.monitors.firstOrNull { it.index == c.index }?.width ?: c.width)
-                viewport.show(looks[c.index] ?: RemoteViewport.Look(1f, 0.5f, 0.5f))
+                val look = looks[c.index] ?: RemoteViewport.Look(1f, 0.5f, 0.5f)
+                viewport.show(look)
+                if (moved) { // the pointer is still on the other monitor: a trackpad tap starts from the middle of what is seen
+                    pointerX = look.cx
+                    pointerY = look.cy
+                    pointerVisible = false
+                }
                 place()
             }
             is ScreenProtocol.Control.Remote -> {
@@ -1020,8 +1030,10 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
                 askControl()
             }
             is ScreenProtocol.Control.Cursor -> if (!phoneLeads()) {
-                pointerX = c.x
-                pointerY = c.y
+                if (c.visible) { // hidden (an app hides it while typing) or on another monitor comes without a place
+                    pointerX = c.x
+                    pointerY = c.y
+                }
                 pointerVisible = c.visible
                 placeCursor()
             }

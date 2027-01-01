@@ -56,7 +56,7 @@
         android:layout_gravity="center"
         android:layout_marginStart="32dp"
         android:layout_marginEnd="32dp"
-        android:background="@drawable/bg_dialog"
+        android:background="@drawable/bg_card"
         android:gravity="center_horizontal"
         android:orientation="vertical"
         android:padding="20dp">
@@ -116,12 +116,18 @@
             android:textColor="@color/text_primary"
             android:textSize="16sp" />
 
-        <ImageButton
+        <TextView
             android:id="@+id/control"
-            style="@style/ScreenBarIcon"
-            android:contentDescription="@string/screen_control"
-            android:src="@drawable/ic_touch"
-            android:tooltipText="@string/screen_control"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:layout_marginEnd="6dp"
+            android:background="@drawable/bg_keycap_on"
+            android:gravity="center"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
+            android:text="@string/screen_control"
+            android:textColor="@color/text_primary"
+            android:textSize="14sp"
             android:visibility="gone" />
 
         <ImageButton
