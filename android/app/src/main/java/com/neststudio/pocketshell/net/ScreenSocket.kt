@@ -2,6 +2,7 @@ package com.neststudio.pocketshell.net
 
 import com.neststudio.pocketshell.core.ClientProtocol
 import com.neststudio.pocketshell.core.ScreenProtocol
+import com.neststudio.pocketshell.core.ScreenQuality
 import com.neststudio.pocketshell.core.serverErrorText
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -24,8 +25,8 @@ class ScreenSocket private constructor(private val listener: Listener) {
     interface Listener {
         fun onFrame(header: ScreenProtocol.FrameHeader, message: ByteArray)
         fun onControl(control: ScreenProtocol.Control)
-        /** The connection ended after it was open (not called after [close]). */
-        fun onEnded(reason: String)
+        /** The connection ended after it was open (not called after [close]); [retry] = connecting again may work. */
+        fun onEnded(reason: String, retry: Boolean)
     }
 
     @Volatile private var socket: WebSocket? = null
@@ -50,13 +51,13 @@ class ScreenSocket private constructor(private val listener: Listener) {
          * Opens the stream through the first PC address that answers. Blocking (call off the main thread). Throws
          * [ScreenRefusedException] when the PC answers with an error (423 when it is locked), IOException otherwise.
          */
-        fun open(http: OkHttpClient, hosts: HostSelector, port: Int, token: String?, maxSize: Int, fps: Int, monitor: Int, listener: Listener): ScreenSocket {
+        fun open(http: OkHttpClient, hosts: HostSelector, port: Int, token: String?, quality: ScreenQuality.Ask, monitor: Int, listener: Listener): ScreenSocket {
             var last: IOException = IOException("PC에 연결하지 못했습니다")
             for (host in hosts.ordered()) {
                 val s = ScreenSocket(listener)
                 val opened = CountDownLatch(1)
                 var error: IOException? = null
-                val req = Request.Builder().url(ClientProtocol.screenUrl(host, port, maxSize, fps, monitor))
+                val req = Request.Builder().url(ClientProtocol.screenUrl(host, port, quality, monitor))
                     .apply { if (token != null) header("Authorization", "Bearer $token") }
                     .build()
                 val ws = http.newWebSocket(req, object : WebSocketListener() {
@@ -80,7 +81,7 @@ class ScreenSocket private constructor(private val listener: Listener) {
                     }
 
                     override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                        if (!s.closed) listener.onEnded(if (code == 4401) "기기 등록이 취소되었습니다" else "연결 종료 ($code)")
+                        if (!s.closed) listener.onEnded(if (code == 4401) "기기 등록이 취소되었습니다" else "연결 종료 ($code)", retry = code != 4401)
                     }
 
                     override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
@@ -91,7 +92,7 @@ class ScreenSocket private constructor(private val listener: Listener) {
                             } ?: IOException("${t.javaClass.simpleName}: ${t.message}", t)
                             opened.countDown()
                         } else if (!s.closed) {
-                            listener.onEnded("${t.javaClass.simpleName}: ${t.message}")
+                            listener.onEnded("${t.javaClass.simpleName}: ${t.message}", retry = true)
                         }
                     }
                 })

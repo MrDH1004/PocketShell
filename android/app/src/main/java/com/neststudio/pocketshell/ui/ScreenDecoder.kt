@@ -177,5 +177,15 @@ class ScreenDecoder(
 
     companion object {
         private const val TAG = "ScreenDecoder"
+
+        /** The widest 16:9 H.264 picture this phone's decoder takes (1920 when it does not say). */
+        fun maxWidth(): Int {
+            val caps = android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).codecInfos
+                .filter { !it.isEncoder && MediaFormat.MIMETYPE_VIDEO_AVC in it.supportedTypes }
+                .mapNotNull { it.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC).videoCapabilities }
+            // The codec that will be used is the first listed.
+            val c = caps.firstOrNull() ?: return ScreenProtocol.DEFAULT_MAX_SIZE
+            return listOf(2560, 1920, 1280).firstOrNull { c.isSizeSupported(it, it * 9 / 16) } ?: 1280
+        }
     }
 }

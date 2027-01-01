@@ -217,8 +217,15 @@ public sealed partial class HostServer : IDisposable
             ? TimeSpan.FromSeconds(isec) : TimeSpan.FromHours(3);
         var current = SemVer.TryParse(Version, out var cv) ? cv : SemVer.Parse("0.0.0");
         _update = new UpdateService(_home, current, feed, cfg.AutoUpdate, interval, RunningSessions);
-        _remote = new RemoteControl(new Win32InputSink(ScreenFocus.Editable), () => _screen.CurrentMonitor, ClipboardImage.IsSessionLocked,
-            cfg.RemoteControl, (_, _) => SignalTrayRemoteControl(), deviceActive: who => who == "local" || _auth.Devices.IsActive(who));
+#if REMOTE_TEST
+        var fake = RemoteTest.Start(_home, _port);
+        (IInputSink sink, IRemoteClipboard clipboard, bool test) = (fake, fake, true);
+#else
+        (IInputSink sink, IRemoteClipboard clipboard, bool test) = (new Win32InputSink(ScreenFocus.Read), new RemoteClipboard(), false);
+#endif
+        _remote = new RemoteControl(sink, () => _screen.CurrentMonitor, ClipboardImage.IsSessionLocked,
+            cfg.RemoteControl, (_, _) => SignalTrayRemoteControl(), deviceActive: who => who == "local" || _auth.Devices.IsActive(who),
+            clipboard: clipboard, test: test);
         _screen.MonitorChanged += _remote.MonitorChanged;
         _update.AutoApply = () => { TryBeginApply(force: false, killWorking: false); return Task.CompletedTask; };
 
@@ -2411,7 +2418,7 @@ public sealed partial class HostServer : IDisposable
     /// for the message format). Paired devices only (a share guest gets 403 from AuthMiddleware). A locked PC answers
     /// 423 pc_locked before the upgrade, like the clipboard route; locking while watching sends a <c>state</c> message
     /// instead. The phone may send <c>{"type":"keyframe"}</c>, <c>{"type":"monitor","index":n}</c> and the remote
-    /// control messages (<see cref="RemoteControl"/>: control / mouse / key / text).
+    /// control messages (<see cref="RemoteControl"/>: control / mouse / key / text / clip).
     /// </summary>
     private async Task HandleScreen(HttpContext ctx)
     {
@@ -2484,11 +2491,12 @@ public sealed partial class HostServer : IDisposable
                     var res = await ws.ReceiveAsync(buf, cts.Token);
                     if (res.MessageType == WebSocketMessageType.Close) break;
                     if (res.MessageType != WebSocketMessageType.Text) continue;
-                    // Text up to 16 KB (a typed line of 500 characters); anything longer is dropped whole.
-                    if (msg.Length + res.Count <= 16 * 1024) msg.Write(buf, 0, res.Count);
-                    else msg.SetLength(16 * 1024 + 1);
+                    // Large enough for a clipboard text (MaxClip characters, JSON escaped); anything longer is dropped whole.
+                    const int maxMessage = RemoteControl.MaxClip * 6 + 1024;
+                    if (msg.Length + res.Count <= maxMessage) msg.Write(buf, 0, res.Count);
+                    else msg.SetLength(maxMessage + 1);
                     if (!res.EndOfMessage) continue;
-                    var text = msg.Length <= 16 * 1024 ? msg.ToArray() : null;
+                    var text = msg.Length <= maxMessage ? msg.ToArray() : null;
                     msg.SetLength(0);
                     if (text == null) continue;
                     JsonDocument doc;

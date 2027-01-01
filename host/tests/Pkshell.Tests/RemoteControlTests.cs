@@ -29,7 +29,18 @@ public class RemoteControlTests
         }
 
         public bool Blocked(int? x, int? y) => IsBlocked;
-        public bool? FocusEditable() => Editable;
+        public PixelRect? Caret, Field;
+        public RemoteFocus Focus() => new(Editable, Caret, Field);
+    }
+
+    /// <summary>Never the PC's own clipboard.</summary>
+    private sealed class FakeClipboard : IRemoteClipboard
+    {
+        public string Text = "";
+        public string? Error;
+        public Action? During;
+        public (string Text, string? Error) Get() { During?.Invoke(); return Error == null ? (Text, null) : ("", Error); }
+        public string? Set(string text) { During?.Invoke(); if (Error == null) Text = text; return Error; }
     }
 
     private static readonly MonitorInfo Primary = new(0, @"\\.\DISPLAY1", 0, 0, 1920, 1080, true, 1);
@@ -43,10 +54,13 @@ public class RemoteControlTests
         public readonly List<(string Who, bool On)> Changes = new();
         public readonly RemoteControl Control;
 
-        public Harness(bool allowed = true)
+        public readonly FakeClipboard Clipboard = new();
+
+        public Harness(bool allowed = true, bool clipboard = true)
         {
             Control = new RemoteControl(Sink, () => Monitor, () => Locked, allowed, (c, on) => Changes.Add((c.Who, on)),
-                focusDelay: TimeSpan.Zero, clockMs: () => Now);
+                focusDelay: TimeSpan.Zero, clockMs: () => Now,
+                clipboard: clipboard ? Clipboard : null, watchInterval: TimeSpan.FromMilliseconds(5));
         }
 
         public (RemoteClient Client, BlockingCollection<JsonElement> Inbox) Client(string who)
@@ -282,7 +296,7 @@ public class RemoteControlTests
         h.Send(c, """{"type":"mouse","action":"down","x":0,"y":0}""");
         for (int i = 0; i < 500; i++) h.Send(c, """{"type":"mouse","action":"move","x":0.5,"y":0.5}""");
         int moves = h.Sink.Events.Count(e => e.Kind == InputKind.Move);
-        Assert.Equal(RemoteControl.RatePerSecond, moves); // burst = one second's worth (the down took one too)
+        Assert.Equal(RemoteControl.RatePerSecond + 1, moves); // one second's worth of moves, plus the down (its own budget)
         h.Send(c, """{"type":"mouse","action":"up","x":0.5,"y":0.5}""");
         Assert.Equal(InputEvent.Mouse(MouseButton.Left, false), h.Sink.Events[^1]);
         h.Now += 1000; // refilled
@@ -596,5 +610,213 @@ public class RemoteControlTests
     {
         // INPUT is 40 bytes on x64, 28 on x86; a wrong size makes SendInput fail with ERROR_INVALID_PARAMETER.
         Assert.Equal(IntPtr.Size == 8 ? 40 : 28, Win32InputSink.InputSize);
+    }
+
+    // ---- 0.2.238: clipboard, modifiers on the mouse, silent phone, focus watch
+
+    private static (Harness H, RemoteClient C, BlockingCollection<JsonElement> Inbox) Controlling(bool clipboard = true)
+    {
+        var h = new Harness(clipboard: clipboard);
+        var (c, inbox) = h.Client("a");
+        h.Send(c, """{"type":"control","on":true}""");
+        return (h, c, inbox);
+    }
+
+    [Fact]
+    public void TheStateListsWhatTheHostCanDo()
+    {
+        var (_, _, inbox) = Controlling();
+        var f = Next(inbox, "control").GetProperty("features").EnumerateArray().Select(x => x.GetString()).ToList();
+        Assert.Equal(["mouseMods", "alive", "caret", "clipboard"], f);
+        var (_, _, without) = Controlling(clipboard: false);
+        Assert.DoesNotContain("clipboard", Next(without, "control").GetProperty("features").EnumerateArray().Select(x => x.GetString()));
+    }
+
+    [Fact]
+    public void PastePutsTheTextOnThePcAndPressesCtrlV()
+    {
+        var (h, c, _) = Controlling();
+        h.Send(c, """{"type":"clip","action":"set","text":"한글 😀"}""");
+        Assert.Equal("한글 😀", h.Clipboard.Text);
+        Assert.Equal([InputEvent.Key(0x11, true), InputEvent.Key(0x56, true), InputEvent.Key(0x56, false), InputEvent.Key(0x11, false)], h.Sink.Events);
+    }
+
+    [Fact]
+    public void CopyAnswersWithThePcTextCutToTheLimit()
+    {
+        var (h, c, inbox) = Controlling();
+        h.Clipboard.Text = new string('가', RemoteControl.MaxClip + 5);
+        h.Send(c, """{"type":"clip","action":"get"}""");
+        var m = Next(inbox, "clip");
+        Assert.Equal(RemoteControl.MaxClip, m.GetProperty("text").GetString()!.Length);
+        Assert.True(m.GetProperty("truncated").GetBoolean());
+        h.Clipboard.Error = "busy";
+        h.Send(c, """{"type":"clip","action":"get"}""");
+        m = Next(inbox, "clip");
+        Assert.Equal("", m.GetProperty("text").GetString());
+        Assert.Equal("busy", m.GetProperty("error").GetString());
+        Assert.Empty(h.Sink.Events);
+    }
+
+    [Fact]
+    public void ClipboardNeedsControlAndAnUnlockedPc()
+    {
+        var h = new Harness();
+        var (c, inbox) = h.Client("viewer");
+        h.Clipboard.Text = "secret";
+        h.Send(c, """{"type":"clip","action":"get"}""");
+        h.Send(c, """{"type":"clip","action":"set","text":"x"}""");
+        Assert.Equal("secret", h.Clipboard.Text);
+        Assert.Empty(inbox);
+        h.Send(c, """{"type":"control","on":true}""");
+        Next(inbox, "control");
+        h.Locked = true;
+        h.Send(c, """{"type":"clip","action":"get"}""");
+        Assert.Empty(inbox);
+        // Control lost while the clipboard was being read: the text stays on the PC, and no Ctrl+V goes in.
+        h.Locked = false;
+        h.Clipboard.During = () => h.Control.Disconnect();
+        h.Send(c, """{"type":"clip","action":"get"}""");
+        Assert.DoesNotContain(inbox, m => m.GetProperty("type").GetString() == "clip");
+        Assert.Empty(h.Sink.Events);
+    }
+
+    [Theory]
+    [InlineData("""{"type":"clip"}""")]
+    [InlineData("""{"type":"clip","action":"set"}""")]
+    [InlineData("""{"type":"clip","action":"set","text":7}""")]
+    [InlineData("""{"type":"clip","action":"set","text":""}""")]
+    [InlineData("""{"type":"clip","action":"erase","text":"x"}""")]
+    public void InvalidClipMessagesDoNothing(string json)
+    {
+        var (h, c, _) = Controlling();
+        h.Clipboard.Text = "keep";
+        Assert.True(h.Send(c, json));
+        Assert.Equal("keep", h.Clipboard.Text);
+        Assert.Empty(h.Sink.Events);
+    }
+
+    [Fact]
+    public void TooLongOrRefusedPasteTellsThePhoneAndPressesNothing()
+    {
+        var (h, c, inbox) = Controlling();
+        h.Send(c, JsonSerializer.Serialize(new { type = "clip", action = "set", text = new string('a', RemoteControl.MaxClip + 1) }));
+        Next(inbox, "notice");
+        h.Clipboard.Error = "busy";
+        h.Send(c, """{"type":"clip","action":"set","text":"x"}""");
+        Next(inbox, "notice");
+        Assert.Empty(h.Sink.Events);
+    }
+
+    [Fact]
+    public void ClipboardRequestsAreLimited()
+    {
+        var (h, c, _) = Controlling();
+        int reads = 0;
+        h.Clipboard.During = () => reads++;
+        for (int i = 0; i < 100; i++) h.Send(c, """{"type":"clip","action":"get"}""");
+        Assert.Equal(RemoteControl.RatePerSecond / 10, reads);
+    }
+
+    [Fact]
+    public void ModifiersWrapAClickAndTheWheel()
+    {
+        var (h, c, _) = Controlling();
+        h.Send(c, """{"type":"mouse","action":"click","x":0,"y":0,"mods":["ctrl","shift","nope"]}""");
+        Assert.Equal([InputEvent.MoveTo(0, 0), InputEvent.Key(0x11, true), InputEvent.Key(0x10, true), InputEvent.Mouse(MouseButton.Left, true),
+            InputEvent.Mouse(MouseButton.Left, false), InputEvent.Key(0x10, false), InputEvent.Key(0x11, false)], h.Sink.Events);
+        h.Sink.Events.Clear();
+        h.Send(c, """{"type":"mouse","action":"wheel","x":0,"y":0,"dy":120,"mods":["ctrl"]}""");
+        Assert.Equal([InputEvent.MoveTo(0, 0), InputEvent.Key(0x11, true), InputEvent.Wheel(120, false), InputEvent.Key(0x11, false)], h.Sink.Events);
+        h.Sink.Events.Clear();
+        h.Send(c, """{"type":"mouse","action":"down","x":0,"y":0,"mods":["ctrl"]}"""); // a drag holds no keys between messages
+        Assert.DoesNotContain(h.Sink.Events, e => e.Kind == InputKind.Key);
+    }
+
+    [Fact]
+    public void AFloodOfMovesNeverCostsAClick()
+    {
+        var (h, c, _) = Controlling();
+        for (int i = 0; i < 500; i++) h.Send(c, """{"type":"mouse","action":"move","x":0.5,"y":0.5}""");
+        Assert.Equal(RemoteControl.RatePerSecond, h.Sink.Events.Count);
+        h.Sink.Events.Clear();
+        h.Send(c, """{"type":"mouse","action":"click","x":0.5,"y":0.5}""");
+        Assert.Equal(3, h.Sink.Events.Count);
+    }
+
+    [Fact]
+    public void ADragOfAPhoneThatWentSilentIsReleased()
+    {
+        var (h, c, _) = Controlling();
+        h.Send(c, """{"type":"mouse","action":"down","x":0.1,"y":0.1,"alive":true}""");
+        h.Now += RemoteControl.AliveMs - 1;
+        Assert.True(h.Control.CheckAlive());
+        h.Send(c, """{"type":"mouse","action":"move","x":0.2,"y":0.2}"""); // still there
+        h.Now += RemoteControl.AliveMs - 1;
+        Assert.True(h.Control.CheckAlive());
+        h.Now += 1;
+        Assert.False(h.Control.CheckAlive());
+        Assert.Equal(InputEvent.Mouse(MouseButton.Left, false), h.Sink.Events[^1]);
+        // An older phone does not report in: its drag may rest as long as it likes.
+        h.Send(c, """{"type":"mouse","action":"down","x":0.1,"y":0.1}""");
+        h.Now += 60_000;
+        Assert.False(h.Control.CheckAlive());
+        Assert.Equal(InputEvent.Mouse(MouseButton.Left, true), h.Sink.Events[^1]);
+    }
+
+    [Fact]
+    public void FocusTellsWhereTheCaretIsAndWhenItMovesOrLeaves()
+    {
+        var (h, c, inbox) = Controlling();
+        h.Monitor = new MonitorInfo(1, "2", -1000, 100, 1000, 500, false, 1); // left of the primary
+        h.Sink.Caret = new PixelRect(-500, 350, 2, 20);
+        h.Sink.Field = new PixelRect(-600, 340, 400, 50);
+        h.Send(c, """{"type":"mouse","action":"click","x":0.5,"y":0.5}""");
+        var f = Next(inbox, "focus");
+        Assert.True(f.GetProperty("editable").GetBoolean());
+        Assert.Equal([0.5, 0.5, 0.002, 0.04], f.GetProperty("caret").EnumerateArray().Select(x => x.GetDouble()));
+        Assert.Equal([0.4, 0.48, 0.4, 0.1], f.GetProperty("field").EnumerateArray().Select(x => x.GetDouble()));
+        h.Sink.Caret = new PixelRect(-400, 350, 2, 20);
+        Assert.Equal(0.6, Next(inbox, "caret").GetProperty("caret")[0].GetDouble());
+        h.Sink.Editable = false;
+        Assert.False(Next(inbox, "focus").GetProperty("editable").GetBoolean());
+    }
+
+    [Fact]
+    public void ACaretOnAnotherMonitorHasNoPosition()
+    {
+        var (h, c, inbox) = Controlling();
+        h.Sink.Caret = new PixelRect(5000, 350, 2, 20);
+        h.Send(c, """{"type":"mouse","action":"click","x":0.5,"y":0.5}""");
+        Assert.Equal(JsonValueKind.Null, Next(inbox, "focus").GetProperty("caret").ValueKind);
+    }
+
+    [Fact]
+    public void NoFocusIsReadForAPhoneThatOnlyWatches()
+    {
+        var h = new Harness();
+        var (c, inbox) = h.Client("viewer");
+        h.Send(c, """{"type":"mouse","action":"click","x":0.5,"y":0.5}""");
+        h.Send(c, """{"type":"key","vk":9}""");
+        Thread.Sleep(50);
+        Assert.Empty(inbox);
+    }
+
+    /// <summary>Monitors with negative origins and different sizes (Windows scales differ; rectangles are physical): every corner comes back.</summary>
+    [Theory]
+    [InlineData(-1920, 200, 1920, 1080)]
+    [InlineData(0, 0, 3840, 2160)]
+    [InlineData(3840, -400, 1440, 2560)]
+    public void EveryMonitorCornerMapsBackToItsPixel(int left, int top, int w, int h)
+    {
+        var vs = (X: -1920, Y: -400, Width: 7200, Height: 2560);
+        var m = new MonitorInfo(0, "m", left, top, w, h, false, 1);
+        foreach (var (nx, ny, px, py) in new[] { (0.0, 0.0, left, top), (1.0, 1.0, left + w - 1, top + h - 1), (0.5, 0.5, left + w / 2, top + h / 2) })
+        {
+            var p = RemoteControl.ToDesktop(m, nx, ny);
+            Assert.Equal((px, py), p);
+            var (ax, ay) = RemoteControl.ToAbsolute(vs, p.X, p.Y);
+            Assert.Equal((px, py), (vs.X + (int)((long)ax * vs.Width / 65536), vs.Y + (int)((long)ay * vs.Height / 65536)));
+        }
     }
 }

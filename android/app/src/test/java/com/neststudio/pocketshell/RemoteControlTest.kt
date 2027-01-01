@@ -2,16 +2,13 @@ package com.neststudio.pocketshell
 
 import com.neststudio.pocketshell.core.ImeBridge
 import com.neststudio.pocketshell.core.RemoteKeys
-import com.neststudio.pocketshell.core.ScreenGeometry
 import com.neststudio.pocketshell.core.ScreenProtocol
-import com.neststudio.pocketshell.core.Throttle
-import com.neststudio.pocketshell.core.TouchGestures
+import com.neststudio.pocketshell.core.ScreenQuality
 import com.neststudio.pocketshell.core.WheelAccumulator
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -25,150 +22,6 @@ class RemoteControlTest {
     }
 
     private fun assertJson(expected: String, actual: String) = assertEquals(canon(JSONObject(expected)), canon(JSONObject(actual)))
-
-    private fun assertPoint(ex: Float, ey: Float, p: Pair<Float, Float>?, eps: Float = 1e-4f) {
-        assertNotNull(p)
-        assertEquals(ex, p!!.first, eps)
-        assertEquals(ey, p.second, eps)
-    }
-
-    // ---- touch → PC mapping
-
-    @Test
-    fun landscapeVideoInPortraitViewIsLetterboxedTopAndBottom() {
-        // 1080x2000 view, 1920x1080 video: fit width (scale 0.5625), picture 1080x607.5 centered vertically.
-        val g = ScreenGeometry(1080f, 2000f, 1920, 1080)
-        val top = (2000f - 607.5f) / 2f
-        assertPoint(0f, 0f, g.toPc(0f, top))
-        assertPoint(0.5f, 0.5f, g.toPc(540f, 1000f))
-        assertPoint(1f, 1f, g.toPc(1080f, top + 607.5f))
-        assertNull(g.toPc(540f, 100f)) // black bar above the picture
-        assertPoint(0.5f, 0f, g.toPc(540f, 100f, clamp = true))
-    }
-
-    @Test
-    fun portraitMonitorInLandscapeViewIsPillarboxed() {
-        // A monitor rotated to portrait streams as a portrait picture (the PC turns it): bars left and right.
-        val g = ScreenGeometry(2000f, 1000f, 1080, 1920)
-        val pw = 1080f * (1000f / 1920f)
-        val left = (2000f - pw) / 2f
-        assertPoint(0f, 0f, g.toPc(left, 0f))
-        assertPoint(1f, 0.5f, g.toPc(left + pw, 500f))
-        assertNull(g.toPc(10f, 500f))
-    }
-
-    @Test
-    fun zoomAndPanAreUndone() {
-        // Zoomed 2x and moved so the view's top-left shows content point (270, 500) of the 1080x2000 view.
-        val g = ScreenGeometry(1080f, 2000f, 1920, 1080, scale = 2f, tx = -540f, ty = -1000f)
-        val top = (2000f - 607.5f) / 2f
-        assertPoint(0.5f, (800f - top) / 607.5f, g.toPc(540f, 600f)) // content y (600 + 1000) / 2
-        assertNull(g.toPc(540f, 0f)) // content y 500: the black bar above the picture
-        assertPoint(0.5f, 0.5f, g.toPc(540f, 1000f)) // the view's center still shows the picture's center
-        assertPoint(0.25f, 0.5f, g.toPc(0f, 1000f))
-    }
-
-    @Test
-    fun toViewIsTheInverse() {
-        val g = ScreenGeometry(1080f, 2000f, 2560, 1440, scale = 3f, tx = -700f, ty = -1500f)
-        for ((x, y) in listOf(0.1f to 0.2f, 0.5f to 0.5f, 0.93f to 0.07f)) {
-            val v = g.toView(x, y)!!
-            assertPoint(x, y, g.toPc(v.first, v.second))
-        }
-        assertNull(ScreenGeometry(0f, 0f, 1920, 1080).toPc(1f, 1f)) // not laid out yet
-        assertNull(ScreenGeometry(1080f, 2000f, 0, 0).toView(0.5f, 0.5f)) // no hello yet
-    }
-
-    // ---- gestures
-
-    private class Recorder : TouchGestures.Listener {
-        val events = ArrayList<String>()
-        override fun tap(x: Float, y: Float) { events += "tap ${x.toInt()},${y.toInt()}" }
-        override fun held() { events += "held" }
-        override fun rightClick(x: Float, y: Float) { events += "right ${x.toInt()},${y.toInt()}" }
-        override fun dragStart(x: Float, y: Float) { events += "dragStart ${x.toInt()},${y.toInt()}" }
-        override fun dragMove(x: Float, y: Float) { events += "dragMove ${x.toInt()},${y.toInt()}" }
-        override fun dragEnd(x: Float, y: Float) { events += "dragEnd ${x.toInt()},${y.toInt()}" }
-        override fun scroll(dx: Float, dy: Float) { events += "scroll ${dx.toInt()},${dy.toInt()}" }
-    }
-
-    private fun gestures(): Pair<TouchGestures, Recorder> {
-        val r = Recorder()
-        return TouchGestures(slop = 10f, listener = r) to r
-    }
-
-    @Test
-    fun tapIsAClickAndAQuickSecondTapLandsOnTheFirst() {
-        val (g, r) = gestures()
-        g.down(100f, 100f, 0); g.move(103f, 102f); g.up(103f, 102f, 80)
-        g.down(112f, 108f, 250); g.up(112f, 108f, 300) // within the double-click time and near: snapped
-        g.down(112f, 108f, 2000); g.up(112f, 108f, 2050) // much later: where it is
-        assertEquals(listOf("tap 100,100", "tap 100,100", "tap 112,108"), r.events)
-    }
-
-    @Test
-    fun farSecondTapIsNotSnapped() {
-        val (g, r) = gestures()
-        g.down(100f, 100f, 0); g.up(100f, 100f, 50)
-        g.down(300f, 100f, 200); g.up(300f, 100f, 250)
-        assertEquals(listOf("tap 100,100", "tap 300,100"), r.events)
-    }
-
-    @Test
-    fun holdThenReleaseIsARightClick() {
-        val (g, r) = gestures()
-        g.down(50f, 60f, 0)
-        g.holdElapsed(TouchGestures.HOLD_MS)
-        g.move(54f, 60f) // within slop
-        g.up(54f, 60f, 900)
-        assertEquals(listOf("held", "right 50,60"), r.events)
-    }
-
-    @Test
-    fun holdThenMoveIsADragFromTheDownPoint() {
-        val (g, r) = gestures()
-        g.down(50f, 60f, 0)
-        g.holdElapsed(TouchGestures.HOLD_MS)
-        g.move(80f, 60f)
-        g.move(120f, 90f)
-        g.up(120f, 90f, 1500)
-        assertEquals(listOf("held", "dragStart 50,60", "dragMove 80,60", "dragMove 120,90", "dragEnd 120,90"), r.events)
-    }
-
-    @Test
-    fun quickSwipeScrollsAndNeverClicks() {
-        val (g, r) = gestures()
-        g.down(100f, 500f, 0)
-        g.move(100f, 480f) // beyond slop: scroll from the down point
-        g.move(100f, 450f)
-        g.holdElapsed(TouchGestures.HOLD_MS) // too late: already scrolling
-        g.up(100f, 450f, 600)
-        assertEquals(listOf("scroll 0,-20", "scroll 0,-30"), r.events)
-    }
-
-    @Test
-    fun earlyHoldCallbackIsIgnoredAndLateReleaseIsStillARightClick() {
-        val (g, r) = gestures()
-        g.down(10f, 10f, 1000)
-        g.holdElapsed(1100) // posted too early (not HOLD_MS yet)
-        assertEquals(TouchGestures.State.PENDING, g.state)
-        g.up(10f, 10f, 1000 + TouchGestures.HOLD_MS + 10) // the callback never ran, but the time says hold
-        assertEquals(listOf("right 10,10"), r.events)
-    }
-
-    @Test
-    fun secondFingerCancelsAndReleasesADrag() {
-        val (g, r) = gestures()
-        g.down(0f, 0f, 0); g.holdElapsed(500); g.move(40f, 0f)
-        g.cancel()
-        g.move(80f, 0f) // the remaining finger does nothing
-        g.up(80f, 0f, 900)
-        assertEquals(listOf("held", "dragStart 0,0", "dragMove 40,0", "dragEnd 40,0"), r.events)
-
-        val (g2, r2) = gestures()
-        g2.down(0f, 0f, 0); g2.cancel(); g2.up(0f, 0f, 50) // pinch started right away: no tap
-        assertTrue(r2.events.isEmpty())
-    }
 
     @Test
     fun wheelKeepsTheRemainderAndFollowsTheFinger() {
@@ -185,17 +38,152 @@ class RemoteControlTest {
         assertEquals(0 to 0, w.take())
     }
 
-    @Test
-    fun throttleLetsOneThroughPerInterval() {
-        val t = Throttle(20)
-        assertTrue(t.ready(0))
-        assertFalse(t.ready(10))
-        assertTrue(t.ready(20))
-        t.reset()
-        assertTrue(t.ready(21))
+    // ---- keyboard
+
+    /** What the PC's text field holds after everything the bridge sent. */
+    private class Pc {
+        val text = StringBuilder()
+        var keys = 0
+        val preview = ArrayList<String>()
+        val out = ArrayList<ImeBridge.Out>()
+        val bridge = ImeBridge({ o ->
+            out += o
+            when (o) {
+                is ImeBridge.Out.Text -> text.append(o.text)
+                is ImeBridge.Out.Key -> {
+                    keys++
+                    if (o.vk == RemoteKeys.VK_BACK && text.isNotEmpty()) text.setLength(text.offsetByCodePoints(text.length, -1))
+                }
+            }
+        }, { preview += it })
     }
 
-    // ---- keyboard
+    @Test
+    fun koreanGoesOutSyllableBySyllableAndNeverTakesAnythingBack() {
+        val pc = Pc()
+        // 안녕하세요, composed as one word by the keyboard.
+        for (t in listOf("ㅇ", "아", "안", "안ㄴ", "안녀", "안녕", "안녕ㅎ", "안녕하", "안녕핫", "안녕하세", "안녕하셍", "안녕하세요")) {
+            pc.bridge.setComposing(t)
+            assertEquals(t.dropLast(1), pc.text.toString())
+            assertEquals(t.takeLast(1), pc.preview.last())
+        }
+        pc.bridge.commit("안녕하세요")
+        pc.bridge.commit(" ")
+        assertEquals("안녕하세요 ", pc.text.toString())
+        assertEquals(0, pc.keys)
+        assertEquals("", pc.preview.last())
+    }
+
+    @Test
+    fun koreanCommittedSyllableBySyllable() {
+        val pc = Pc()
+        pc.bridge.setComposing("한"); pc.bridge.commit("한")
+        pc.bridge.setComposing("그"); pc.bridge.setComposing("글")
+        pc.bridge.finishComposing() // keyboard closed
+        assertEquals("한글", pc.text.toString())
+        assertEquals(0, pc.keys)
+    }
+
+    @Test
+    fun finalConsonantMovesToTheNextSyllable() {
+        val pc = Pc()
+        for (t in listOf("각", "가가")) pc.bridge.setComposing(t) // 각 + ㅏ
+        pc.bridge.finishComposing()
+        assertEquals("가가", pc.text.toString())
+        assertEquals(0, pc.keys)
+    }
+
+    @Test
+    fun theHeldSyllableGoesOutWhenTypingRestsAndIsReplacedIfItGrows() {
+        val pc = Pc()
+        pc.bridge.setComposing("날"); pc.bridge.setComposing("날씨")
+        pc.bridge.rest()
+        assertEquals("날씨", pc.text.toString())
+        assertEquals("", pc.preview.last())
+        pc.bridge.setComposing("날씬") // one more consonant after the pause
+        assertEquals("날씬", pc.text.toString())
+        assertEquals(1, pc.keys)
+        pc.bridge.setComposing("날씨네")
+        pc.bridge.commit("날씨네")
+        assertEquals("날씨네", pc.text.toString())
+    }
+
+    @Test
+    fun latinFollowsLetterByLetterAndAutocorrectReplacesOnlyWhatDiffers() {
+        val pc = Pc()
+        for (t in listOf("t", "te", "teh")) pc.bridge.setComposing(t)
+        assertEquals("teh", pc.text.toString())
+        pc.bridge.commit("the ")
+        assertEquals("the ", pc.text.toString())
+        assertEquals(2, pc.keys)
+    }
+
+    @Test
+    fun backspaceInsideAComposition() {
+        val pc = Pc()
+        pc.bridge.setComposing("hello")
+        pc.bridge.setComposing("hell")
+        assertEquals("hell", pc.text.toString())
+        pc.bridge.commit("hell")
+        pc.bridge.setComposing("안녕")
+        pc.bridge.setComposing("안녀") // the held syllable only: nothing to take back
+        assertEquals("hell안", pc.text.toString())
+        pc.bridge.setComposing("안")
+        pc.bridge.setComposing("아")
+        pc.bridge.setComposing("") // all of it deleted
+        assertEquals("hell", pc.text.toString())
+    }
+
+    @Test
+    fun emojiIsNeverSplit() {
+        val pc = Pc()
+        pc.bridge.setComposing("😀"); pc.bridge.setComposing("😁") // same first half of the surrogate pair
+        assertEquals("😁", pc.text.toString())
+        pc.bridge.commit("😁")
+        pc.bridge.commit("👨‍👩‍👧")
+        assertEquals("😁👨‍👩‍👧", pc.text.toString())
+        for (o in pc.out) if (o is ImeBridge.Out.Text) {
+            assertFalse(o.text.first().isLowSurrogate())
+            assertFalse(o.text.last().isHighSurrogate())
+        }
+    }
+
+    @Test
+    fun japaneseReadingWaitsForItsConversion() {
+        val pc = Pc()
+        pc.bridge.setComposing("かんじ")
+        assertEquals("", pc.text.toString())
+        pc.bridge.commit("漢字")
+        assertEquals("漢字", pc.text.toString())
+        assertEquals(0, pc.keys)
+    }
+
+    /** Every prefix of a long fast text through a composing keyboard ends up on the PC exactly. */
+    @Test
+    fun fastTypingArrivesWhole() {
+        val pc = Pc()
+        val words = "빠르게 치는 글 typing FAST 그리고 숫자 123 😀 끝".split(' ')
+        for ((i, w) in words.withIndex()) {
+            for (n in 1..w.length) pc.bridge.setComposing(w.take(n))
+            if (i % 3 == 0) pc.bridge.rest()
+            pc.bridge.commit("$w ")
+        }
+        assertEquals(words.joinToString(" ") + " ", pc.text.toString())
+    }
+
+    @Test
+    fun backspaceOutsideACompositionIsOnThePc() {
+        val pc = Pc()
+        pc.bridge.setComposing("가")
+        pc.bridge.delete(1, 0) // the IME edits its composing text: nothing on the PC
+        assertTrue(pc.out.isEmpty())
+        pc.bridge.setComposing("")
+        pc.bridge.delete(2, 1)
+        assertEquals(
+            listOf(ImeBridge.Out.Key(RemoteKeys.VK_BACK), ImeBridge.Out.Key(RemoteKeys.VK_BACK), ImeBridge.Out.Key(RemoteKeys.VK_DELETE)),
+            pc.out,
+        )
+    }
 
     private fun bridge(): Triple<ImeBridge, MutableList<ImeBridge.Out>, MutableList<String>> {
         val out = ArrayList<ImeBridge.Out>()
@@ -204,29 +192,50 @@ class RemoteControlTest {
     }
 
     @Test
-    fun koreanComposingStaysOnThePhoneUntilCommitted() {
-        val (b, out, preview) = bridge()
-        b.setComposing("ㅎ"); b.setComposing("하"); b.setComposing("한")
-        assertTrue(out.isEmpty())
-        b.commit("한") // next syllable starts
-        b.setComposing("ㄱ"); b.setComposing("그"); b.setComposing("글")
-        b.finishComposing() // focus moves away / keyboard closed
-        assertEquals(listOf(ImeBridge.Out.Text("한"), ImeBridge.Out.Text("글")), out)
-        assertEquals(listOf("ㅎ", "하", "한", "", "ㄱ", "그", "글", ""), preview)
+    fun withAModifierOnEveryCharacterGoesAtOnce() {
+        val out = ArrayList<ImeBridge.Out>()
+        val b = ImeBridge({ out += it }, {}, shortcut = { true })
+        b.setComposing("ㅊ") // Ctrl is on, the Korean keyboard open
+        assertEquals(listOf<ImeBridge.Out>(ImeBridge.Out.Text("ㅊ")), out)
     }
 
     @Test
-    fun backspaceWhileComposingIsLocalAndOtherwiseOnThePc() {
+    fun hardwareKeyboardCombinations() {
         val (b, out, _) = bridge()
-        b.setComposing("가")
-        b.delete(1, 0) // the IME edits its composing text: nothing on the PC
-        assertTrue(out.isEmpty())
-        b.setComposing("")
-        b.delete(2, 1)
+        b.key(31, 0, setOf("ctrl")) // KEYCODE_C
+        b.key(76, 0, setOf("ctrl", "shift")) // KEYCODE_SLASH
+        b.key(21, 0, setOf("shift")) // Shift + left: select
+        b.key(135, 0) // F5
+        b.key(31, 'C'.code, setOf("shift")) // just a capital letter
+        b.key(1000, 0, setOf("ctrl")) // unknown
         assertEquals(
-            listOf(ImeBridge.Out.Key(RemoteKeys.VK_BACK), ImeBridge.Out.Key(RemoteKeys.VK_BACK), ImeBridge.Out.Key(RemoteKeys.VK_DELETE)),
+            listOf(
+                ImeBridge.Out.Key(0x43, setOf("ctrl")), ImeBridge.Out.Key(0xBF, setOf("ctrl", "shift")),
+                ImeBridge.Out.Key(RemoteKeys.VK_LEFT, setOf("shift")), ImeBridge.Out.Key(0x74), ImeBridge.Out.Text("C"),
+            ),
             out,
         )
+    }
+
+    @Test
+    fun modifiersOnceLockedAndWinAlone() {
+        val m = com.neststudio.pocketshell.core.StickyMods()
+        m.tap("ctrl", 0)
+        assertEquals(setOf("ctrl"), m.active)
+        m.used()
+        assertTrue(m.active.isEmpty())
+        m.tap("ctrl", 1000); m.tap("ctrl", 1200) // double tap: stays
+        assertTrue(m.isLocked("ctrl"))
+        m.tap("shift", 1300)
+        m.used()
+        assertEquals(setOf("ctrl"), m.active)
+        m.tap("ctrl", 5000)
+        assertTrue(m.active.isEmpty())
+        m.tap("alt", 6000); m.tap("alt", 7000) // two slow taps: on, off
+        assertTrue(m.active.isEmpty())
+        assertFalse(m.tap("win", 8000))
+        assertTrue(m.tap("win", 8100)) // Win alone: the Start menu
+        assertTrue(m.active.isEmpty())
     }
 
     @Test
@@ -261,6 +270,7 @@ class RemoteControlTest {
         assertJson("""{"type":"text","text":"A"}""", RemoteKeys.forText("A", setOf("shift")))
         assertJson("""{"type":"text","text":"c"}""", RemoteKeys.forText("c", emptySet()))
         assertJson("""{"type":"text","text":"한"}""", RemoteKeys.forText("한", setOf("ctrl")))
+        assertJson("""{"type":"key","vk":67,"mods":["ctrl"]}""", RemoteKeys.forText("ㅊ", setOf("ctrl"))) // the C key
         assertEquals(listOf("ctrl", "alt", "win"), RemoteKeys.ordered(linkedSetOf("win", "alt", "ctrl")))
     }
 
@@ -311,7 +321,34 @@ class RemoteControlTest {
 
     @Test
     fun screenUrlAsksForTheMonitorOnlyWhenNotTheFirst() {
-        assertEquals("max=1920&fps=30", ScreenProtocol.query(1920, 30))
-        assertEquals("max=1920&fps=30&monitor=2", ScreenProtocol.query(1920, 30, 2))
+        val q = ScreenQuality.Ask(1920, 30, 3000)
+        assertEquals("max=1920&fps=30&kbps=3000", ScreenProtocol.query(q))
+        assertEquals("max=1920&fps=30&kbps=3000&monitor=2", ScreenProtocol.query(q, 2))
+    }
+
+    @Test
+    fun qualityFollowsTheChoiceTheNetworkAndTheDecoder() {
+        assertEquals(ScreenQuality.Ask(1920, 30, 3000), ScreenQuality.AUTO.ask(2340, 2560, metered = false))
+        assertEquals(ScreenQuality.Ask(1280, 15, 1000), ScreenQuality.AUTO.ask(2340, 2560, metered = true))
+        assertEquals(ScreenQuality.Ask(1920, 30, 8000), ScreenQuality.SHARP.ask(2340, 1920, metered = true)) // chosen on purpose
+        assertEquals(ScreenQuality.AUTO, ScreenQuality.of("gone"))
+    }
+
+    @Test
+    fun newMessagesAndWhatAnOlderPcSends() {
+        assertJson("""{"type":"mouse","action":"click","x":0.5,"y":0.5,"monitor":0,"mods":["ctrl"]}""",
+            ScreenProtocol.mouseMessage("click", 0.5f, 0.5f, 0, mods = listOf("ctrl")))
+        assertJson("""{"type":"mouse","action":"down","x":0.5,"y":0.5,"monitor":0,"alive":true}""", ScreenProtocol.mouseMessage("down", 0.5f, 0.5f, 0, alive = true))
+        assertJson("""{"type":"clip","action":"set","text":"가\n\"b\""}""", ScreenProtocol.clipSetMessage("가\n\"b\""))
+        assertJson("""{"type":"clip","action":"get"}""", ScreenProtocol.clipGetMessage())
+        // No features, no places: everything that needs them stays hidden.
+        assertEquals(emptySet<String>(), (ScreenProtocol.parseControl("""{"type":"control","allowed":true,"active":true}""") as ScreenProtocol.Control.Remote).features)
+        assertNull((ScreenProtocol.parseControl("""{"type":"focus","editable":true}""") as ScreenProtocol.Control.Focus).caret)
+        val f = ScreenProtocol.parseControl("""{"type":"focus","editable":true,"caret":[0.5,0.25,0.01,0.02],"field":null}""") as ScreenProtocol.Control.Focus
+        assertEquals(0.26f, f.caret!!.centerY, 1e-6f)
+        assertNull(f.field)
+        assertEquals(ScreenProtocol.Control.Clip("글", false, null), ScreenProtocol.parseControl("""{"type":"clip","text":"글","truncated":false,"error":null}"""))
+        assertNull(ScreenProtocol.parseControl("""{"type":"caret","caret":null}"""))
+        assertNull(ScreenProtocol.parseControl("""{"type":"something-newer"}"""))
     }
 }

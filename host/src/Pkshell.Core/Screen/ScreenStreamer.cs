@@ -309,7 +309,8 @@ public sealed class ScreenStreamer : IDisposable
                 lastWake = now;
                 SetThreadExecutionState(EsDisplayRequired);
             }
-            int waitMs = (int)Math.Clamp((next - now) * 1000 / freq, 0, 16);
+            // While the encoder works on a frame, look often: the finished picture must not wait for the next desktop change.
+            int waitMs = (int)Math.Clamp((next - now) * 1000 / freq, 0, enc.InFlight > 0 ? 2 : 16);
             if (cap.TryAcquire(waitMs)) dirty = true;
             enc.Pump(output);
             Dispatch(output, cap.Width, cap.Height);
@@ -371,9 +372,14 @@ public sealed class ScreenStreamer : IDisposable
         /// <summary>Physical pixels: the capture thread is per-monitor DPI aware.</summary>
         public static CursorSample Read(MonitorInfo m)
         {
+#if REMOTE_TEST
+            var (sx, sy) = SyntheticDesktop.Current.Pointer;
+            return Relative(m, sx, sy, true);
+#else
             var ci = new CursorInfo { Size = (uint)Marshal.SizeOf<CursorInfo>() };
             if (!GetCursorInfo(ref ci)) return new CursorSample(0, 0, false);
             return Relative(m, ci.X, ci.Y, (ci.Flags & 1) != 0); // CURSOR_SHOWING
+#endif
         }
 
         public static CursorSample Relative(MonitorInfo m, int x, int y, bool showing)

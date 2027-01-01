@@ -291,8 +291,8 @@ object ClientProtocol {
     }
 
     /** PC 화면 (view only): H.264 frames of the PC desktop, see [ScreenProtocol]. */
-    fun screenUrl(host: String, port: Int, maxSize: Int, fps: Int, monitor: Int = 0): String =
-        "wss://${authority(host, port)}/ws/screen?${ScreenProtocol.query(maxSize, fps, monitor)}"
+    fun screenUrl(host: String, port: Int, quality: ScreenQuality.Ask, monitor: Int = 0): String =
+        "wss://${authority(host, port)}/ws/screen?${ScreenProtocol.query(quality, monitor)}"
 
     fun baseUrl(host: String, port: Int): String = "https://${authority(host, port)}"
 

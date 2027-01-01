@@ -13,8 +13,6 @@ import kotlin.math.abs
  * Gallery-style zoom for the terminal: pinch scales the whole picture (1x..[MAX_SCALE]) around the fingers, and
  * while zoomed in one finger drags it around. At 1x touches go to the child unchanged (taps, scrolling, selection).
  * The child's grid and font are untouched, so the PC console keeps its size.
- * Control mode ([controlTouch] set, PC 화면 조작): one finger goes to [controlTouch] (clicks on the PC), two fingers
- * zoom and move the picture (pinch + drag), and the child gets nothing.
  */
 class ZoomPanLayout @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null) : FrameLayout(context, attrs) {
 
@@ -28,16 +26,6 @@ class ZoomPanLayout @JvmOverloads constructor(context: Context, attrs: Attribute
     private var downY = 0f
     private var panning = false
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
-    private var focusX = 0f
-    private var focusY = 0f
-
-    /** One-finger events in control mode (DOWN, single-pointer MOVE, UP, CANCEL); [multiTouch] when a second finger lands. */
-    interface ControlTouch {
-        fun onFinger(ev: MotionEvent)
-        fun multiTouch()
-    }
-
-    var controlTouch: ControlTouch? = null
 
     /** Current pan, in this view's pixels (the child is drawn at translation (tx, ty) and [scale]). */
     val panX: Float get() = tx
@@ -81,7 +69,6 @@ class ZoomPanLayout @JvmOverloads constructor(context: Context, attrs: Attribute
     }
 
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
-        if (controlTouch != null) return true
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 downX = ev.x; downY = ev.y; lastX = ev.x; lastY = ev.y
@@ -104,7 +91,6 @@ class ZoomPanLayout @JvmOverloads constructor(context: Context, attrs: Attribute
     }
 
     override fun onTouchEvent(ev: MotionEvent): Boolean {
-        controlTouch?.let { control(ev, it); return true }
         detector.onTouchEvent(ev)
         when (ev.actionMasked) {
             MotionEvent.ACTION_POINTER_UP -> {
@@ -127,39 +113,6 @@ class ZoomPanLayout @JvmOverloads constructor(context: Context, attrs: Attribute
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> panning = false
         }
         return true
-    }
-
-    private fun control(ev: MotionEvent, c: ControlTouch) {
-        detector.onTouchEvent(ev)
-        when (ev.actionMasked) {
-            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> c.onFinger(ev)
-            MotionEvent.ACTION_POINTER_DOWN -> {
-                c.multiTouch()
-                focus(ev, -1)
-            }
-            MotionEvent.ACTION_POINTER_UP -> focus(ev, ev.actionIndex)
-            MotionEvent.ACTION_MOVE -> if (ev.pointerCount == 1) c.onFinger(ev) else {
-                // Two fingers: the pinch zooms around them (detector), moving them together pans.
-                val fx = focusX
-                val fy = focusY
-                focus(ev, -1)
-                tx += focusX - fx
-                ty += focusY - fy
-                apply()
-            }
-        }
-    }
-
-    /** Average of the pointers that stay down ([skip] = the one going up, -1 = none). */
-    private fun focus(ev: MotionEvent, skip: Int) {
-        var sx = 0f
-        var sy = 0f
-        var n = 0
-        for (i in 0 until ev.pointerCount) {
-            if (i == skip) continue
-            sx += ev.getX(i); sy += ev.getY(i); n++
-        }
-        if (n > 0) { focusX = sx / n; focusY = sy / n }
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {

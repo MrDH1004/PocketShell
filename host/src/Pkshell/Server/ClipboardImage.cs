@@ -30,6 +30,9 @@ internal static class ClipboardImage
     /// <summary>True when this process's interactive session is locked (the clipboard cannot be opened then).</summary>
     public static bool IsSessionLocked()
     {
+#if REMOTE_TEST
+        return false; // the synthetic desktop is never locked
+#else
         try
         {
             if (!WTSQuerySessionInformationW(IntPtr.Zero, System.Diagnostics.Process.GetCurrentProcess().SessionId, WTSSessionInfoEx, out var buf, out var bytes))
@@ -44,6 +47,7 @@ internal static class ClipboardImage
         {
             return false;
         }
+#endif
     }
 
     /// <summary>Returns null on success, else an error message.</summary>

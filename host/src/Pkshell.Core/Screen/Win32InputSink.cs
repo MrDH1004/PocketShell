@@ -7,7 +7,7 @@ namespace Pkshell.Core.Screen;
 /// the virtual desktop, the window-under-point lookup and SendInput's absolute coordinates are all physical pixels
 /// (the same space as the monitor rectangles the capture thread reads). Never used by the tests.
 /// </summary>
-public sealed class Win32InputSink(Func<bool?> focusEditable) : IInputSink
+public sealed class Win32InputSink(Func<RemoteFocus> focus) : IInputSink
 {
     private static readonly bool SelfElevated = Environment.IsPrivilegedProcess;
 
@@ -50,7 +50,7 @@ public sealed class Win32InputSink(Func<bool?> focusEditable) : IInputSink
         finally { SetThreadDpiAwarenessContext(old); }
     }
 
-    public bool? FocusEditable() => focusEditable();
+    public RemoteFocus Focus() => focus();
 
     /// <summary>TokenElevation of another process; false when it cannot be read (protected processes).</summary>
     private static bool IsElevated(uint pid)
@@ -115,7 +115,7 @@ public sealed class Win32InputSink(Func<bool?> focusEditable) : IInputSink
     }
 
     /// <summary>Navigation keys and the right-hand / Windows keys need KEYEVENTF_EXTENDEDKEY (else they act as the numpad keys).</summary>
-    private static bool Extended(ushort vk) => vk is >= 0x21 and <= 0x28 or 0x2D or 0x2E or 0x5B or 0x5C or 0x5D or 0x6F or 0x90 or 0xA3 or 0xA5;
+    private static bool Extended(ushort vk) => vk is >= 0x21 and <= 0x28 or 0x2C or 0x2D or 0x2E or 0x5B or 0x5C or 0x5D or 0x6F or 0x90 or 0xA3 or 0xA5;
 
     private const uint InputMouse = 0, InputKeyboard = 1;
     private const uint MouseMove = 0x0001, MouseAbsolute = 0x8000, MouseVirtualDesk = 0x4000;

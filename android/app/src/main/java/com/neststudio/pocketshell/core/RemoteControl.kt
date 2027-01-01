@@ -1,163 +1,5 @@
 package com.neststudio.pocketshell.core
 
-import kotlin.math.hypot
-import kotlin.math.min
-
-/**
- * Where the PC picture is on the phone (PC 화면): the video ([videoW]x[videoH], already in the PC monitor's own
- * orientation, so a rotated monitor needs nothing here) is letterboxed into the view ([viewW]x[viewH]) and the view is
- * zoomed by [scale] around its top-left and moved by ([tx], [ty]) (ZoomPanLayout). Touch points are in the
- * (untransformed) ZoomPanLayout's coordinates. The PC side maps 0..1 of the monitor onto its virtual desktop
- * (monitor offset, DPI), so the phone only ever deals with 0..1.
- */
-data class ScreenGeometry(
-    val viewW: Float, val viewH: Float, val videoW: Int, val videoH: Int,
-    val scale: Float = 1f, val tx: Float = 0f, val ty: Float = 0f,
-) {
-    val valid: Boolean get() = viewW > 0f && viewH > 0f && videoW > 0 && videoH > 0 && scale > 0f
-
-    /** Letterboxed picture inside the unzoomed view: left, top, width, height. */
-    private fun picture(): FloatArray {
-        val fit = min(viewW / videoW, viewH / videoH)
-        val pw = videoW * fit
-        val ph = videoH * fit
-        return floatArrayOf((viewW - pw) / 2f, (viewH - ph) / 2f, pw, ph)
-    }
-
-    /**
-     * Touch point → 0..1 of the PC monitor. Null on the black bars (or without a picture) unless [clamp], which pins
-     * the point onto the picture's edge (a drag that leaves the picture keeps going along its edge).
-     */
-    fun toPc(x: Float, y: Float, clamp: Boolean = false): Pair<Float, Float>? {
-        if (!valid) return null
-        val p = picture()
-        val nx = ((x - tx) / scale - p[0]) / p[2]
-        val ny = ((y - ty) / scale - p[1]) / p[3]
-        // A hair outside (float rounding at the picture's edge) still counts as the edge.
-        val inside = nx in -EDGE..1f + EDGE && ny in -EDGE..1f + EDGE
-        return if (clamp || inside) nx.coerceIn(0f, 1f) to ny.coerceIn(0f, 1f) else null
-    }
-
-    private companion object {
-        const val EDGE = 1e-4f
-    }
-
-    /** 0..1 of the PC monitor → point in the ZoomPanLayout (where to draw the PC's pointer). */
-    fun toView(nx: Float, ny: Float): Pair<Float, Float>? {
-        if (!valid) return null
-        val p = picture()
-        return (p[0] + nx * p[2]) * scale + tx to (p[1] + ny * p[3]) * scale + ty
-    }
-}
-
-/**
- * One-finger gestures in control mode, without Android types (times in ms, points in view pixels). The view feeds
- * [down] / [move] / [up] / [cancel] and calls [holdElapsed] [HOLD_MS] after [down]:
- * - tap = left click (a second tap close in time and place lands exactly on the first one, so the PC sees a double click);
- * - hold, then release without moving = right click; hold, then move = left-button drag;
- * - move before the hold = scroll (wheel), like scrolling a phone page;
- * - a second finger cancels (it zooms / pans the view; a drag in progress is released where it was).
- */
-class TouchGestures(private val slop: Float, private val listener: Listener) {
-    interface Listener {
-        fun tap(x: Float, y: Float)
-        /** The hold time passed without moving: show that a right click / drag is armed (vibrate). */
-        fun held() {}
-        fun rightClick(x: Float, y: Float)
-        fun dragStart(x: Float, y: Float)
-        fun dragMove(x: Float, y: Float)
-        fun dragEnd(x: Float, y: Float)
-        /** Finger moved by (dx, dy) view pixels while scrolling. */
-        fun scroll(dx: Float, dy: Float)
-    }
-
-    enum class State { IDLE, PENDING, HELD, DRAG, SCROLL, CANCELLED }
-
-    var state = State.IDLE
-        private set
-    private var downX = 0f
-    private var downY = 0f
-    private var downAt = 0L
-    private var lastX = 0f
-    private var lastY = 0f
-    private var lastTapX = 0f
-    private var lastTapY = 0f
-    private var lastTapAt = Long.MIN_VALUE / 2
-
-    fun down(x: Float, y: Float, now: Long) {
-        state = State.PENDING
-        downX = x; downY = y; lastX = x; lastY = y
-        downAt = now
-    }
-
-    /** Called [HOLD_MS] after [down] (the view posts it); ignored when the finger moved or went up meanwhile. */
-    fun holdElapsed(now: Long) {
-        if (state == State.PENDING && now - downAt >= HOLD_MS) {
-            state = State.HELD
-            listener.held()
-        }
-    }
-
-    fun move(x: Float, y: Float) {
-        val far = hypot(x - downX, y - downY) > slop
-        when (state) {
-            State.PENDING -> if (far) {
-                state = State.SCROLL
-                listener.scroll(x - downX, y - downY)
-            }
-            State.HELD -> if (far) {
-                state = State.DRAG
-                listener.dragStart(downX, downY)
-                listener.dragMove(x, y)
-            }
-            State.DRAG -> listener.dragMove(x, y)
-            State.SCROLL -> listener.scroll(x - lastX, y - lastY)
-            else -> Unit
-        }
-        if (state == State.DRAG || state == State.SCROLL) { lastX = x; lastY = y }
-    }
-
-    fun up(x: Float, y: Float, now: Long) {
-        when (state) {
-            State.PENDING -> {
-                // Time-wise a tap, even if the hold callback has not run yet.
-                if (now - downAt >= HOLD_MS) listener.rightClick(downX, downY) else tap(now)
-            }
-            State.HELD -> listener.rightClick(downX, downY)
-            State.DRAG -> listener.dragEnd(x, y)
-            else -> Unit
-        }
-        state = State.IDLE
-    }
-
-    /** A second finger came down, or the system took the touch: nothing more from this finger. */
-    fun cancel() {
-        if (state == State.DRAG) listener.dragEnd(lastX, lastY)
-        if (state != State.IDLE) state = State.CANCELLED
-    }
-
-    private fun tap(now: Long) {
-        var x = downX
-        var y = downY
-        if (now - lastTapAt <= DOUBLE_TAP_MS && hypot(x - lastTapX, y - lastTapY) <= slop * 3) {
-            x = lastTapX
-            y = lastTapY
-            lastTapAt = Long.MIN_VALUE / 2 // a third tap starts over
-        } else {
-            lastTapAt = now
-        }
-        lastTapX = x
-        lastTapY = y
-        listener.tap(x, y)
-    }
-
-    companion object {
-        const val HOLD_MS = 450L
-        /** Within Windows' default double-click time (500 ms). */
-        const val DOUBLE_TAP_MS = 450L
-    }
-}
-
 /** Finger scrolling → wheel deltas (120 = one notch), keeping the remainder between messages. */
 class WheelAccumulator(private val pxPerNotch: Float) {
     private var x = 0f
@@ -200,8 +42,29 @@ object RemoteKeys {
     const val VK_UP = 0x26
     const val VK_RIGHT = 0x27
     const val VK_DOWN = 0x28
+    const val VK_HANGUL = 0x15
+    const val VK_SNAPSHOT = 0x2C
     const val VK_DELETE = 0x2E
     const val VK_LWIN = 0x5B
+    const val VK_F1 = 0x70
+
+    /** A ready combination of the key row. */
+    data class Combo(val label: String, val keys: String, val vk: Int, val mods: List<String>)
+
+    /** Ctrl+Alt+Del is not here: Windows does not take it from a program. */
+    val COMBOS = listOf(
+        Combo("복사", "Ctrl+C", 0x43, listOf("ctrl")),
+        Combo("붙여넣기", "Ctrl+V", 0x56, listOf("ctrl")),
+        Combo("잘라내기", "Ctrl+X", 0x58, listOf("ctrl")),
+        Combo("실행 취소", "Ctrl+Z", 0x5A, listOf("ctrl")),
+        Combo("모두 선택", "Ctrl+A", 0x41, listOf("ctrl")),
+        Combo("저장", "Ctrl+S", 0x53, listOf("ctrl")),
+        Combo("창 전환", "Alt+Tab", VK_TAB, listOf("alt")),
+        Combo("바탕 화면", "Win+D", 0x44, listOf("win")),
+        Combo("창 닫기", "Alt+F4", VK_F1 + 3, listOf("alt")),
+        Combo("작업 관리자", "Ctrl+Shift+Esc", VK_ESCAPE, listOf("ctrl", "shift")),
+        Combo("화면 캡처", "PrtScr", VK_SNAPSHOT, emptyList()),
+    )
 
     /** Android KeyEvent key codes (the IME's own key events) → VK; null for keys without a mapping. */
     fun vkForKeyCode(keyCode: Int): Int? = when (keyCode) {
@@ -218,8 +81,25 @@ object RemoteKeys {
         123 -> VK_END          // KEYCODE_MOVE_END
         92 -> VK_PRIOR         // KEYCODE_PAGE_UP
         93 -> VK_NEXT          // KEYCODE_PAGE_DOWN
+        124 -> 0x2D            // KEYCODE_INSERT
+        117, 118 -> VK_LWIN    // KEYCODE_META_LEFT / RIGHT
+        120 -> VK_SNAPSHOT     // KEYCODE_SYSRQ
+        in 131..142 -> VK_F1 + keyCode - 131 // KEYCODE_F1..F12
         else -> null
     }
+
+    /** A hardware keyboard's key pressed together with Ctrl / Alt / Win → VK (letters, digits, punctuation too). */
+    fun vkForChord(keyCode: Int): Int? = vkForKeyCode(keyCode) ?: when (keyCode) {
+        in 29..54 -> 0x41 + keyCode - 29 // KEYCODE_A..Z
+        in 7..16 -> 0x30 + keyCode - 7   // KEYCODE_0..9
+        62 -> 0x20                       // KEYCODE_SPACE
+        55 -> 0xBC; 56 -> 0xBE; 76 -> 0xBF; 74 -> 0xBA; 75 -> 0xDE // , . / ; '
+        69 -> 0xBD; 70 -> 0xBB; 71 -> 0xDB; 72 -> 0xDD; 73 -> 0xDC; 68 -> 0xC0 // - = [ ] \ `
+        else -> null
+    }
+
+    /** Jamo → the Latin key it sits on (two-set layout), so Ctrl + ㅊ is Ctrl+C with a Korean keyboard open. */
+    private val JAMO = "ㅂqㅃqㅈwㅉwㄷeㄸeㄱrㄲrㅅtㅆtㅛyㅕuㅑiㅐoㅒoㅔpㅖpㅁaㄴsㅇdㄹfㅎgㅗhㅓjㅏkㅣlㅋzㅌxㅊcㅍvㅠbㅜnㅡm".chunked(2).associate { it[0] to it[1] }
 
     /**
      * What to send for typed [text] while [mods] are on: one letter / digit with a modifier becomes that key with the
@@ -229,12 +109,14 @@ object RemoteKeys {
     fun forText(text: String, mods: Set<String>): String {
         val active = mods - "shift"
         if (active.isNotEmpty() && text.length == 1) {
-            val c = text[0]
+            val c = JAMO[text[0]] ?: text[0]
             val vk = when (c) {
                 in 'a'..'z' -> c.code - 'a'.code + 0x41
                 in 'A'..'Z' -> c.code - 'A'.code + 0x41
                 in '0'..'9' -> c.code
                 ' ' -> 0x20
+                '+', '=' -> 0xBB
+                '-' -> 0xBD
                 else -> null
             }
             if (vk != null) return ScreenProtocol.keyMessage(vk, ordered(mods))
@@ -246,38 +128,101 @@ object RemoteKeys {
     fun ordered(mods: Set<String>): List<String> = listOf("ctrl", "alt", "shift", "win").filter { it in mods }
 }
 
+/** Ctrl / Alt / Shift / Win on the key row: a tap = for the next key, a double tap = until tapped again. */
+class StickyMods {
+    private val once = LinkedHashSet<String>()
+    private val locked = LinkedHashSet<String>()
+    private var lastTap: Pair<String, Long>? = null
+
+    val active: Set<String> get() = locked + once
+    fun isLocked(mod: String) = mod in locked
+
+    /** True when Win was tapped a second time: that is the Win key alone (Start menu), not a lock. */
+    fun tap(mod: String, now: Long): Boolean {
+        val double = lastTap?.let { it.first == mod && now - it.second <= DOUBLE_MS } == true
+        lastTap = mod to now
+        when {
+            mod in locked -> locked.remove(mod)
+            mod !in once -> once.add(mod)
+            mod == "win" -> { once.remove(mod); return active.isEmpty() }
+            double -> { once.remove(mod); locked.add(mod) }
+            else -> once.remove(mod)
+        }
+        return false
+    }
+
+    /** A key or a click went out with them. */
+    fun used() = once.clear()
+
+    fun clear() { once.clear(); locked.clear(); lastTap = null }
+
+    private companion object { const val DOUBLE_MS = 400L }
+}
+
 /**
- * Between the phone's IME and the PC: the IME composes (Korean syllables, suggestions) in a local buffer that is
- * shown as a preview and never sent; only committed text goes to the PC. Deleting with nothing composed is a
- * backspace on the PC. [send] gets the messages; [preview] the composing text ("" = none).
+ * Between the phone's IME and the PC. The IME keeps the word being typed in a composing text it may still change; the
+ * PC gets what will not change any more: Latin text at once (so a search on the PC follows), Korean up to the syllable
+ * still being put together (shown by [preview] until then). When the IME does change something already sent
+ * (autocorrect, backspace inside the word), the PC gets Backspaces for the part that differs and the new text.
+ * The held syllable also goes out when typing rests ([rest]), on a key, or when the keyboard closes.
+ * [shortcut] = a modifier is on: every character goes out at once.
  */
-class ImeBridge(private val send: (Out) -> Unit, private val preview: (String) -> Unit) {
+class ImeBridge(private val send: (Out) -> Unit, private val preview: (String) -> Unit, private val shortcut: () -> Boolean = { false }) {
     sealed class Out {
         data class Text(val text: String) : Out()
-        data class Key(val vk: Int) : Out()
+        data class Key(val vk: Int, val mods: Set<String> = emptySet()) : Out()
     }
 
     var composing = ""
         private set
+    /** The part of [composing] that is on the PC. */
+    private var sent = ""
+
+    val waiting: Boolean get() = composing != sent
 
     fun setComposing(text: String) {
         composing = text
-        preview(text)
+        val sure = if (shortcut()) text else text.substring(0, settled(text))
+        // The held syllable went out while typing rested and now changes: replace it there instead of taking it back.
+        type(if (sure.startsWith(sent)) sure else text)
+        preview(if (waiting) composing.removePrefix(sent) else "")
     }
 
     /** The IME's final text for the composing region (or new text); replaces the composing text. */
     fun commit(text: String) {
-        composing = ""
-        preview("")
-        if (text.isNotEmpty()) send(Out.Text(text))
+        type(text)
+        forget()
     }
 
     /** The IME ends composing as is (focus moves, a key is pressed). */
-    fun finishComposing() {
-        val t = composing
-        composing = ""
+    fun finishComposing() = commit(composing)
+
+    /** Typing rests: the PC gets the held syllable too. It may still grow: then it is replaced there. */
+    fun rest() {
+        type(composing)
         preview("")
-        if (t.isNotEmpty()) send(Out.Text(t))
+    }
+
+    /** The composing text is done with (sent, or used up by a shortcut). */
+    fun forget() {
+        composing = ""
+        sent = ""
+        preview("")
+    }
+
+    private fun type(target: String) {
+        var same = sent.commonPrefixWith(target).length
+        if (same > 0 && same < sent.length && sent[same - 1].isHighSurrogate()) same--
+        repeat(sent.codePointCount(same, sent.length)) { send(Out.Key(RemoteKeys.VK_BACK)) }
+        if (target.length > same) send(Out.Text(target.substring(same)))
+        sent = target
+    }
+
+    /** How much of a composing text is final: all but the last Hangul syllable; nothing of a kana reading (it becomes kanji). */
+    private fun settled(text: String): Int = when {
+        text.any { it in '\u3040'..'\u30FF' } -> 0
+        text.isNotEmpty() && (text.last() in '가'..'힣' || text.last() in '\u3131'..'\u318E' || text.last() in '\u1100'..'\u11FF') -> text.length - 1
+        else -> text.length
     }
 
     /** deleteSurroundingText with nothing composed: the text is on the PC, delete it there. */
@@ -287,31 +232,16 @@ class ImeBridge(private val send: (Out) -> Unit, private val preview: (String) -
         repeat(after.coerceIn(0, 64)) { send(Out.Key(RemoteKeys.VK_DELETE)) }
     }
 
-    /** A key event from the IME (Backspace / Enter on many keyboards) or a hardware keyboard. */
-    fun key(keyCode: Int, unicodeChar: Int) {
-        val vk = RemoteKeys.vkForKeyCode(keyCode)
+    /** A key event from the IME (Backspace / Enter on many keyboards) or a hardware keyboard with [mods] held. */
+    fun key(keyCode: Int, unicodeChar: Int, mods: Set<String> = emptySet()) {
+        val chord = mods - "shift"
+        val vk = if (chord.isNotEmpty()) RemoteKeys.vkForChord(keyCode) else RemoteKeys.vkForKeyCode(keyCode)
         if (vk != null) {
             finishComposing()
-            send(Out.Key(vk))
-        } else if (unicodeChar > 0) {
+            send(Out.Key(vk, mods))
+        } else if (unicodeChar > 0 && chord.isEmpty()) {
             finishComposing() // the composing text comes first, then the typed character
             commit(String(Character.toChars(unicodeChar)))
         }
-    }
-}
-
-/** Sends at most one message per [intervalMs] from a stream of updates, always delivering the last one. */
-class Throttle(private val intervalMs: Long) {
-    private var lastAt = Long.MIN_VALUE / 2
-
-    /** True when an update at [now] may go out now. */
-    fun ready(now: Long): Boolean {
-        if (now - lastAt < intervalMs) return false
-        lastAt = now
-        return true
-    }
-
-    fun reset() {
-        lastAt = Long.MIN_VALUE / 2
     }
 }

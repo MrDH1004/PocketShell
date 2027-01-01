@@ -31,7 +31,26 @@ public class FocusRulesTests
     [Theory]
     [InlineData("Button")]
     [InlineData("Text")]
-    [InlineData("Pane")]
+    [InlineData("ListItem")]
+    [InlineData("DataItem")]
     [InlineData(null)]
     public void OtherControlsDoNot(string? type) => Assert.False(FocusRules.Editable("CabinetWClass", "", type, false));
+
+    /// <summary>A Chromium / Electron window that exposes nothing is a bare pane: the caret decides, not the rule.</summary>
+    [Theory]
+    [InlineData("Pane")]
+    [InlineData("Window")]
+    [InlineData("Custom")]
+    [InlineData("Group")]
+    public void ContainersAreLeftToTheCaret(string type) => Assert.Null(FocusRules.Editable("Chrome_WidgetWin_1", "", type, null));
+
+    [Fact]
+    public void RichEditorsComboBoxesAndExcelCells()
+    {
+        Assert.True(FocusRules.Editable("OpusApp", "_WwG", "Document", null, false)); // Word: no value pattern
+        Assert.False(FocusRules.Editable("OpusApp", "_WwG", "Document", null, true)); // protected view
+        Assert.True(FocusRules.Editable("Chrome_WidgetWin_1", "", "ComboBox", false, false)); // search box with suggestions
+        Assert.False(FocusRules.Editable("Chrome_WidgetWin_1", "", "ComboBox", false)); // a plain <select>
+        Assert.True(FocusRules.Editable("XLMAIN", "", "DataItem", false));
+    }
 }

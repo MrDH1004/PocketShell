@@ -41,6 +41,7 @@ object PinnedHttp {
         val ssl = SSLContext.getInstance("TLS")
         ssl.init(null, arrayOf(tm), SecureRandom())
         return OkHttpClient.Builder()
+            .socketFactory(NoDelaySockets)
             .sslSocketFactory(ssl.socketFactory, tm)
             .hostnameVerifier(FingerprintHostnameVerifier(fingerprint))
             .connectTimeout(4, TimeUnit.SECONDS)
@@ -49,6 +50,21 @@ object PinnedHttp {
             .pingInterval(15, TimeUnit.SECONDS)
             .build()
     }
+}
+
+/**
+ * Small messages leave at once: with Nagle's algorithm (Java's default) a click or a typed character sent right after
+ * another one waits until the PC acknowledged that one, which Windows puts off for up to 200 ms.
+ */
+private object NoDelaySockets : javax.net.SocketFactory() {
+    private val base = getDefault()
+    private fun java.net.Socket.quick() = apply { tcpNoDelay = true }
+    override fun createSocket() = base.createSocket().quick()
+    override fun createSocket(host: String, port: Int) = base.createSocket(host, port).quick()
+    override fun createSocket(host: String, port: Int, local: java.net.InetAddress, localPort: Int) = base.createSocket(host, port, local, localPort).quick()
+    override fun createSocket(host: java.net.InetAddress, port: Int) = base.createSocket(host, port).quick()
+    override fun createSocket(host: java.net.InetAddress, port: Int, local: java.net.InetAddress, localPort: Int) =
+        base.createSocket(host, port, local, localPort).quick()
 }
 
 /**
@@ -504,8 +520,8 @@ class ApiClient(
     fun openTunnel(target: String, targetPort: Int): WebTunnel = WebTunnel.open(http, hosts, port, token, target, targetPort)
 
     /** PC 화면 (`/ws/screen`): blocking, see [ScreenSocket.open]. */
-    fun openScreen(maxSize: Int, fps: Int, monitor: Int, listener: ScreenSocket.Listener): ScreenSocket =
-        ScreenSocket.open(http, hosts, port, token, maxSize, fps, monitor, listener)
+    fun openScreen(quality: com.neststudio.pocketshell.core.ScreenQuality.Ask, monitor: Int, listener: ScreenSocket.Listener): ScreenSocket =
+        ScreenSocket.open(http, hosts, port, token, quality, monitor, listener)
 
     suspend fun places(): List<com.neststudio.pocketshell.core.PcPlace> =
         com.neststudio.pocketshell.core.PcPlace.parseList(request("GET", "/api/drives"))

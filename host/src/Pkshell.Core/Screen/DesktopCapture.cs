@@ -39,7 +39,7 @@ public sealed unsafe class DesktopCapture : IDisposable
     /// <summary>NV12 textures converted into in turn; the hardware encoder may still read the last few (see the caller).</summary>
     public const int NvTexturePool = 8;
 
-    private readonly IDXGIOutputDuplication _dup;
+    private readonly IDXGIOutputDuplication? _dup;
     private readonly ID3D11Texture2D _bgra;
     private readonly ID3D11VideoDevice _videoDevice;
     private readonly ID3D11VideoContext1 _videoContext;
@@ -95,6 +95,15 @@ public sealed unsafe class DesktopCapture : IDisposable
             // The hardware encoder uses the device from its own threads (through the MF DXGI device manager).
             using (var mt = Device.QueryInterface<ID3D11Multithread>()) mt.SetMultithreadProtected(true);
 
+#if REMOTE_TEST
+            var scene = SyntheticDesktop.Current;
+            if (scene.Secure) throw new DesktopUnavailableException("synthetic secure desktop", EAccessDenied);
+            Monitors = scene.Monitors;
+            Monitor = Monitors[Math.Clamp(monitor, 0, Monitors.Count - 1)];
+            MonitorName = Monitor.Name;
+            _rotation = 1;
+            (_texWidth, _texHeight) = (Monitor.Width, Monitor.Height);
+#else
             using var output1 = output.QueryInterface<IDXGIOutput1>();
             try
             {
@@ -109,6 +118,7 @@ public sealed unsafe class DesktopCapture : IDisposable
             _rotation = (int)dd.Rotation;
             _texWidth = (int)dd.ModeDescription.Width;
             _texHeight = (int)dd.ModeDescription.Height;
+#endif
             (SourceWidth, SourceHeight) = Sideways(_rotation) ? (_texHeight, _texWidth) : (_texWidth, _texHeight);
             (Width, Height) = ScreenProtocol.FitSize(SourceWidth, SourceHeight, maxSize);
 
@@ -192,7 +202,23 @@ public sealed unsafe class DesktopCapture : IDisposable
     /// </summary>
     public bool TryAcquire(int timeoutMs)
     {
-        var r = _dup.AcquireNextFrame((uint)Math.Max(0, timeoutMs), out var info, out var resource);
+#if REMOTE_TEST
+        var scene = SyntheticDesktop.Current;
+        if (scene.Secure) throw new DesktopUnavailableException("synthetic secure desktop", DxgiAccessLost);
+        for (int waited = 0; scene.Version == _sceneVersion; waited++)
+        {
+            if (waited >= timeoutMs) return false;
+            Thread.Sleep(1);
+        }
+        _sceneVersion = scene.Version;
+        var pixels = _scenePixels ??= new uint[_texWidth * _texHeight];
+        scene.Render(Monitor.Index, pixels);
+        fixed (uint* p = pixels)
+            Context.UpdateSubresource(new MappedSubresource { DataPointer = (IntPtr)p, RowPitch = (uint)(_texWidth * 4) }, _bgra, 0);
+        HasImage = true;
+        return true;
+#else
+        var r = _dup!.AcquireNextFrame((uint)Math.Max(0, timeoutMs), out var info, out var resource);
         if (r.Code == DxgiWaitTimeout) return false;
         if (r.Code == DxgiAccessLost || r.Code == EAccessDenied || r.Code == DxgiSessionDisconnected) throw new DesktopUnavailableException($"AcquireNextFrame: 0x{r.Code:X8}", r.Code);
         r.CheckError();
@@ -213,7 +239,13 @@ public sealed unsafe class DesktopCapture : IDisposable
             resource?.Dispose();
             _dup.ReleaseFrame();
         }
+#endif
     }
+
+#if REMOTE_TEST
+    private long _sceneVersion = -1;
+    private uint[]? _scenePixels;
+#endif
 
     /// <summary>
     /// Reads the monitor through GDI into the BGRA texture (the duplication has not delivered a picture yet).
@@ -222,6 +254,9 @@ public sealed unsafe class DesktopCapture : IDisposable
     /// </summary>
     public bool CaptureGdi()
     {
+#if REMOTE_TEST
+        return false;
+#else
         int w = _desktopRect.Right - _desktopRect.Left, h = _desktopRect.Bottom - _desktopRect.Top;
         if (w != SourceWidth || h != SourceHeight) return false;
         IntPtr screen = GetDC(IntPtr.Zero);
@@ -255,6 +290,7 @@ public sealed unsafe class DesktopCapture : IDisposable
             ReleaseDC(IntPtr.Zero, screen);
             ReleaseGdi(); // a one-off read: the 14 MB DIB is not kept
         }
+#endif
     }
 
     private static bool Sideways(int rotation) => rotation is 2 or 4; // DXGI_MODE_ROTATION_ROTATE90 / ROTATE270

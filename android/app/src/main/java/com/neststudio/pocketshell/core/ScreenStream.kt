@@ -43,10 +43,21 @@ object ScreenProtocol {
     private fun u16(b: ByteArray, off: Int) = ((b[off].toInt() and 0xFF) shl 8) or (b[off + 1].toInt() and 0xFF)
 
     /** `/ws/screen` query: the long side the phone wants (host clamps to 320..3840), the frame rate, the monitor. */
-    fun query(maxSize: Int, fps: Int, monitor: Int = 0): String = "max=$maxSize&fps=$fps" + if (monitor > 0) "&monitor=$monitor" else ""
+    fun query(q: ScreenQuality.Ask, monitor: Int = 0): String =
+        "max=${q.maxSize}&fps=${q.fps}&kbps=${q.kbps}" + if (monitor > 0) "&monitor=$monitor" else ""
 
     /** A PC monitor: [x]..[height] = its desktop rectangle in physical pixels. */
     data class Monitor(val index: Int, val name: String, val x: Int, val y: Int, val width: Int, val height: Int, val primary: Boolean)
+
+    /** 0..1 of the streamed monitor. */
+    data class PcRect(val x: Float, val y: Float, val width: Float, val height: Float) {
+        val centerX: Float get() = x + width / 2f
+        val centerY: Float get() = y + height / 2f
+    }
+
+    private fun rect(a: JSONArray?): PcRect? =
+        if (a == null || a.length() != 4) null
+        else PcRect(a.optDouble(0, 0.0).toFloat(), a.optDouble(1, 0.0).toFloat(), a.optDouble(2, 0.0).toFloat(), a.optDouble(3, 0.0).toFloat())
 
     sealed class Control {
         /** [index] = the monitor streamed now, [monitors] = every attached one (empty from hosts before 0.2.188). */
@@ -56,12 +67,17 @@ object ScreenProtocol {
         ) : Control()
         /** live, locked (PC locked), screensaver, paused (secure desktop such as a UAC prompt), error. */
         data class State(val state: String, val message: String?) : Control()
-        /** Remote control: allowed by the PC's settings, active = this phone controls; [message] = why it was refused. */
-        data class Remote(val allowed: Boolean, val active: Boolean, val message: String?) : Control()
+        /** Remote control: allowed by the PC's settings, active = this phone controls; [message] = why it was refused,
+         *  [features] = what the PC understands beyond 0.2.188 (mouseMods, alive, caret, clipboard; none from older hosts). */
+        data class Remote(val allowed: Boolean, val active: Boolean, val message: String?, val features: Set<String> = emptySet()) : Control()
         /** The PC's mouse pointer, 0..1 of the streamed monitor; not visible when on another monitor or hidden. */
         data class Cursor(val x: Float, val y: Float, val visible: Boolean) : Control()
         /** After a click: whether the PC's focused element takes text (the phone opens its keyboard). */
-        data class Focus(val editable: Boolean) : Control()
+        data class Focus(val editable: Boolean, val caret: PcRect? = null, val field: PcRect? = null) : Control()
+        /** The caret moved in the focused text field. */
+        data class Caret(val caret: PcRect, val field: PcRect?) : Control()
+        /** The PC clipboard's text, asked for with [clipGetMessage]; [error] = why it could not be read. */
+        data class Clip(val text: String, val truncated: Boolean, val error: String?) : Control()
         /** Something to show the user (e.g. an elevated window that cannot be controlled). */
         data class Notice(val message: String) : Control()
     }
@@ -75,9 +91,12 @@ object ScreenProtocol {
                 o.optInt("index", 0), monitors(o.optJSONArray("monitors")),
             )
             "state" -> Control.State(o.optString("state"), str("message"))
-            "control" -> Control.Remote(o.optBoolean("allowed"), o.optBoolean("active"), str("message"))
+            "control" -> Control.Remote(o.optBoolean("allowed"), o.optBoolean("active"), str("message"),
+                o.optJSONArray("features")?.let { f -> (0 until f.length()).map(f::optString).toSet() }.orEmpty())
             "cursor" -> Control.Cursor(o.optDouble("x", 0.0).toFloat(), o.optDouble("y", 0.0).toFloat(), o.optBoolean("visible"))
-            "focus" -> Control.Focus(o.optBoolean("editable"))
+            "focus" -> Control.Focus(o.optBoolean("editable"), rect(o.optJSONArray("caret")), rect(o.optJSONArray("field")))
+            "caret" -> rect(o.optJSONArray("caret"))?.let { Control.Caret(it, rect(o.optJSONArray("field"))) }
+            "clip" -> Control.Clip(o.optString("text"), o.optBoolean("truncated"), str("error"))
             "notice" -> str("message")?.let { Control.Notice(it) }
             else -> null
         }
@@ -112,15 +131,21 @@ object ScreenProtocol {
     /**
      * [action] = move / down / up / click / wheel; [x], [y] = 0..1 of [monitor] (the one in the last hello, so a
      * message sent across a monitor switch is dropped by the PC). Wheel deltas in WHEEL_DELTA units (120 = one notch,
-     * dy > 0 = up / away from the user, dx > 0 = right).
+     * dy > 0 = up / away from the user, dx > 0 = right). [mods] are held around a click or the wheel; [alive] on a down =
+     * this phone keeps sending while it drags, so the PC may let go when it falls silent (host features of those names).
      */
-    fun mouseMessage(action: String, x: Float, y: Float, monitor: Int, button: String = "left", count: Int = 1, dx: Int = 0, dy: Int = 0): String {
+    fun mouseMessage(
+        action: String, x: Float, y: Float, monitor: Int, button: String = "left", count: Int = 1, dx: Int = 0, dy: Int = 0,
+        mods: Collection<String> = emptyList(), alive: Boolean = false,
+    ): String {
         val o = JSONObject().put("type", "mouse").put("action", action)
             .put("x", round4(x)).put("y", round4(y)).put("monitor", monitor)
         if (button != "left") o.put("button", button)
         if (count != 1) o.put("count", count)
         if (dx != 0) o.put("dx", dx)
         if (dy != 0) o.put("dy", dy)
+        if (mods.isNotEmpty()) o.put("mods", JSONArray(mods.toList()))
+        if (alive) o.put("alive", true)
         return o.toString()
     }
 
@@ -134,7 +159,39 @@ object ScreenProtocol {
     /** Typed text (any script: sent as Unicode, the PC's IME state does not matter); "\n" = Enter. */
     fun textMessage(text: String): String = JSONObject().put("type", "text").put("text", text).toString()
 
+    /** Puts [text] on the PC clipboard and presses Ctrl+V there. */
+    fun clipSetMessage(text: String): String = JSONObject().put("type", "clip").put("action", "set").put("text", text).toString()
+
+    /** Asks for the PC clipboard's text. */
+    fun clipGetMessage(): String = """{"type":"clip","action":"get"}"""
+
+    const val MAX_CLIP = 100_000
+    /** Longest text in one message (the PC cuts the rest off). */
+    const val MAX_TEXT = 500
+
     private fun round4(v: Float): Double = Math.round(v.coerceIn(0f, 1f) * 10000.0) / 10000.0
+}
+
+/** PC 화면 화질: what the phone asks the PC for (every host since 0.2.184 takes it from the address). */
+enum class ScreenQuality(val id: String) {
+    AUTO("auto"), SHARP("sharp"), SAVING("saving");
+
+    data class Ask(val maxSize: Int, val fps: Int, val kbps: Int)
+
+    /** [longSide] = the phone screen's long side, [decoderMax] = the widest picture its decoder takes, [metered] = mobile data. */
+    fun ask(longSide: Int, decoderMax: Int, metered: Boolean): Ask {
+        val own = longSide.coerceIn(720, ScreenProtocol.DEFAULT_MAX_SIZE)
+        val a = when {
+            this == SHARP -> Ask(2560, 30, 8000)
+            this == SAVING || metered -> Ask(minOf(own, 1280), 15, 1000)
+            else -> Ask(own, 30, 3000)
+        }
+        return a.copy(maxSize = minOf(a.maxSize, decoderMax))
+    }
+
+    companion object {
+        fun of(id: String?) = entries.firstOrNull { it.id == id } ?: AUTO
+    }
 }
 
 /** H.264 Annex-B helpers (start codes 00 00 01 / 00 00 00 01). */

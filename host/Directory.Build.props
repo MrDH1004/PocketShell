@@ -9,6 +9,12 @@
     <TieredPGO>false</TieredPGO>
   </PropertyGroup>
 
+  <!-- `-p:RemoteTest=true` (Debug only, see SyntheticDesktop.cs): the PC 화면 stream, input and clipboard become fakes, for
+       trying remote control without touching this PC. Build it into its own folder; release scripts never set it. -->
+  <PropertyGroup Condition="'$(RemoteTest)' == 'true'">
+    <DefineConstants>$(DefineConstants);REMOTE_TEST</DefineConstants>
+  </PropertyGroup>
+
   <!-- Single version source (DESIGN.md §11.1): repo-root version.properties (versionName=..., versionCode=N).
        `-p:VersionOverride=x.y.z[-pre]` replaces versionName for one build (QA fake releases). -->
   <PropertyGroup>

@@ -1,22 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- PC 화면 (ScreenActivity): the PC desktop video (pinch zoom / drag), the PC pointer, back / monitor / 조작 buttons,
-     status over the video; in control mode an extra key row (and the hidden keyboard target) at the bottom. -->
+<!-- PC 화면 (ScreenActivity): the PC desktop video, the PC pointer over it, one touch surface for all gestures; on top the
+     bar and, while controlling, the key rows (with the hidden keyboard target). The bars hide by themselves in landscape. -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="#000000">
 
-    <com.neststudio.pocketshell.ui.ZoomPanLayout
-        android:id="@+id/zoom"
+    <TextureView
+        android:id="@+id/video"
         android:layout_width="match_parent"
-        android:layout_height="match_parent">
-
-        <TextureView
-            android:id="@+id/video"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent" />
-    </com.neststudio.pocketshell.ui.ZoomPanLayout>
+        android:layout_height="match_parent" />
 
     <ImageView
         android:id="@+id/cursor"
@@ -32,125 +26,28 @@
         android:layout_height="1dp"
         android:importantForAccessibility="no" />
 
-    <LinearLayout
-        android:id="@+id/bar"
+    <View
+        android:id="@+id/ring"
+        android:layout_width="44dp"
+        android:layout_height="44dp"
+        android:background="@drawable/bg_screen_ring"
+        android:importantForAccessibility="no"
+        android:visibility="gone" />
+
+    <View
+        android:id="@+id/touch"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_gravity="top"
-        android:gravity="center_vertical"
-        android:orientation="horizontal">
+        android:layout_height="match_parent"
+        android:contentDescription="@string/pc_screen" />
 
-        <ImageButton
-            android:id="@+id/back"
-            android:layout_width="44dp"
-            android:layout_height="48dp"
-            android:layout_marginStart="4dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="@string/back"
-            android:src="@drawable/ic_arrow_back"
-            android:tint="@color/text_primary" />
-
-        <TextView
-            android:id="@+id/title"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:shadowColor="#000000"
-            android:shadowRadius="3"
-            android:singleLine="true"
-            android:text="@string/pc_screen"
-            android:textColor="@color/text_primary"
-            android:textSize="16sp" />
-
-        <TextView
-            android:id="@+id/info"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginEnd="12dp"
-            android:shadowColor="#000000"
-            android:shadowRadius="3"
-            android:singleLine="true"
-            android:textColor="@color/text_muted"
-            android:textSize="12sp" />
-
-        <ImageButton
-            android:id="@+id/keyboard"
-            style="@style/ScreenBarIcon"
-            android:contentDescription="@string/screen_keyboard"
-            android:src="@drawable/ic_keyboard"
-            android:tooltipText="@string/screen_keyboard"
-            android:visibility="gone" />
-
-        <ImageButton
-            android:id="@+id/chat"
-            style="@style/ScreenBarIcon"
-            android:contentDescription="@string/chatwith"
-            android:src="@drawable/ic_chat"
-            android:tooltipText="@string/chatwith"
-            android:visibility="gone" />
-
-        <ImageButton
-            android:id="@+id/monitor"
-            style="@style/ScreenBarIcon"
-            android:contentDescription="@string/screen_monitor_next"
-            android:src="@drawable/ic_monitor"
-            android:tooltipText="@string/screen_monitor_next"
-            android:visibility="gone" />
-
-        <ImageButton
-            android:id="@+id/control"
-            style="@style/ScreenBarIcon"
-            android:layout_marginEnd="8dp"
-            android:contentDescription="@string/screen_control"
-            android:src="@drawable/ic_touch"
-            android:tooltipText="@string/screen_control"
-            android:visibility="gone" />
-    </LinearLayout>
-
-    <LinearLayout
-        android:id="@+id/control_box"
+    <!-- Over the last picture while there is none (connecting, PC locked, UAC): it must not look live. -->
+    <View
+        android:id="@+id/scrim"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_gravity="bottom"
-        android:orientation="vertical"
-        android:visibility="gone">
-
-        <TextView
-            android:id="@+id/composing"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_gravity="center_horizontal"
-            android:layout_marginBottom="4dp"
-            android:background="@drawable/bg_dialog"
-            android:paddingStart="12dp"
-            android:paddingTop="6dp"
-            android:paddingEnd="12dp"
-            android:paddingBottom="6dp"
-            android:textColor="@color/text_primary"
-            android:textSize="16sp"
-            android:visibility="gone" />
-
-        <HorizontalScrollView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:background="@drawable/bg_keybar"
-            android:fadingEdgeLength="24dp"
-            android:fillViewport="true"
-            android:requiresFadingEdge="horizontal"
-            android:scrollbars="none">
-
-            <!-- Keycaps built in ScreenActivity.buildKeys -->
-            <LinearLayout
-                android:id="@+id/keys"
-                android:layout_width="wrap_content"
-                android:layout_height="48dp"
-                android:orientation="horizontal"
-                android:paddingStart="4dp"
-                android:paddingTop="8dp"
-                android:paddingEnd="4dp"
-                android:paddingBottom="4dp" />
-        </HorizontalScrollView>
-    </LinearLayout>
+        android:layout_height="match_parent"
+        android:background="#CC000000"
+        android:clickable="true"
+        android:importantForAccessibility="no" />
 
     <LinearLayout
         android:id="@+id/status_box"
@@ -188,4 +85,166 @@
             android:text="@string/screen_retry"
             android:visibility="gone" />
     </LinearLayout>
+    <LinearLayout
+        android:id="@+id/bar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top"
+        android:background="#E60E1013"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <ImageButton
+            android:id="@+id/back"
+            android:layout_width="44dp"
+            android:layout_height="48dp"
+            android:layout_marginStart="4dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/back"
+            android:src="@drawable/ic_arrow_back"
+            android:tint="@color/text_primary" />
+
+        <TextView
+            android:id="@+id/title"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:shadowColor="#000000"
+            android:shadowRadius="3"
+            android:singleLine="true"
+            android:text="@string/pc_screen"
+            android:textColor="@color/text_primary"
+            android:textSize="16sp" />
+
+        <TextView
+            android:id="@+id/info"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="12dp"
+            android:shadowColor="#000000"
+            android:shadowRadius="3"
+            android:singleLine="true"
+            android:textColor="@color/text_muted"
+            android:textSize="12sp" />
+
+        <ImageButton
+            android:id="@+id/control"
+            style="@style/ScreenBarIcon"
+            android:contentDescription="@string/screen_control"
+            android:src="@drawable/ic_touch"
+            android:tooltipText="@string/screen_control"
+            android:visibility="gone" />
+
+        <ImageButton
+            android:id="@+id/keyboard"
+            style="@style/ScreenBarIcon"
+            android:contentDescription="@string/screen_keyboard"
+            android:src="@drawable/ic_keyboard"
+            android:tooltipText="@string/screen_keyboard"
+            android:visibility="gone" />
+
+        <ImageButton
+            android:id="@+id/mode"
+            style="@style/ScreenBarIcon"
+            android:contentDescription="@string/screen_mode_touch"
+            android:src="@drawable/ic_touch"
+            android:tooltipText="@string/screen_mode_touch"
+            android:visibility="gone" />
+
+        <ImageButton
+            android:id="@+id/monitor"
+            style="@style/ScreenBarIcon"
+            android:contentDescription="@string/screen_monitor_next"
+            android:src="@drawable/ic_monitor"
+            android:tooltipText="@string/screen_monitor_next"
+            android:visibility="gone" />
+
+        <ImageButton
+            android:id="@+id/more"
+            style="@style/ScreenBarIcon"
+            android:layout_marginEnd="8dp"
+            android:contentDescription="@string/screen_more"
+            android:src="@drawable/ic_more_vert"
+            android:tooltipText="@string/screen_more" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/control_box"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/composing"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center_horizontal"
+            android:layout_marginBottom="4dp"
+            android:background="@drawable/bg_dialog"
+            android:paddingStart="12dp"
+            android:paddingTop="6dp"
+            android:paddingEnd="12dp"
+            android:paddingBottom="6dp"
+            android:textColor="@color/text_primary"
+            android:textSize="16sp"
+            android:visibility="gone" />
+
+        <!-- Ready combinations or F1-F12, opened from the key row below. -->
+        <HorizontalScrollView
+            android:id="@+id/extra_scroll"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_keybar"
+            android:fadingEdgeLength="24dp"
+            android:fillViewport="true"
+            android:requiresFadingEdge="horizontal"
+            android:scrollbars="none"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:id="@+id/extra_keys"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:orientation="horizontal"
+                android:paddingStart="4dp"
+                android:paddingTop="8dp"
+                android:paddingEnd="4dp"
+                android:paddingBottom="4dp" />
+        </HorizontalScrollView>
+
+        <HorizontalScrollView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_keybar"
+            android:fadingEdgeLength="24dp"
+            android:fillViewport="true"
+            android:requiresFadingEdge="horizontal"
+            android:scrollbars="none">
+
+            <!-- Keycaps built in ScreenKeyRow -->
+            <LinearLayout
+                android:id="@+id/keys"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:orientation="horizontal"
+                android:paddingStart="4dp"
+                android:paddingTop="8dp"
+                android:paddingEnd="4dp"
+                android:paddingBottom="4dp" />
+        </HorizontalScrollView>
+    </LinearLayout>
+
+    <ImageButton
+        android:id="@+id/handle"
+        android:layout_width="56dp"
+        android:layout_height="40dp"
+        android:layout_gravity="top|center_horizontal"
+        android:background="@drawable/bg_screen_handle"
+        android:contentDescription="@string/screen_bars_show"
+        android:paddingBottom="18dp"
+        android:src="@drawable/ic_expand_more"
+        android:tint="@color/text_secondary"
+        android:visibility="gone" />
 </FrameLayout>
