@@ -251,6 +251,38 @@ object AudioFiles {
         sort.apply(entries.filter { !it.dir && FilePreview.extension(it.name) in PLAYABLE }, reverse)
 }
 
+/** Windows batch files: a tap in the file browser runs them on the PC (ui/BatchRunner). Not .ps1 or .exe. */
+object BatchFiles {
+    fun isBatch(name: String): Boolean = FilePreview.extension(name).let { it == "bat" || it == "cmd" }
+
+    /** What the menu of a .bat path in a text offers, in order. Someone else's PC ([guest]): the path only. */
+    enum class LinkAction { RUN, COPY, VIEW }
+
+    fun linkActions(guest: Boolean): List<LinkAction> = if (guest) listOf(LinkAction.COPY) else LinkAction.entries
+}
+
+/** One run per tap: [take] says yes once, then not again until [free] and [QUIET_MS] later. */
+class RunGate(private val now: () -> Long) {
+    private var busy = false
+    private var freedAt = Long.MIN_VALUE
+
+    fun take(): Boolean {
+        if (busy || (freedAt != Long.MIN_VALUE && now() - freedAt < QUIET_MS)) return false
+        busy = true
+        return true
+    }
+
+    fun free() {
+        busy = false
+        freedAt = now()
+    }
+
+    companion object {
+        /** The terminal screen takes a moment to cover the list: taps meant for the first one do not start another. */
+        const val QUIET_MS = 1000L
+    }
+}
+
 /** Where a tap on a PC file goes. */
 enum class OpenRoute { VIEWER, VIDEO, AUDIO, HTML, DOCUMENT, EXTERNAL }
 

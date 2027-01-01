@@ -103,6 +103,9 @@ class FileViewerActivity : AppCompatActivity() {
             url?.let { address -> menu.add(0, MENU_COPY_URL, 8, R.string.term_link_copy).setOnMenuItemClickListener { WebLinks.copy(this@FileViewerActivity, address); true } }
             if (url == null) menu.add(0, MENU_DOWNLOAD, 0, R.string.files_download).setIcon(R.drawable.ic_download)
                 .setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS)
+            if (url == null && com.neststudio.pocketshell.core.BatchFiles.isBatch(name) && BatchRunner.offered(this@FileViewerActivity)) {
+                menu.add(0, MENU_RUN, 0, R.string.batch_run).setIcon(R.drawable.ic_play).setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS)
+            }
             if (url == null && ChatWith.offered(this@FileViewerActivity)) menu.add(0, MENU_CHAT, 9, R.string.chatwith)
                 .setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_NEVER)
             setOnMenuItemClickListener {
@@ -112,6 +115,7 @@ class FileViewerActivity : AppCompatActivity() {
                     MENU_MARKDOWN -> toggleMarkdown()
                     MENU_EDIT -> startEdit()
                     MENU_SAVE -> save(force = false)
+                    MENU_RUN -> runBatch()
                 }
                 true
             }
@@ -537,6 +541,16 @@ class FileViewerActivity : AppCompatActivity() {
         Toast.makeText(this, R.string.edit_copied, Toast.LENGTH_SHORT).show()
     }
 
+    /** The PC runs the saved file: with unsaved edits it asks to save them first. */
+    private fun runBatch() {
+        if (edit?.let { syncEdit(); it.dirty } != true) return BatchRunner.run(this, api, path)
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setMessage(R.string.batch_unsaved)
+            .setPositiveButton(R.string.batch_save_run) { _, _ -> save(force = false) { BatchRunner.run(this, api, path) } }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
     /** Back to the PC's current file (the edits are dropped). */
     private fun reload() {
         edit = null
@@ -772,6 +786,7 @@ class FileViewerActivity : AppCompatActivity() {
         private const val MENU_SAVE = 4
         private const val MENU_CHAT = 5
         private const val MENU_COPY_URL = 6
+        private const val MENU_RUN = 7
 
         fun intent(context: Context, path: String, name: String, size: Long): Intent =
             Intent(context, FileViewerActivity::class.java)

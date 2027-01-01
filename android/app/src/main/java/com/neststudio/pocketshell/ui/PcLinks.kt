@@ -1,11 +1,14 @@
 package com.neststudio.pocketshell.ui
 
 import android.util.Log
+import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.neststudio.pocketshell.R
+import com.neststudio.pocketshell.core.BatchFiles
 import com.neststudio.pocketshell.core.FileCategory
 import com.neststudio.pocketshell.core.FileEntry
 import com.neststudio.pocketshell.core.FileKinds
@@ -51,7 +54,7 @@ object PcLinks {
             if (activity.isFinishing) return@launch
             when {
                 ask -> WebLinks.menu(activity, found?.file?.path ?: link.url) {
-                    if (found?.entry != null) activity.lifecycleScope.launch { show(activity, api, found) } else open(activity, api, link, folders = folders)
+                    if (found?.entry != null) activity.lifecycleScope.launch { show(activity, api, found, view = true) } else open(activity, api, link, folders = folders)
                 }
                 found?.file == null -> Toast.makeText(activity, R.string.files_no_folder, Toast.LENGTH_LONG).show()
                 found.entry != null -> show(activity, api, found)
@@ -115,13 +118,57 @@ object PcLinks {
         Result.failure(e)
     }
 
-    private suspend fun show(activity: AppCompatActivity, api: ApiClient, found: Found) {
+    /** [view]: 열기 was chosen from the long-press menu; a plain tap on a .bat / .cmd path asks what to do with it. */
+    private suspend fun show(activity: AppCompatActivity, api: ApiClient, found: Found, view: Boolean = false) {
         val path = found.file!!.path
         val entry = found.entry!!
-        if (entry.dir) activity.startActivity(FileBrowserActivity.intent(activity, path, entry.name))
+        if (!view && !entry.dir && BatchFiles.isBatch(entry.name)) batchMenu(activity, api, found)
+        else if (entry.dir) activity.startActivity(FileBrowserActivity.intent(activity, path, entry.name))
         else if (FileKinds.category(entry) == FileCategory.ARCHIVE && opensArchive(api, entry.name)) {
             if (!activity.isFinishing) activity.startActivity(ArchiveActivity.linkIntent(activity, PcPath.child(PcPath.parentOrTop(path), entry.name), entry.size, entry.modified))
-        } else FileViewerActivity.open(activity, PcPath.child(PcPath.parentOrTop(path), entry.name), entry.name, entry.size, found.file.line ?: 0, entry.modified)
+        } else openFile(activity, found)
+    }
+
+    private fun pathOf(found: Found) = PcPath.child(PcPath.parentOrTop(found.file!!.path), found.entry!!.name)
+
+    private fun openFile(activity: AppCompatActivity, found: Found) {
+        val entry = found.entry!!
+        FileViewerActivity.open(activity, pathOf(found), entry.name, entry.size, found.file!!.line ?: 0, entry.modified)
+    }
+
+    /**
+     * A .bat / .cmd path in a text that others may have written: nothing runs from the tap. The whole path is shown
+     * (never cut off) and choosing 실행 is the confirmation.
+     */
+    private fun batchMenu(activity: AppCompatActivity, api: ApiClient, found: Found) {
+        if (activity.isFinishing) return
+        val path = pathOf(found)
+        val actions = BatchFiles.linkActions(guest = !BatchRunner.offered(activity))
+        val labels = actions.map {
+            activity.getString(when (it) {
+                BatchFiles.LinkAction.RUN -> R.string.batch_run_new
+                BatchFiles.LinkAction.COPY -> R.string.link_copy
+                BatchFiles.LinkAction.VIEW -> R.string.files_view_content
+            })
+        }
+        val d = activity.resources.displayMetrics.density
+        val title = TextView(activity).apply {
+            text = path
+            textSize = 16f
+            setTextColor(ContextCompat.getColor(activity, R.color.text_primary))
+            setPadding((d * 24).toInt(), (d * 20).toInt(), (d * 24).toInt(), (d * 8).toInt())
+        }
+        AlertDialog.Builder(activity)
+            .setCustomTitle(title)
+            .setItems(labels.toTypedArray()) { _, which ->
+                when (actions[which]) {
+                    BatchFiles.LinkAction.RUN -> BatchRunner.run(activity, api, path)
+                    BatchFiles.LinkAction.COPY -> WebLinks.copy(activity, path)
+                    BatchFiles.LinkAction.VIEW -> openFile(activity, found)
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
     }
 
     /** False on an older PC, for a kind it does not read, and when it does not answer: the viewer offers 다른 앱으로 열기. */

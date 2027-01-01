@@ -10,18 +10,18 @@ import com.neststudio.pocketshell.core.TerminalLinks.Link
  * Paths of other machines (`/home/…`) are not links.
  */
 internal object PathLinks {
-    /** File types a bare name (no folder) is a link for: what the app shows or plays. */
+    /** File types a bare name (no folder) is a link for: what the app shows, plays or runs. */
     private val NAME_TYPES = setOf(
         "md", "markdown", "txt", "log", "csv", "pdf", "png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "heif", "svg", "html", "htm",
         "mp4", "m4v", "3gp", "mov", "mkv", "webm", "mp3", "m4a", "m4b", "aac", "wav", "flac", "ogg", "oga", "opus", "amr", "mka", "weba", "wma",
         "doc", "docx", "xls", "xlsx", "xlsm", "ppt", "pptx", "hwp", "hwpx", "odt", "ods", "odp", "rtf",
-        "zip", "7z", "rar", "tar", "tgz", "gz",
+        "zip", "7z", "rar", "tar", "tgz", "gz", "bat", "cmd",
     )
 
     /** More types a relative path with a folder (`src/app.kt`) is a link for. */
     private val PATH_TYPES = NAME_TYPES + setOf(
         "kt", "kts", "java", "cs", "py", "js", "mjs", "ts", "tsx", "jsx", "json", "yaml", "yml", "toml", "xml",
-        "css", "c", "h", "cpp", "hpp", "go", "rs", "rb", "php", "sh", "ps1", "bat", "cmd", "sql", "gradle", "ini", "cfg",
+        "css", "c", "h", "cpp", "hpp", "go", "rs", "rb", "php", "sh", "ps1", "sql", "gradle", "ini", "cfg",
         "conf",
     )
 

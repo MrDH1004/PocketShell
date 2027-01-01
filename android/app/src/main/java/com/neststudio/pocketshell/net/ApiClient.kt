@@ -526,6 +526,13 @@ class ApiClient(
         return SessionInfo.fromJson(JSONObject(request("POST", "/api/sessions", body)))
     }
 
+    /** `POST /api/files/run` (host ≥ 0.2.235): a new PowerShell session in the folder of the .bat / .cmd [path] that runs it. Never sent twice. */
+    suspend fun runBatch(path: String, grid: Pair<Int, Int>?): SessionInfo {
+        val body = JSONObject().put("path", path)
+        if (grid != null) body.put("cols", grid.first).put("rows", grid.second)
+        return SessionInfo.fromJson(JSONObject(request("POST", "/api/files/run", body, once = true)))
+    }
+
     /** `GET /api/projects`; hosts older than 0.2.9 answer 404. */
     suspend fun projectOptions(): ProjectOptions = ProjectOptions.parse(request("GET", "/api/projects"))
 

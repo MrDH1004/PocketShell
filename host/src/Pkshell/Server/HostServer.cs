@@ -1767,6 +1767,25 @@ public sealed partial class HostServer : IDisposable
             catch (IOException ex) { return Error(400, ex.Message); }
         });
 
+        // A tapped .bat / .cmd (0.2.235+): a new PowerShell session in its folder that runs it. Its own route, so an older
+        // PC answers 404 instead of opening an empty session. Guests never get here (ShareAccess has no such path).
+        app.MapPost("/api/files/run", async (HttpContext ctx) =>
+        {
+            var req = await ReadBody<RunFileRequest>(ctx);
+            try
+            {
+                var s = _sessions.RunBatch(req?.Path ?? "", req?.Cols, req?.Rows);
+                Log.Info($"files: running {req?.Path} in session {s.Id} by {AuthOf(ctx).DeviceId ?? "local"}");
+                return Json(s.Snapshot());
+            }
+            catch (BatchRunException ex) { return Error(ex.Status, ex.Message); }
+            catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+                Log.Error($"files: run {req?.Path} failed: {ex.Message}");
+                return Error(400, ex.Message);
+            }
+        });
+
         // Phone file browser Explorer basics: copy / move / delete (Recycle Bin) / rename / new folder.
         app.MapPost("/api/files/op", async (HttpContext ctx) =>
         {

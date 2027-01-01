@@ -45,7 +45,8 @@ data class SessionInfo(
      * little about where it runs. Without a folder: the title, then the shell, then the id.
      */
     val displayTitle: String
-        get() = projectName(cwd) ?: title.ifBlank { shell.ifBlank { id } }
+        get() = title.takeIf { (kind == KIND_HOST || kind == KIND_HISTORY) && BatchFiles.isBatch(it) } // a .bat run from the files: its name
+            ?: projectName(cwd) ?: title.ifBlank { shell.ifBlank { id } }
 
     /** Shown under 최근; opening it POSTs resume (host history, or a closed PC console reopened in its folder). */
     val isHistory: Boolean get() = kind == KIND_HISTORY || kind == KIND_RECENT || (kind == KIND_HOST && state == STATE_EXITED)

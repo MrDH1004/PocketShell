@@ -48,7 +48,8 @@ public static class ShellLauncher
 
     internal const string BashPromptCommand = "printf '\\e]7;file://%s%s\\e\\\\' \"$HOSTNAME\" \"$PWD\"";
 
-    public static ShellLaunch Resolve(string? shell, string? cwd)
+    /// <param name="psCommand">PowerShell only: run after the profile, before the first prompt. Must not contain double quotes.</param>
+    public static ShellLaunch Resolve(string? shell, string? cwd, string? psCommand = null)
     {
         shell = string.IsNullOrWhiteSpace(shell) ? DefaultShell() : shell.Trim();
         var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -77,7 +78,7 @@ public static class ShellLauncher
                     }
                 }
                 else exe = "powershell.exe";
-                var cmdLine = $"{Quote(exe)} -NoLogo -NoExit -Command \"{PwshPromptScript}\"";
+                var cmdLine = $"{Quote(exe)} -NoLogo -NoExit -Command \"{PwshPromptScript}{(psCommand == null ? "" : "; " + psCommand)}\"";
                 return new ShellLaunch(actual, cmdLine, workDir, env);
             }
 

@@ -21,6 +21,7 @@ import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import com.google.android.material.appbar.MaterialToolbar
 import com.neststudio.pocketshell.PkshellApp
 import com.neststudio.pocketshell.R
+import com.neststudio.pocketshell.core.BatchFiles
 import com.neststudio.pocketshell.core.Crumbs
 import com.neststudio.pocketshell.core.FileCategory
 import com.neststudio.pocketshell.core.FileEntry
@@ -63,7 +64,7 @@ import java.time.Instant
 /**
  * Project file browser: the session folder on the PC and its subfolders (not above it). Breadcrumbs jump to any
  * parent, back / forward go through visited folders, search filters the folder by name, sort is remembered. Tap a
- * folder to open it, a file to preview it; long-press for the command sheet (open, new session here, view, download,
+ * folder to open it, a file to preview it (a .bat / .cmd runs on the PC); long-press for the command sheet (open, new session here, view, download,
  * rename, copy, cut, delete, select, copy path/name). Toolbar: upload a phone file here.
  *
  * The top arrow closes it from any folder; the phone's back goes back a step (or up). [sessionIntent] and
@@ -303,6 +304,7 @@ class FileBrowserActivity : AppCompatActivity() {
                 selecting -> toggle(e)
                 e.dir -> open(pathOf(e))
                 pickFiles -> pickedFiles(listOf(pathOf(e)))
+                runs(e) -> runBatch(pathOf(e))
                 else -> preview(e)
             }
         }
@@ -332,7 +334,9 @@ class FileBrowserActivity : AppCompatActivity() {
         if (::pasteBar.isInitialized) updatePasteBar() // copied or cut in another browser screen
         // Back from the lock screen or another app the listing may have failed while the network (Tailscale) was off:
         // load again now, and once more whenever the phone's network changes while this screen is shown.
-        if (loadFailed) load()
+        // Back from a .bat that ran: it may have made or removed files here.
+        if (loadFailed || ranBatch) load()
+        ranBatch = false
         watchNetwork(true)
     }
 
@@ -641,6 +645,16 @@ class FileBrowserActivity : AppCompatActivity() {
         messageView.visibility = View.VISIBLE
     }
 
+    /** A .bat / .cmd: a tap runs it on the PC, except while picking something for another screen. */
+    private fun runs(e: FileEntry) = !e.dir && !pickOnly && !pickFiles && BatchFiles.isBatch(e.name) && BatchRunner.offered(this)
+
+    private var ranBatch = false
+
+    private fun runBatch(path: String) {
+        ranBatch = true
+        BatchRunner.run(this, api, path)
+    }
+
     private fun preview(e: FileEntry) {
         if (archives?.canExtract(e.name) == true) return startActivity(ArchiveActivity.intent(this, PcPath.child(current, e.name), e.size, e.modified))
         FileViewerActivity.open(this, PcPath.child(current, e.name), e.name.substringAfterLast('\\'), e.size, modified = e.modified)
@@ -680,7 +694,8 @@ class FileBrowserActivity : AppCompatActivity() {
             action(R.drawable.ic_folder_open, R.string.files_open) { open(path) }
             if (pcMode && !pickFiles) action(R.drawable.ic_new_terminal_here, if (pickOnly) R.string.pc_pick_folder else R.string.pc_open_here) { chooseLaunch(path) }
         } else {
-            action(R.drawable.ic_visibility, R.string.files_view) { preview(e) }
+            if (runs(e)) action(R.drawable.ic_play, R.string.batch_run) { runBatch(path) }
+            action(R.drawable.ic_visibility, if (runs(e)) R.string.files_view_content else R.string.files_view) { preview(e) }
             if ('\\' in e.name) action(R.drawable.ic_folder_open, R.string.files_go_to_folder) { open(PcPath.parentOrTop(path)) }
             if (chatOffered && !pickOnly && !pickFiles) action(R.drawable.ic_chat, R.string.chatwith) { ChatWith.start(this, ChatWith.Item.PcFiles(listOf(path))) }
             action(R.drawable.ic_download, R.string.files_download) { startDownload(e) }

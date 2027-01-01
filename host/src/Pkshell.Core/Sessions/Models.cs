@@ -95,6 +95,14 @@ public sealed class CreateSessionRequest
     public string? Agent { get; set; }
 }
 
+/// <summary>POST /api/files/run.</summary>
+public sealed class RunFileRequest
+{
+    public string? Path { get; set; }
+    public int? Cols { get; set; }
+    public int? Rows { get; set; }
+}
+
 public static class ControlMessages
 {
     public static string Size(int cols, int rows) => $"{{\"type\":\"size\",\"cols\":{cols},\"rows\":{rows}}}";

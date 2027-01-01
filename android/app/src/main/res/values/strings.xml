@@ -1036,4 +1036,16 @@
     <string name="devices_revoke_failed">연결을 해제하지 못했습니다</string>
     <string name="devices_no_lock_title">화면 잠금이 필요합니다</string>
     <string name="devices_no_lock">이 폰에 화면 잠금(지문, PIN, 패턴)이 없어 여기서 해제할 수 없습니다.\n폰 설정에서 화면 잠금을 켜거나, PC의 트레이 아이콘 메뉴 &gt; 연결된 기기에서 해제하세요.</string>
+
+    <!-- .bat / .cmd 실행 -->
+    <string name="batch_run">실행</string>
+    <string name="batch_run_new">새 터미널로 열어 실행</string>
+    <string name="files_view_content">내용 보기</string>
+    <string name="batch_starting">%1$s 실행 중…</string>
+    <string name="batch_failed">실행하지 못했습니다</string>
+    <string name="batch_host_old">bat 파일 실행은 PC 호스트 0.2.235 이상에서 됩니다. PC 호스트를 업데이트하세요.</string>
+    <string name="batch_unknown_title">실행을 확인하지 못했습니다</string>
+    <string name="batch_unknown">연결이 끊겨 실행됐는지 알 수 없습니다. 다시 실행하기 전에 세션 목록에서 확인하세요.</string>
+    <string name="batch_unsaved">저장하지 않은 편집 내용이 있습니다. PC에 저장한 뒤 실행합니다.</string>
+    <string name="batch_save_run">저장하고 실행</string>
 </resources>

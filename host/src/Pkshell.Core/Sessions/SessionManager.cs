@@ -55,7 +55,18 @@ public sealed class SessionManager : IDisposable
 
     private HostSession Create(CreateSessionRequest req, string? resumedFrom, byte[]? initialOutput)
     {
-        var launch = ShellLauncher.Resolve(req.Shell, req.Cwd);
+        return Start(ShellLauncher.Resolve(req.Shell, req.Cwd), req, resumedFrom, initialOutput);
+    }
+
+    /// <summary>A PowerShell session that runs the .bat / .cmd <paramref name="file"/> (<see cref="BatchRun"/>) in its folder.</summary>
+    public HostSession RunBatch(string file, int? cols, int? rows)
+    {
+        file = BatchRun.Check(file);
+        return Start(BatchRun.Launch(file), new CreateSessionRequest { Title = Path.GetFileName(file), Cols = cols, Rows = rows }, null, null);
+    }
+
+    private HostSession Start(ShellLaunch launch, CreateSessionRequest req, string? resumedFrom, byte[]? initialOutput)
+    {
         int cols = req.Cols is > 0 ? SizePolicy.Clamp(req.Cols.Value) : DefaultCols;
         int rows = req.Rows is > 0 ? SizePolicy.Clamp(req.Rows.Value) : DefaultRows;
         var title = string.IsNullOrWhiteSpace(req.Title) ? launch.Shell : req.Title!;
