@@ -19,7 +19,7 @@ import java.io.File
  * Fingers for device checks of PC 화면 (adb `input` has only one): run with `-e drive 1` in a test app (`-PtestApp=...`)
  * paired with a RemoteTest dev host. Opens PC 화면 and does each line written to the app's `files/cmd`:
  * `tap n x y`, `hold x y ms`, `swipe n x y dx dy ms`, `pinch x y from to ms`, `drag x y dx dy ms`, `dragsecond x y`,
- * `double x y gapMs`, `clipsave` / `cliprestore` (the phone's clipboard around a check, never logged), `quit`. Never runs in the installed app: control starts by itself and would act on the user's PC.
+ * `double x y gapMs`, `wait ms`, `clipsave` / `cliprestore` (the phone's clipboard around a check, never logged), `quit`. Never runs in the installed app: control starts by itself and would act on the user's PC.
  */
 @RunWith(AndroidJUnit4::class)
 class ScreenTouchDriver {
@@ -64,6 +64,7 @@ class ScreenTouchDriver {
                 send(t, pointer(MotionEvent.ACTION_POINTER_DOWN, 1), two); SystemClock.sleep(60)
                 send(t, pointer(MotionEvent.ACTION_POINTER_UP, 1), two); send(t, MotionEvent.ACTION_UP, two.take(1))
             }
+            "wait" -> SystemClock.sleep(a[0].toLong())
             "clipsave" -> inst.runOnMainSync { saved = clipboard.primaryClip }
             "cliprestore" -> inst.runOnMainSync { saved?.let { clipboard.setPrimaryClip(it) } ?: clipboard.clearPrimaryClip() }
             else -> error("unknown")

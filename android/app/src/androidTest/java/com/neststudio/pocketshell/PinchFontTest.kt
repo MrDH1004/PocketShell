@@ -55,6 +55,6 @@ class PinchFontTest {
 
     private companion object {
         const val TAG = "PinchFontTest"
-        const val PKG = "com.neststudio.pocketshell"
+        val PKG: String = InstrumentationRegistry.getInstrumentation().targetContext.packageName
     }
 }
