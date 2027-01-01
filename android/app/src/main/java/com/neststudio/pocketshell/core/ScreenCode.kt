@@ -6,6 +6,20 @@ class CodeText(val text: String, val block: Boolean, val lang: String?) {
     val command: String by lazy { CommandText.clean(Commands.withoutPrompt(text)).text }
     val shell: Commands.Shell? by lazy { Commands.shellOf(CommandText.clean(text).text, block, lang) }
     internal val visible: String by lazy { CommandText.visible(text) }
+
+    /** Where each character of [visible] stands in [text]. */
+    internal val places: IntArray by lazy {
+        val out = IntArray(visible.length)
+        var n = 0
+        var i = 0
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            val len = Character.charCount(cp)
+            if (!CommandText.isSpace(cp) && !CommandText.invisible(cp)) for (k in 0 until len) out[n++] = i + k
+            i += len
+        }
+        out
+    }
 }
 
 /** The screen as cells with their colours, for finding code an AI CLI wrapped and indented. */
@@ -53,7 +67,7 @@ class ScreenRow(val cells: List<Cell>, val wrapped: Boolean) {
 enum class RowBreak { LINE, SPACE, NONE }
 
 /** One row of a wrapped text, between the columns [left] and [right] it may fill. */
-class WrapRow(val cells: List<ScreenRow.Cell>, val left: Int, val right: Int) {
+class WrapRow(val cells: List<ScreenRow.Cell>, val left: Int, val right: Int, private val wrapped: Boolean = false) {
     val start = cells.first().col
     val end = cells.last().end
     private val words: Pair<Int, Int> = run {
@@ -69,6 +83,8 @@ class WrapRow(val cells: List<ScreenRow.Cell>, val left: Int, val right: Int) {
      * only when it is longer than a whole row; [reflowed]: also when the line held little before it ([Reflow]).
      */
     fun to(next: WrapRow, slack: Int = 0, reflowed: Boolean = false): RowBreak {
+        // The terminal's own wrap; a row that starts with a blank is the program's.
+        if (wrapped && next.start == 0) return if (end + next.cells.first().width > right) RowBreak.NONE else RowBreak.SPACE
         if (end + 1 + next.words.first <= right - slack) return RowBreak.LINE
         val full = end + next.cells.first().width > right - slack
         val long = words.second + next.words.first > right - slack - next.start
@@ -168,7 +184,7 @@ object ScreenCode {
         val from = maxOf(0, row - REACH)
         val out = (from..minOf(rows.size - 1, row + REACH)).mapNotNull { i ->
             val used = rows[i].used.let { u -> if (u.isNotEmpty() && u[0].text in BARS && rows[i].cells.count { it.text == u[0].text } == 1) u.drop(1) else u }
-            if (used.isEmpty()) null else i to WrapRow(used, used[0].col, columns)
+            if (used.isEmpty()) null else i to WrapRow(used, used[0].col, columns, rows[i].wrapped)
         }
         return Region(out, from)
     }
@@ -178,6 +194,7 @@ object ScreenCode {
         val s = code.visible
         val a = g.char(left)
         val b = g.char(right)
+        if (s.isEmpty()) return null
         var i = g.text.indexOf(s, maxOf(0, b - s.length + 1))
         while (i in 0..a) {
             val range = g.glyph(i)..g.glyph(i + s.length - 1)
