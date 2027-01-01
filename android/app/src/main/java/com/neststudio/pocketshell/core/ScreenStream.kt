@@ -44,7 +44,7 @@ object ScreenProtocol {
 
     /**
      * `/ws/screen` query: the long side the phone wants (host clamps to 320..3840), the frame rate, the monitor. `fps` and `kbps`
-     * are fixed values for hosts before 0.2.240; newer ones follow the connection up to `maxfps` and `maxkbps`.
+     * are fixed values for hosts before 0.2.242; newer ones follow the connection up to `maxfps` and `maxkbps`.
      */
     fun query(q: ScreenQuality.Ask, monitor: Int = 0): String =
         "max=${q.maxSize}&fps=${q.fps}&kbps=${q.kbps}&ack=1&maxfps=${q.maxFps}&maxkbps=${q.maxKbps}" +
@@ -203,7 +203,7 @@ enum class ScreenQuality(val id: String) {
         val a = when {
             this == SHARP -> Ask(2560, 30, 8000, 60, 20_000)
             this == SAVING -> Ask(minOf(own, 1280), 15, 1000)
-            metered -> Ask(minOf(own, 1280), 15, 1000, 30, 2000)
+            metered -> Ask(minOf(own, 1280), 15, 1000) // no more than it always used there (7.5 MB a minute while moving)
             else -> Ask(own, 30, 3000, 60, 12_000)
         }
         return a.copy(maxSize = minOf(a.maxSize, decoderMax))
@@ -212,6 +212,29 @@ enum class ScreenQuality(val id: String) {
     companion object {
         fun of(id: String?) = entries.firstOrNull { it.id == id } ?: AUTO
     }
+}
+
+/** What the stream uses now, as MB a minute: the average of the last [WINDOW_MS] (thread-safe). */
+class StreamUse {
+    private val seen = ArrayDeque<Pair<Long, Int>>()
+    private var sum = 0L
+
+    @Synchronized fun add(bytes: Int, nowMs: Long) {
+        seen.addLast(nowMs to bytes)
+        sum += bytes
+        trim(nowMs)
+    }
+
+    @Synchronized fun mbPerMinute(nowMs: Long): Double {
+        trim(nowMs)
+        return sum / 1_000_000.0 * 60_000 / WINDOW_MS
+    }
+
+    private fun trim(nowMs: Long) {
+        while (seen.isNotEmpty() && seen.first().first <= nowMs - WINDOW_MS) sum -= seen.removeFirst().second
+    }
+
+    companion object { const val WINDOW_MS = 5_000L }
 }
 
 /** H.264 Annex-B helpers (start codes 00 00 01 / 00 00 00 01). */

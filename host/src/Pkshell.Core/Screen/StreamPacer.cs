@@ -10,7 +10,7 @@ public sealed class StreamPacer
 {
     public const int MinBitrate = 300_000;
     /// <summary>What may wait on the way besides what the distance itself needs.</summary>
-    private const double SlackMs = 60;
+    private const double SlackMs = 60, SlowMs = 10_000;
     private const double QueueHighMs = 60, QueueLowMs = 30;
     /// <summary>No answer for this long: count what was sent as lost, so a phone that stops answering still gets a picture now and then.</summary>
     private const double LostMs = 3000;
@@ -32,7 +32,7 @@ public sealed class StreamPacer
     private readonly int _max;
     private double _rate;
     private long _bytes;
-    private double _changed, _slowUntil;
+    private double _changed, _slowUntil, _slowFor = SlowMs;
     private long _sentSince;
     private int _fps = 30;
 
@@ -65,7 +65,12 @@ public sealed class StreamPacer
     {
         lock (_gate)
         {
-            if (waiting > 3) _slowUntil = now + 10_000;
+            if (waiting > 3)
+            {
+                // Behind again soon after the last try at 60: this phone cannot do it, so the next try comes later each time.
+                if (now >= _slowUntil) _slowFor = _slowUntil > 0 && now - _slowUntil < 30_000 ? Math.Min(_slowFor * 2, 600_000) : SlowMs;
+                _slowUntil = now + _slowFor;
+            }
             double trip = -1, sentAt = 0;
             int bytes = 0, last = 0;
             bool alone = false;

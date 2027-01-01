@@ -844,7 +844,7 @@
     <string name="screen_fit_fill">화면 채우기</string>
     <string name="screen_fit_actual">실제 크기 (100%)</string>
     <string name="screen_quality">화질: %1$s · %2$d×%3$d</string>
-    <string name="screen_quality_title">화질</string>
+    <string name="screen_quality_use">화질 · 지금 %1$.1f MB/분</string>
     <string name="screen_quality_auto">자동</string>
     <string name="screen_quality_sharp">선명</string>
     <string name="screen_quality_saving">데이터 절약</string>

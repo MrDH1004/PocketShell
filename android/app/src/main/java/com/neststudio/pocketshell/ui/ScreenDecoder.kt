@@ -3,8 +3,10 @@ package com.neststudio.pocketshell.ui
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
+import com.neststudio.pocketshell.BuildConfig
 import com.neststudio.pocketshell.core.AnnexB
 import com.neststudio.pocketshell.core.FrameDropQueue
 import com.neststudio.pocketshell.core.ScreenProtocol
@@ -42,8 +44,29 @@ class ScreenDecoder(
 
     /** Returns how many frames wait for the decoder. */
     fun offer(header: ScreenProtocol.FrameHeader, message: ByteArray): Int {
-        if (queue.offer(Item(header, message), header.key) == FrameDropQueue.Offer.DROPPED_NEED_KEY) requestKeyFrame()
-        return queue.size
+        val r = queue.offer(Item(header, message), header.key)
+        if (r == FrameDropQueue.Offer.DROPPED_NEED_KEY) requestKeyFrame()
+        val waiting = queue.size
+        if (BuildConfig.DEBUG) stats(r != FrameDropQueue.Offer.QUEUED, waiting)
+        return waiting
+    }
+
+    // Debug builds log what came in and went out every 5 s.
+    private var statsAt = 0L
+    private var came = 0
+    private var dropped = 0
+    private var mostWaiting = 0
+    @Volatile private var drawn = 0
+
+    private fun stats(drop: Boolean, waiting: Int) {
+        came++
+        if (drop) dropped++
+        mostWaiting = maxOf(mostWaiting, waiting)
+        val now = SystemClock.elapsedRealtime()
+        if (now - statsAt < 5000) return
+        if (statsAt > 0) Log.i(TAG, "stats ${now - statsAt} ms: came $came drawn $drawn dropped $dropped waiting $mostWaiting")
+        statsAt = now
+        came = 0; drawn = 0; dropped = 0; mostWaiting = 0
     }
 
     /** Stops the thread and releases the codec (before the surface goes away). */
@@ -143,6 +166,7 @@ class ScreenDecoder(
                 val idx = c.dequeueOutputBuffer(info, 0)
                 if (idx >= 0) {
                     c.releaseOutputBuffer(idx, true)
+                    drawn++
                     failures = 0
                     if (!shown) {
                         shown = true

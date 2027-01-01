@@ -58,6 +58,7 @@ import com.neststudio.pocketshell.core.RemoteOut
 import com.neststudio.pocketshell.core.RemoteViewport
 import com.neststudio.pocketshell.core.ScreenProtocol
 import com.neststudio.pocketshell.core.ScreenQuality
+import com.neststudio.pocketshell.core.StreamUse
 import com.neststudio.pocketshell.core.TapSnap
 import com.neststudio.pocketshell.core.TypingZoom
 import com.neststudio.pocketshell.core.WheelAccumulator
@@ -67,6 +68,7 @@ import com.neststudio.pocketshell.net.ScreenRefusedException
 import com.neststudio.pocketshell.net.ScreenSocket
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
@@ -92,6 +94,7 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
     private var surface: Surface? = null
     private var socket: ScreenSocket? = null
     private var decoder: ScreenDecoder? = null
+    private val use = StreamUse()
     private var connectJob: Job? = null
     private var resumedNow = false
     /** Bumped on every start/stop: callbacks of an older connection are ignored. */
@@ -912,8 +915,9 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
 
     private fun pickQuality() {
         val all = ScreenQuality.entries
-        AlertDialog.Builder(this)
-            .setTitle(R.string.screen_quality_title)
+        fun title() = getString(R.string.screen_quality_use, use.mbPerMinute(SystemClock.elapsedRealtime()))
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(title())
             .setSingleChoiceItems(all.map { getString(qualityName(it)) }.toTypedArray(), all.indexOf(prefs.screenQuality)) { dialog, which ->
                 dialog.dismiss()
                 if (prefs.screenQuality == all[which]) return@setSingleChoiceItems
@@ -922,6 +926,12 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
                 start()
             }
             .show()
+        lifecycleScope.launch {
+            while (dialog.isShowing) {
+                delay(1000)
+                dialog.setTitle(title())
+            }
+        }
     }
 
     private fun pickFit() {
@@ -1052,8 +1062,10 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
             onError = { msg -> runOnUiThread { if (gen == generation) failed(getString(R.string.screen_decoder_failed), msg) } },
         )
         val listener = object : ScreenSocket.Listener {
-            override fun onFrame(header: ScreenProtocol.FrameHeader, message: ByteArray): Int =
-                if (gen == generation) decoder?.offer(header, message) ?: 0 else 0
+            override fun onFrame(header: ScreenProtocol.FrameHeader, message: ByteArray): Int {
+                use.add(message.size, SystemClock.elapsedRealtime())
+                return if (gen == generation) decoder?.offer(header, message) ?: 0 else 0
+            }
 
             override fun onControl(control: ScreenProtocol.Control) = runOnUiThread { if (gen == generation) handle(control) }
 

@@ -98,6 +98,27 @@ public sealed class StreamPacerTests(ITestOutputHelper log)
     }
 
     [Fact]
+    public void APhoneThatCannotDo60IsAskedLessAndLess()
+    {
+        var l = new Link(200_000, 4).Ping();
+        l.Move(6000);
+        int tries = 0, fps = 60;
+        for (double end = l.Now + 600_000; l.Now < end; )
+        {
+            l.Move(500);
+            int f = l.Pacer.Fps(l.Now);
+            if (f == 60)
+            {
+                if (fps == 30) tries++;
+                l.Pacer.Sent(1 << 30, 100, l.Now);
+                l.Pacer.Acked(1 << 30, 5, l.Now); // it falls behind every time
+            }
+            fps = f;
+        }
+        Assert.InRange(tries, 2, 7); // every 10 s it would be 57
+    }
+
+    [Fact]
     public void GoesDownAtOnceAndUpSlowly()
     {
         var l = new Link(10_000, 40);

@@ -4,6 +4,7 @@ import com.neststudio.pocketshell.core.ImeBridge
 import com.neststudio.pocketshell.core.RemoteKeys
 import com.neststudio.pocketshell.core.ScreenProtocol
 import com.neststudio.pocketshell.core.ScreenQuality
+import com.neststudio.pocketshell.core.StreamUse
 import com.neststudio.pocketshell.core.WheelAccumulator
 import org.json.JSONArray
 import org.json.JSONObject
@@ -320,6 +321,14 @@ class RemoteControlTest {
     }
 
     @Test
+    fun useIsTheAverageOfTheLastSeconds() {
+        val u = StreamUse()
+        for (i in 0 until 100) u.add(10_000, 1000L + i * 100) // 100 KB a second
+        assertEquals(6.0, u.mbPerMinute(10_900), 0.2)
+        assertEquals(0.0, u.mbPerMinute(20_000), 0.0)
+    }
+
+    @Test
     fun screenUrlAsksForTheMonitorOnlyWhenNotTheFirst() {
         val q = ScreenQuality.Ask(1920, 30, 3000)
         assertEquals("max=1920&fps=30&kbps=3000&ack=1&maxfps=30&maxkbps=3000", ScreenProtocol.query(q))
@@ -329,7 +338,12 @@ class RemoteControlTest {
     @Test
     fun qualityFollowsTheChoiceTheNetworkAndTheDecoder() {
         assertEquals(ScreenQuality.Ask(1920, 30, 3000, 60, 12_000), ScreenQuality.AUTO.ask(2340, 2560, metered = false))
-        assertEquals(ScreenQuality.Ask(1280, 15, 1000, 30, 2000), ScreenQuality.AUTO.ask(2340, 2560, metered = true))
+        assertEquals(ScreenQuality.Ask(1280, 15, 1000), ScreenQuality.AUTO.ask(2340, 2560, metered = true))
+        // Mobile data: at most 7.5 MB a minute while the picture moves, whatever the phone and the connection could do.
+        for (side in listOf(1280, 1920, 2340, 3200)) {
+            val a = ScreenQuality.AUTO.ask(side, 3840, metered = true)
+            assertTrue(a.maxKbps <= 1000 && a.kbps <= 1000 && a.maxFps <= 15 && a.maxSize <= 1280)
+        }
         assertEquals(ScreenQuality.Ask(1280, 15, 1000), ScreenQuality.SAVING.ask(2340, 2560, metered = false))
         assertEquals(ScreenQuality.Ask(1920, 30, 8000, 60, 20_000), ScreenQuality.SHARP.ask(2340, 1920, metered = true)) // chosen on purpose
         assertEquals(ScreenQuality.AUTO, ScreenQuality.of("gone"))
