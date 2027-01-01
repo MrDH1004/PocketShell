@@ -299,6 +299,9 @@ public sealed class ScreenStreamer : IDisposable
         var output = new List<EncodedFrame>();
         long freq = Stopwatch.Frequency, interval = freq / options.Fps, refresh = freq; // re-send the picture at least once a second
         long start = Stopwatch.GetTimestamp(), next = start, lastEncode = long.MinValue / 2;
+#if REMOTE_TEST
+        Log.Info($"screen: clock {start / (double)freq:F6}"); // capture times + this = QueryPerformanceCounter seconds
+#endif
         long lastGdi = long.MinValue / 2, lastWake = long.MinValue / 2;
         bool dirty = false, key = true, gdiWarned = false, delivered = false;
         long lastCursor = long.MinValue / 2;

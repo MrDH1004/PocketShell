@@ -171,23 +171,97 @@ internal sealed class RemoteTest : IInputSink, IRemoteClipboard, ISyntheticDeskt
         return (Math.Min(f.R.Right - 10, f.R.X + 12 + lines[^1].Sum(c => c < 0x1100 ? 16 : 30)), f.R.Y + 10 + 42 * (lines.Length - 1));
     }
 
+    // ---- Moving pictures for measurements: clipboard text "scene:scroll" (a page of text, 1200 px/s), "scene:burst" (1 s of
+    // that, then 2 s still), "scene:video" (everything changes), "scene:still" (back to the desktop).
+    private const int PageHeight = 7200;
+    private string _scene = "still";
+    private long _sceneStart;
+    private uint[]? _page;
+
+    private int SceneTick()
+    {
+        if (_scene == "still") return 0;
+        long ms = (long)System.Diagnostics.Stopwatch.GetElapsedTime(_sceneStart).TotalMilliseconds;
+        if (_scene == "burst") ms = ms / 3000 * 1000 + Math.Min(ms % 3000, 1000);
+        return (int)(ms * 60 / 1000);
+    }
+
+    private void StartScene(string name)
+    {
+        lock (_gate)
+        {
+            if (name is not "still" && _page == null)
+            {
+                _page = new uint[2560 * PageHeight];
+                var pin = GCHandle.Alloc(_page, GCHandleType.Pinned);
+                try
+                {
+                    using var bmp = new Bitmap(2560, PageHeight, 2560 * 4, System.Drawing.Imaging.PixelFormat.Format32bppRgb, pin.AddrOfPinnedObject());
+                    using var g = Graphics.FromImage(bmp);
+                    g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+                    g.Clear(Color.White);
+                    using var font = new Font("Malgun Gothic", 20, GraphicsUnit.Pixel);
+                    var rnd = new Random(7);
+                    for (int y = 0; y < PageHeight; y += 30)
+                        for (int x = 40; x < 2400; x += 420)
+                            g.DrawString($"{y / 30 + 1:000} {(char)('가' + rnd.Next(11000))}{(char)('가' + rnd.Next(11000))} line {rnd.Next(100000)} value {rnd.Next(1000)}", font, Brushes.Black, x, y);
+                }
+                finally { pin.Free(); }
+            }
+            _scene = name;
+            _sceneStart = System.Diagnostics.Stopwatch.GetTimestamp();
+            _version++;
+            Monitor.PulseAll(_gate);
+        }
+    }
+
+    private void RenderScene(uint[] pixels)
+    {
+        int w = 2560, h = 1440, t = SceneTick();
+        if (_scene == "video")
+        {
+            System.Threading.Tasks.Parallel.For(0, h, y =>
+            {
+                int src = (y * 3 + t * 9) % PageHeight * w;
+                for (int x = 0; x < w; x++)
+                {
+                    uint wave = (uint)(128 + 90 * MathF.Sin((x + t * 11) * 0.008f) * MathF.Cos((y - t * 7) * 0.011f));
+                    pixels[y * w + x] = wave << 16 | (wave + (uint)(x >> 5)) % 256 << 8 | (uint)((y + t * 5) >> 3) & 255 | (_page![src + x] & 0x00303030);
+                }
+            });
+            return;
+        }
+        int off = t * 20 % PageHeight, first = Math.Min(h, PageHeight - off);
+        Array.Copy(_page!, off * w, pixels, 0, first * w);
+        if (first < h) Array.Copy(_page!, 0, pixels, first * w, (h - first) * w);
+    }
+
     // ---- IRemoteClipboard
     public (string Text, string? Error) Get() { lock (_gate) { Record("clipboard read"); return (_clip, null); } }
-    public string? Set(string text) { lock (_gate) { _clip = text; Record($"clipboard set ({text.Length})"); return null; } }
+    public string? Set(string text) { if (text.StartsWith("scene:", StringComparison.Ordinal)) { StartScene(text[6..]); return null; } lock (_gate) { _clip = text; Record($"clipboard set ({text.Length})"); return null; } }
 
     // ---- ISyntheticDesktop
     public IReadOnlyList<MonitorInfo> Monitors { get; } =
         [new(0, "TEST1", 0, 0, 2560, 1440, true, 1), new(1, "TEST2", -1920, 200, 1920, 1080, false, 1)];
-    public long Version { get { lock (_gate) return _version; } }
+    public long Version { get { lock (_gate) return _version + ((long)SceneTick() << 20); } }
     public bool WaitForChange(long seen, int timeoutMs)
     {
-        lock (_gate) return _version != seen || timeoutMs > 0 && Monitor.Wait(_gate, timeoutMs) && _version != seen;
+        if (_scene == "still")
+            lock (_gate) return Version != seen || timeoutMs > 0 && Monitor.Wait(_gate, timeoutMs) && Version != seen;
+        long end = Environment.TickCount64 + timeoutMs;
+        while (Version == seen)
+        {
+            if (Environment.TickCount64 >= end) return false;
+            Thread.Sleep(1);
+        }
+        return true;
     }
     public bool Secure => Environment.TickCount64 < _secureUntil || Saver.On || Environment.TickCount64 < Saver.SecureUntil;
     public (int X, int Y) Pointer { get { lock (_gate) return _pointer; } }
 
     public void Render(int monitor, uint[] pixels)
     {
+        if (_scene != "still" && monitor == 0) { RenderScene(pixels); return; }
         var m = Monitors[monitor];
         var pin = GCHandle.Alloc(pixels, GCHandleType.Pinned);
         try
