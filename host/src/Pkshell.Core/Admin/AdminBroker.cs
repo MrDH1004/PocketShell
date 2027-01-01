@@ -22,6 +22,15 @@ public sealed class AdminBroker
     public const int MaxSessions = 4;
     private const int MaxRequestBytes = 16 * 1024, MaxInputBytes = 1024 * 1024;
 
+    private int _refusals;
+
+    /// <summary>Any program of the user can ask: a flood of refusals must not push the record of opened sessions out of the log.</summary>
+    private void Refused(string what)
+    {
+        int n = Interlocked.Increment(ref _refusals);
+        if (n <= 100) Log.Warn(what + (n == 100 ? " (further refusals of this run are not logged)" : ""));
+    }
+
     public sealed class Limits
     {
         /// <summary>No typing and no output for this long closes a session.</summary>
@@ -120,7 +129,7 @@ public sealed class AdminBroker
                 // Only a hint (a program of the same user can take over psh.exe itself); what counts is the signature.
                 if (_config.HostExe.Length > 0 && AdminPipe.ClientImage(conn) is { } image && !string.Equals(image, _config.HostExe, StringComparison.OrdinalIgnoreCase))
                 {
-                    Log.Warn($"refused a connection from {image}");
+                    Refused($"refused a connection from {image}");
                     return;
                 }
                 (byte Type, byte[] Payload)? first;
@@ -169,14 +178,14 @@ public sealed class AdminBroker
         var dev = _gate.Check(r, out var error);
         if (dev == null)
         {
-            Log.Warn($"refused to open for {NameOf(r.Device)}: {error}");
+            Refused($"refused to open for {NameOf(r.Device)}: {error}");
             Refuse(conn, error);
             return;
         }
         var launch = AdminShells.Resolve(r.Shell, r.Cwd, out error, out var detail);
         if (launch == null)
         {
-            Log.Warn($"refused to open for {NameOf(r.Device)}: {error}");
+            Refused($"refused to open for {NameOf(r.Device)}: {error}");
             Refuse(conn, error, detail);
             return;
         }
@@ -186,7 +195,7 @@ public sealed class AdminBroker
         {
             if (_sessions.Count >= MaxSessions)
             {
-                Log.Warn($"refused to open for {NameOf(r.Device)}: {MaxSessions} sessions are open");
+                Refused($"refused to open for {NameOf(r.Device)}: {MaxSessions} sessions are open");
                 Refuse(conn, AdminErrors.Limit);
                 return;
             }
@@ -220,7 +229,7 @@ public sealed class AdminBroker
         var dev = _gate.Check(r, out var error);
         if (dev == null)
         {
-            Log.Warn($"refused to attach for {NameOf(r.Device)}: {error}");
+            Refused($"refused to attach for {NameOf(r.Device)}: {error}");
             Refuse(conn, error);
             return;
         }

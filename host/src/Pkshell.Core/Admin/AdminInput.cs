@@ -6,7 +6,7 @@ namespace Pkshell.Core.Admin;
 /// <summary>
 /// Input frames of an admin session: epoch (uint32 BE), sequence (uint32 BE), HMAC-SHA256 over "I" + both + data, data.
 /// Every connection of the phone starts a new, higher epoch at sequence 0; within one each number follows the last. So the
-/// host in between cannot make, change, repeat, reorder or leave out input (only cut the connection).
+/// host in between cannot make, change, repeat or reorder input. Cutting the connection can lose the end of what was typed on it.
 /// </summary>
 public static class AdminInput
 {

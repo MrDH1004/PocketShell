@@ -58,11 +58,19 @@ namespace Pkshell.Admin
         private static AdminConfig? Installed()
         {
             if (_place.Secure && AdminAcl.FolderProblem(_place.Dir) is { } why) throw new InvalidOperationException("folder check: " + why);
-            Log.InitFileAt(_place.LogFile);
+            OpenLog();
             var c = _place.Config();
             if (c == null || !string.Equals(c.UserSid, _place.UserSid, StringComparison.Ordinal)) return null;
             // Started as the installed program, not as a copy elsewhere.
             return string.Equals(Environment.ProcessPath, _place.Exe, StringComparison.OrdinalIgnoreCase) ? c : null;
+        }
+
+        private static void OpenLog()
+        {
+            // One older file is kept, so that the record of who opened what is not gone at once.
+            try { if (new FileInfo(_place.LogFile) is { Exists: true, Length: > 200 * 1024 }) File.Move(_place.LogFile, _place.LogFile + ".1", true); }
+            catch (IOException) { }
+            Log.InitFileAt(_place.LogFile);
         }
 
         private static int Broker()
@@ -81,13 +89,15 @@ namespace Pkshell.Admin
             if (hostExe.Length > 400 || !Path.IsPathFullyQualified(hostExe) || hostExe.Any(c => char.IsControl(c) || c == '"')) return AdminSetup.BadArguments;
             var self = Environment.ProcessPath ?? "";
             if (!string.Equals(Path.GetDirectoryName(self), _place.Dir, StringComparison.OrdinalIgnoreCase)) return AdminSetup.BadArguments;
-            if (_place.Config() is { } old && !string.Equals(old.UserSid, userSid, StringComparison.Ordinal)) return AdminSetup.OtherUserInstalled;
+            var old = _place.Config();
+            if (old != null && !string.Equals(old.UserSid, userSid, StringComparison.Ordinal)) return AdminSetup.OtherUserInstalled;
 
             if (_place.Secure) AdminAcl.Protect(_place.Dir);
-            Log.InitFileAt(_place.LogFile);
+            OpenLog();
             try
             {
                 StopBroker();
+                if (old == null) File.Delete(_place.DevicesFile); // left by a setup that failed: maybe another user's phones
                 if (!string.Equals(self, _place.Exe, StringComparison.OrdinalIgnoreCase))
                 {
                     Retry(() => File.Delete(_place.Exe));

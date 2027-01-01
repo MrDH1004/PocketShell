@@ -14,7 +14,8 @@ namespace Pkshell.Core.Admin;
 /// </summary>
 public static class AdminProtocol
 {
-    /// <summary>Wire protocol of the broker. A change that old brokers cannot serve raises it (one more UAC approval at the PC).</summary>
+    /// <summary>Wire protocol of the broker. A change that old brokers cannot serve raises it (one more UAC approval at the PC), and so
+    /// does a security fix in the broker, together with <see cref="MinVersion"/>: updates never replace the installed one.</summary>
     public const int Version = 1;
     /// <summary>Oldest installed broker this host works with.</summary>
     public const int MinVersion = 1;

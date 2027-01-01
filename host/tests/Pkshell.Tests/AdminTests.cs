@@ -404,14 +404,15 @@ public class AdminSetupTests
     [Fact]
     public void InstallCopiesThenRunsTheCopy()
     {
-        var a = AdminSetup.InstallArguments(Place, @"C:\Users\a & b\PocketShell\psh-admin.exe", @"C:\x\psh.exe")!;
+        var a = AdminSetup.InstallArguments(Place, @"C:\Users\a & b\PocketShell\psh-admin.exe", @"C:\x\psh.exe", new string('A', 64))!;
         Assert.StartsWith("/D /E:ON /V:OFF /S /C \"", a);
-        Assert.Contains("copy /b /y \"C:\\Users\\a & b\\PocketShell\\psh-admin.exe\" \"C:\\Program Files\\PocketShellAdmin\\psh-admin-setup.exe\" >nul && \"C:\\Program Files\\PocketShellAdmin\\psh-admin-setup.exe\" install S-1-5-21-1-2-3-1001 ", a);
+        Assert.Contains("copy /b /y \"C:\\Users\\a & b\\PocketShell\\psh-admin.exe\" \"C:\\Program Files\\PocketShellAdmin\\psh-admin-setup.exe\" >nul && ", a);
+        Assert.Contains($" /i /x {new string('A', 64)} >nul && \"C:\\Program Files\\PocketShellAdmin\\psh-admin-setup.exe\" install S-1-5-21-1-2-3-1001 ", a);
     }
 
     [Theory]
     [InlineData(@"C:\%TEMP%\psh-admin.exe")] [InlineData("C:\\a\" & calc & \"\\psh-admin.exe")] [InlineData(@"\\srv\x\psh-admin.exe")] [InlineData("psh-admin.exe")]
-    public void RefusesPathsCmdWouldReadDifferently(string source) => Assert.Null(AdminSetup.InstallArguments(Place, source, @"C:\x\psh.exe"));
+    public void RefusesPathsCmdWouldReadDifferently(string source) => Assert.Null(AdminSetup.InstallArguments(Place, source, @"C:\x\psh.exe", new string('A', 64)));
 
     /// <summary>The same commands for real, without elevation, in a folder of the test: a stand-in program gets the arguments.</summary>
     [Fact]
@@ -423,7 +424,10 @@ public class AdminSetupTests
             var place = Place with { Dir = Path.Combine(root, "Admin dir") };
             var src = Path.Combine(root, "source & co.exe");
             File.Copy(Path.Combine(Environment.SystemDirectory, "find.exe"), src); // exits 2 for these arguments
-            Assert.Equal(2, Run(AdminSetup.InstallArguments(place, src, @"C:\x\psh.exe")!));
+            var sha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(src)));
+            Assert.Equal(1, Run(AdminSetup.InstallArguments(place, src, @"C:\x\psh.exe", new string('0', 64))!)); // another file: does not run
+            Assert.Null(AdminSetup.InstallArguments(place, src, @"C:\x\psh.exe", "0 & calc"));
+            Assert.Equal(2, Run(AdminSetup.InstallArguments(place, src, @"C:\x\psh.exe", sha)!));
             Assert.Equal(new FileInfo(src).Length, new FileInfo(Path.Combine(place.Dir, "psh-admin-setup.exe")).Length);
             File.Copy(Path.Combine(Environment.SystemDirectory, "whoami.exe"), place.Exe);
             Assert.NotEqual(0, Run(AdminSetup.UninstallArguments(place)!)); // failed: everything stays

@@ -16,18 +16,23 @@ public static class AdminSetup
     // /D no AutoRun, /E:ON /V:OFF fixed (the defaults come from the registry, also the user's part), /S strips only the outer quotes.
     private static string CmdLine(string commands) => $"/D /E:ON /V:OFF /S /C \"{commands}\"";
 
-    /// <summary>cmd arguments that copy <paramref name="source"/> to the admin folder and run its setup. Null when a path cannot be quoted safely.</summary>
-    public static string? InstallArguments(AdminPlace place, string source, string hostExe)
+    /// <summary>
+    /// cmd arguments that copy <paramref name="source"/> to the admin folder and run its setup if the copy has the SHA-256
+    /// <paramref name="sha256"/> (checked there, where no program of the user can change it any more). Null when a path cannot be quoted safely.
+    /// </summary>
+    public static string? InstallArguments(AdminPlace place, string source, string hostExe, string sha256)
     {
-        if (!Quotable(source) || !Quotable(place.Dir)) return null;
+        if (sha256.Length != 64 || !sha256.All(char.IsAsciiHexDigit) || !Quotable(source) || !Quotable(place.Dir)) return null;
         var setup = Path.Combine(place.Dir, SetupName);
-        return CmdLine($"(if not exist \"{place.Dir}\\\" mkdir \"{place.Dir}\") & copy /b /y \"{source}\" \"{setup}\" >nul && \"{setup}\" install {place.UserSid} {Base64(hostExe)}");
+        return CmdLine($"(if not exist \"{place.Dir}\\\" mkdir \"{place.Dir}\") & copy /b /y \"{source}\" \"{setup}\" >nul && \"{Tool("certutil.exe")}\" -hashfile \"{setup}\" SHA256 | \"{Tool("findstr.exe")}\" /i /x {sha256} >nul && \"{setup}\" install {place.UserSid} {Base64(hostExe)}");
     }
 
     public static string? UninstallArguments(AdminPlace place) =>
         Quotable(place.Dir) ? CmdLine($"\"{place.Exe}\" uninstall && rd /s /q \"{place.Dir}\"") : null;
 
     public static string ApproveArguments(string deviceId, string key, string name) => $"approve {deviceId} {key} {Base64(name)}";
+
+    private static string Tool(string name) => Path.Combine(Environment.SystemDirectory, name);
 
     private static string Base64(string s) => Convert.ToBase64String(Encoding.UTF8.GetBytes(s));
 

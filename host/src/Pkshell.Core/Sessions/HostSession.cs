@@ -38,7 +38,7 @@ public sealed class HostSession : IDisposable
         Id = meta.Id;
         AdminDevice = meta.AdminDevice;
         _meta = meta;
-        _scrollback = new ScrollbackFile(Path.Combine(dir, "output.vt"));
+        _scrollback = new ScrollbackFile(meta.AdminDevice != null ? null : Path.Combine(dir, "output.vt"));
         Hub = new OutputHub(_scrollback);
     }
 

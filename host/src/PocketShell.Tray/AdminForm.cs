@@ -190,7 +190,7 @@ internal sealed class AdminForm : Form
                 Tell("설치 파일이 이 버전의 것이 아니라서 켜지 않았습니다. PocketShell을 다시 설치하세요.", MessageBoxIcon.Error);
                 return;
             }
-            var args = AdminSetup.InstallArguments(_place, source, _cliPath);
+            var args = AdminSetup.InstallArguments(_place, source, _cliPath, want);
             if (args == null)
             {
                 Tell("설치 폴더 이름에 쓸 수 없는 글자(%)가 있어 켤 수 없습니다.", MessageBoxIcon.Error);

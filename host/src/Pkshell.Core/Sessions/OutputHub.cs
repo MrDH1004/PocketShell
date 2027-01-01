@@ -3,24 +3,32 @@ using System.Threading.Channels;
 
 namespace Pkshell.Core.Sessions;
 
-/// <summary>Append-only output log (output.vt) with front trimming at a newline boundary.</summary>
+/// <summary>
+/// Append-only output log (output.vt) with front trimming at a newline boundary. Without a path it is kept in memory only
+/// (admin terminals: what an administrator saw must not be readable from a file).
+/// </summary>
 public sealed class ScrollbackFile : IDisposable
 {
     public const long DefaultMaxBytes = 8L * 1024 * 1024;
     public const long DefaultKeepBytes = 4L * 1024 * 1024;
 
-    private readonly FileStream _fs;
+    private readonly Stream _fs;
     private readonly long _max;
     private readonly long _keep;
 
-    public string Path { get; }
+    public string? Path { get; }
     public long Length => _fs.Length;
 
-    public ScrollbackFile(string path, long maxBytes = DefaultMaxBytes, long keepBytes = DefaultKeepBytes)
+    public ScrollbackFile(string? path, long maxBytes = DefaultMaxBytes, long keepBytes = DefaultKeepBytes)
     {
         Path = path;
         _max = maxBytes;
         _keep = keepBytes;
+        if (path == null)
+        {
+            _fs = new MemoryStream();
+            return;
+        }
         Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
         _fs = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read, 1, FileOptions.None);
         _fs.Seek(0, SeekOrigin.End);
@@ -35,13 +43,14 @@ public sealed class ScrollbackFile : IDisposable
 
     public byte[] ReadAll()
     {
+        if (_fs is not FileStream file) return ((MemoryStream)_fs).ToArray();
         _fs.Flush();
         var len = _fs.Length;
         var buf = new byte[len];
         int read = 0;
         while (read < len)
         {
-            int n = RandomAccess.Read(_fs.SafeFileHandle, buf.AsSpan(read), read);
+            int n = RandomAccess.Read(file.SafeFileHandle, buf.AsSpan(read), read);
             if (n <= 0) break;
             read += n;
         }
