@@ -9,20 +9,23 @@ namespace Pkshell.Core.Screen;
 
 /// <summary>What a viewer asks for; the stream follows the most recent viewer's choice.</summary>
 public sealed record ScreenOptions(int Monitor = 0, int MaxSize = ScreenProtocol.DefaultMaxSize, int Fps = ScreenProtocol.DefaultFps,
-    int Bitrate = ScreenProtocol.DefaultBitrate, bool AllowHardware = true)
+    int Bitrate = ScreenProtocol.DefaultBitrate, bool AllowHardware = true, bool Adaptive = false)
 {
     public ScreenOptions Clamped() => this with
     {
         Monitor = Math.Clamp(Monitor, 0, 15),
         MaxSize = Math.Clamp(MaxSize, ScreenProtocol.MinMaxSize, ScreenProtocol.MaxMaxSize),
-        Fps = Math.Clamp(Fps, 5, 30),
-        Bitrate = Math.Clamp(Bitrate, 500_000, 8_000_000),
+        Fps = Math.Clamp(Fps, 5, Adaptive ? 60 : 30),
+        Bitrate = Math.Clamp(Bitrate, 500_000, Adaptive ? 20_000_000 : 8_000_000),
     };
 }
 
-public sealed class ScreenViewer
+public sealed class ScreenViewer(StreamPacer? pacer = null)
 {
-    public ScreenFrameQueue Queue { get; } = new();
+    /// <summary>A paced viewer's queue is kept short by not encoding; dropping a frame there would cost it a key frame.</summary>
+    public ScreenFrameQueue Queue { get; } = new(pacer == null ? 3 : 60);
+    /// <summary>Set when the phone acknowledges frames (<see cref="ScreenOptions.Adaptive"/>).</summary>
+    public StreamPacer? Pacer { get; } = pacer;
 }
 
 /// <summary>
@@ -96,11 +99,12 @@ public sealed class ScreenStreamer : IDisposable
 
     public ScreenViewer Join(ScreenOptions options)
     {
-        var v = new ScreenViewer();
+        options = options.Clamped();
+        var v = new ScreenViewer(options.Adaptive ? new StreamPacer(options.Bitrate, NowMs) : null);
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            _options = options.Clamped();
+            _options = options;
             if (_hello != null) v.Queue.Offer(ScreenPacket.Control(_hello));
             if (_state != null) v.Queue.Offer(ScreenPacket.Control(_state));
             _viewers.Add(v);
@@ -149,6 +153,12 @@ public sealed class ScreenStreamer : IDisposable
             return true;
         }
     }
+
+    /// <summary>The clock of every <see cref="StreamPacer"/>.</summary>
+    public static double NowMs => Stopwatch.GetTimestamp() * 1000.0 / Stopwatch.Frequency;
+
+    /// <summary>The stream is fitted to the newest viewer (its options are the ones in use); null = fixed rate.</summary>
+    private StreamPacer? Pacer { get { lock (_gate) return _viewers.Count > 0 ? _viewers[^1].Pacer : null; } }
 
     private bool OptionsChanged(ScreenOptions current)
     {
@@ -266,7 +276,7 @@ public sealed class ScreenStreamer : IDisposable
     {
         using var cap = new DesktopCapture(options.Monitor, options.MaxSize);
         using var enc = H264Encoder.Create(cap.Device, cap.Context, cap.Width, cap.Height, options.Fps, options.Bitrate, options.AllowHardware,
-            Log.Warn);
+            Log.Warn, keySeconds: options.Adaptive ? 60 : 4);
         Encoder = $"{(enc.Hardware ? "hw" : "sw")}: {enc.Name}";
         Log.Info($"screen: started {cap.MonitorName} {cap.SourceWidth}x{cap.SourceHeight} -> {cap.Width}x{cap.Height} @{options.Fps} fps, "
                  + $"{options.Bitrate / 1000} kbps, encoder {Encoder}");
@@ -297,8 +307,10 @@ public sealed class ScreenStreamer : IDisposable
         SetState("live", null, null);
 
         var output = new List<EncodedFrame>();
-        long freq = Stopwatch.Frequency, interval = freq / options.Fps, refresh = freq; // re-send the picture at least once a second
-        long start = Stopwatch.GetTimestamp(), next = start, lastEncode = long.MinValue / 2;
+        long freq = Stopwatch.Frequency, interval = freq / options.Fps;
+        long start = Stopwatch.GetTimestamp(), lastEncode = long.MinValue / 2;
+        // After the last change the same picture goes out a few times more: each one is sharper, until nothing is left to add.
+        int settling = 0, bitrate = options.Bitrate;
 #if REMOTE_TEST
         Log.Info($"screen: clock {start / (double)freq:F6}"); // capture times + this = QueryPerformanceCounter seconds
 #endif
@@ -328,13 +340,14 @@ public sealed class ScreenStreamer : IDisposable
                 SetThreadExecutionState(EsDisplayRequired);
             }
             // While the encoder works on a frame, look often: the finished picture must not wait for the next desktop change.
-            int waitMs = (int)Math.Clamp((next - now) * 1000 / freq, 0, enc.InFlight > 0 ? 2 : 16);
-            if (cap.TryAcquire(waitMs)) dirty = true;
+            // A change goes out at once unless the last picture is less than one interval old.
+            long due = lastEncode + interval;
+            int most = enc.InFlight > 0 || dirty || settling > 0 ? 2 : 16;
+            if (cap.TryAcquire(now < due ? (int)Math.Min((due - now) * 1000 / freq, most) : most)) dirty = true;
             enc.Pump(output);
-            Dispatch(output, cap.Width, cap.Height);
+            settling = Settle(settling, Dispatch(output, cap.Width, cap.Height));
             now = Stopwatch.GetTimestamp();
-            if (now < next) continue;
-            next = now - next > interval ? now + interval : next + interval;
+            if (now < due) continue;
             if (Interlocked.Exchange(ref _keyRequested, 0) == 1) key = true;
             // A still screen sends no duplication frame: take the first picture with GDI.
             if (!cap.HasImage && now - start >= freq / 5 && now - lastGdi >= freq)
@@ -347,7 +360,18 @@ public sealed class ScreenStreamer : IDisposable
                     Log.Warn("screen: GDI read of the first picture failed (waiting for the first desktop update)");
                 }
             }
-            if (!cap.HasImage || !(dirty || key || now - lastEncode >= refresh)) continue;
+            var pacer = Pacer;
+            if (!cap.HasImage || !(dirty || key || settling > 0 || now - lastEncode >= (pacer == null ? freq : 5 * freq))) continue;
+            if (pacer != null)
+            {
+                double ms = NowMs;
+                int fps = Math.Min(options.Fps, enc.Hardware ? pacer.Fps(ms) : Math.Min(30, pacer.Fps(ms)));
+                interval = freq / fps;
+                // The encoder shares the bitrate out over the frame rate it was opened with.
+                int want = (int)Math.Min(100_000_000, (long)pacer.Bitrate * options.Fps / fps);
+                if (Math.Abs(want - bitrate) > bitrate / 20 && enc.SetBitrate(want)) bitrate = want;
+                if (!pacer.MaySend(ms)) continue;
+            }
             // The hardware encoder reads the NV12 texture later, on its own thread: never convert into a pool texture
             // it may still hold. An encoder that stops returning frames is recreated.
             if (enc.InFlight >= DesktopCapture.NvTexturePool - 2)
@@ -355,10 +379,12 @@ public sealed class ScreenStreamer : IDisposable
                 if (now - lastEncode > 3 * freq) throw new InvalidOperationException($"encoder stalled ({enc.InFlight} frames in flight)");
                 continue;
             }
+            if (!enc.Ready) continue;
             var nv12 = cap.ConvertToNv12();
             long ts100 = (now - start) * 10_000_000 / freq;
             if (enc.Encode(nv12, ts100, key, output))
             {
+                settling = dirty || key ? SettleFrames : Math.Max(0, settling - 1);
                 dirty = false;
                 key = false;
                 lastEncode = now;
@@ -369,12 +395,17 @@ public sealed class ScreenStreamer : IDisposable
                 delivered = true;
                 _failures = _unavailable = 0; // working again: the next failure backs off from the start
             }
-            Dispatch(output, cap.Width, cap.Height);
+            settling = Settle(settling, Dispatch(output, cap.Width, cap.Height));
         }
     }
 
+    private const int SettleFrames = 30, SettledBytes = 1500;
+
+    /// <summary>A repeated picture that added next to nothing was the last one needed.</summary>
+    private static int Settle(int settling, int bytes) => settling is > 0 and < SettleFrames - 1 && bytes is > 0 and < SettledBytes ? 0 : settling;
+
     /// <summary>The mouse pointer relative to the streamed monitor (0..1, 4 decimals); hidden when off it or not shown.</summary>
-    internal readonly record struct CursorSample(double X, double Y, bool Visible)
+    internal readonly record struct CursorSample(double X, double Y, bool Visible, string Shape = "")
     {
         [StructLayout(LayoutKind.Sequential)]
         private struct CursorInfo
@@ -387,16 +418,32 @@ public sealed class ScreenStreamer : IDisposable
         [DllImport("user32.dll")]
         private static extern bool GetCursorInfo(ref CursorInfo info);
 
+        [DllImport("user32.dll")]
+        private static extern IntPtr LoadCursorW(IntPtr instance, IntPtr name);
+
+        /// <summary>The system's own pointers have one handle for every program; anything else is shown as the arrow (empty).</summary>
+        private static readonly Dictionary<IntPtr, string> Shapes = SystemShapes();
+
+        private static Dictionary<IntPtr, string> SystemShapes()
+        {
+            var d = new Dictionary<IntPtr, string>();
+            // winuser.h: IDC_IBEAM, IDC_HAND, IDC_SIZEWE, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZENESW
+            foreach (var (id, shape) in new[] { (32513, "text"), (32649, "hand"), (32644, "ew"), (32645, "ns"), (32642, "nwse"), (32643, "nesw") })
+                if (LoadCursorW(IntPtr.Zero, id) is var h && h != IntPtr.Zero) d[h] = shape;
+            return d;
+        }
+
         /// <summary>Physical pixels: the capture thread is per-monitor DPI aware.</summary>
         public static CursorSample Read(MonitorInfo m)
         {
 #if REMOTE_TEST
             var (sx, sy) = SyntheticDesktop.Current.Pointer;
-            return Relative(m, sx, sy, true);
+            return Relative(m, sx, sy, true) with { Shape = SyntheticDesktop.Current.PointerShape };
 #else
             var ci = new CursorInfo { Size = (uint)Marshal.SizeOf<CursorInfo>() };
             if (!GetCursorInfo(ref ci)) return new CursorSample(0, 0, false);
-            return Relative(m, ci.X, ci.Y, (ci.Flags & 1) != 0); // CURSOR_SHOWING
+            var at = Relative(m, ci.X, ci.Y, (ci.Flags & 1) != 0); // CURSOR_SHOWING
+            return at.Visible && Shapes.TryGetValue(ci.Cursor, out var shape) ? at with { Shape = shape } : at;
 #endif
         }
 
@@ -407,19 +454,27 @@ public sealed class ScreenStreamer : IDisposable
             return new CursorSample(Math.Round((x - m.Left + 0.5) / m.Width, 4), Math.Round((y - m.Top + 0.5) / m.Height, 4), true);
         }
 
-        public string Json() => JsonSerializer.Serialize(new { type = "cursor", x = X, y = Y, visible = Visible });
+        public string Json() => JsonSerializer.Serialize(new { type = "cursor", x = X, y = Y, visible = Visible, shape = Shape });
     }
 
-    private void Dispatch(List<EncodedFrame> frames, int width, int height)
+    /// <summary>Returns the size of the last one (0 = none).</summary>
+    private int Dispatch(List<EncodedFrame> frames, int width, int height)
     {
+        int last = 0;
         foreach (var f in frames)
         {
             var packet = new ScreenPacket(ScreenProtocol.Pack(
                 new ScreenProtocol.FrameHeader(f.Key, AnnexB.Contains(f.AnnexB, AnnexB.NalSps), width, height, f.TimestampUs), f.AnnexB), false, f.Key);
             foreach (var v in Snapshot())
-                if (v.Queue.Offer(packet) == OfferResult.DroppedNeedKey) Interlocked.Exchange(ref _keyRequested, 1);
+            {
+                var r = v.Queue.Offer(packet);
+                if (r == OfferResult.Queued) v.Pacer?.Sent(f.TimestampUs, packet.Data.Length, NowMs);
+                else if (r == OfferResult.DroppedNeedKey) Interlocked.Exchange(ref _keyRequested, 1);
+            }
+            last = packet.Data.Length;
         }
         frames.Clear();
+        return last;
     }
 
     private void SetState(string state, string? message, string? log)

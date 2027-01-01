@@ -258,6 +258,7 @@ internal sealed class RemoteTest : IInputSink, IRemoteClipboard, ISyntheticDeskt
     }
     public bool Secure => Environment.TickCount64 < _secureUntil || Saver.On || Environment.TickCount64 < Saver.SecureUntil;
     public (int X, int Y) Pointer { get { lock (_gate) return _pointer; } }
+    public string PointerShape { get { lock (_gate) return _boxes.LastOrDefault(b => b.R.Contains(_pointer.X, _pointer.Y)) is not { } b ? "" : b.Field ? "text" : b.Name == "끌기" ? "nwse" : "hand"; } }
 
     public void Render(int monitor, uint[] pixels)
     {

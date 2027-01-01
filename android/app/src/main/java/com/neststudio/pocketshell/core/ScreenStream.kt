@@ -42,9 +42,24 @@ object ScreenProtocol {
 
     private fun u16(b: ByteArray, off: Int) = ((b[off].toInt() and 0xFF) shl 8) or (b[off + 1].toInt() and 0xFF)
 
-    /** `/ws/screen` query: the long side the phone wants (host clamps to 320..3840), the frame rate, the monitor. */
+    /**
+     * `/ws/screen` query: the long side the phone wants (host clamps to 320..3840), the frame rate, the monitor. `fps` and `kbps`
+     * are fixed values for hosts before 0.2.240; newer ones follow the connection up to `maxfps` and `maxkbps`.
+     */
     fun query(q: ScreenQuality.Ask, monitor: Int = 0): String =
-        "max=${q.maxSize}&fps=${q.fps}&kbps=${q.kbps}" + if (monitor > 0) "&monitor=$monitor" else ""
+        "max=${q.maxSize}&fps=${q.fps}&kbps=${q.kbps}&ack=1&maxfps=${q.maxFps}&maxkbps=${q.maxKbps}" +
+            if (monitor > 0) "&monitor=$monitor" else ""
+
+    /** Every frame is acknowledged as it comes in ([ts] = its time, [waiting] = frames the decoder is behind): the PC fits the stream to it. */
+    fun ackMessage(ts: Long, waiting: Int = 0): String =
+        if (waiting > 0) """{"type":"ack","ts":$ts,"q":$waiting}""" else """{"type":"ack","ts":$ts}"""
+
+    /** The time in the PC's ping (answered like a frame, at once); null for any other message. */
+    fun pingTime(text: String): Long? = if (!text.startsWith("""{"type":"ping"""")) null else try {
+        JSONObject(text).getLong("ts")
+    } catch (e: JSONException) {
+        null
+    }
 
     /** A PC monitor: [x]..[height] = its desktop rectangle in physical pixels. */
     data class Monitor(val index: Int, val name: String, val x: Int, val y: Int, val width: Int, val height: Int, val primary: Boolean)
@@ -70,8 +85,8 @@ object ScreenProtocol {
         /** Remote control: allowed by the PC's settings, active = this phone controls; [message] = why it was refused,
          *  [features] = what the PC understands beyond 0.2.188 (mouseMods, alive, caret, clipboard, saver; none from older hosts). */
         data class Remote(val allowed: Boolean, val active: Boolean, val message: String?, val features: Set<String> = emptySet()) : Control()
-        /** The PC's mouse pointer, 0..1 of the streamed monitor; not visible when on another monitor or hidden. */
-        data class Cursor(val x: Float, val y: Float, val visible: Boolean) : Control()
+        /** [shape] = text, hand, ew / ns / nwse / nesw (resize) or empty for the arrow. The PC's mouse pointer, 0..1 of the streamed monitor; not visible when on another monitor or hidden. */
+        data class Cursor(val x: Float, val y: Float, val visible: Boolean, val shape: String = "") : Control()
         /** After a click: whether the PC's focused element takes text (the phone opens its keyboard). */
         data class Focus(val editable: Boolean, val caret: PcRect? = null, val field: PcRect? = null) : Control()
         /** The caret moved in the focused text field. */
@@ -93,7 +108,7 @@ object ScreenProtocol {
             "state" -> Control.State(o.optString("state"), str("message"))
             "control" -> Control.Remote(o.optBoolean("allowed"), o.optBoolean("active"), str("message"),
                 o.optJSONArray("features")?.let { f -> (0 until f.length()).map(f::optString).toSet() }.orEmpty())
-            "cursor" -> Control.Cursor(o.optDouble("x", 0.0).toFloat(), o.optDouble("y", 0.0).toFloat(), o.optBoolean("visible"))
+            "cursor" -> Control.Cursor(o.optDouble("x", 0.0).toFloat(), o.optDouble("y", 0.0).toFloat(), o.optBoolean("visible"), o.optString("shape"))
             "focus" -> Control.Focus(o.optBoolean("editable"), rect(o.optJSONArray("caret")), rect(o.optJSONArray("field")))
             "caret" -> rect(o.optJSONArray("caret"))?.let { Control.Caret(it, rect(o.optJSONArray("field"))) }
             "clip" -> Control.Clip(o.optString("text"), o.optBoolean("truncated"), str("error"))
@@ -179,15 +194,17 @@ object ScreenProtocol {
 enum class ScreenQuality(val id: String) {
     AUTO("auto"), SHARP("sharp"), SAVING("saving");
 
-    data class Ask(val maxSize: Int, val fps: Int, val kbps: Int)
+    /** [fps], [kbps] = fixed values for an older PC; [maxFps], [maxKbps] = how far a PC that follows the connection may go. */
+    data class Ask(val maxSize: Int, val fps: Int, val kbps: Int, val maxFps: Int = fps, val maxKbps: Int = kbps)
 
     /** [longSide] = the phone screen's long side, [decoderMax] = the widest picture its decoder takes, [metered] = mobile data. */
     fun ask(longSide: Int, decoderMax: Int, metered: Boolean): Ask {
         val own = longSide.coerceIn(720, ScreenProtocol.DEFAULT_MAX_SIZE)
         val a = when {
-            this == SHARP -> Ask(2560, 30, 8000)
-            this == SAVING || metered -> Ask(minOf(own, 1280), 15, 1000)
-            else -> Ask(own, 30, 3000)
+            this == SHARP -> Ask(2560, 30, 8000, 60, 20_000)
+            this == SAVING -> Ask(minOf(own, 1280), 15, 1000)
+            metered -> Ask(minOf(own, 1280), 15, 1000, 30, 2000)
+            else -> Ask(own, 30, 3000, 60, 12_000)
         }
         return a.copy(maxSize = minOf(a.maxSize, decoderMax))
     }

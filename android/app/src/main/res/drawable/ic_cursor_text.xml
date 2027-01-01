@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The PC's pointer over text; middle at (10,10). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="20dp"
+    android:height="20dp"
+    android:viewportWidth="20"
+    android:viewportHeight="20">
+    <path
+        android:pathData="M7,2.5C8.6,2.5 10,3 10,4L10,16C10,17 8.6,17.5 7,17.5M13,2.5C11.4,2.5 10,3 10,4M10,16C10,17 11.4,17.5 13,17.5"
+        android:strokeColor="#000000"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.4" />
+    <path
+        android:pathData="M7,2.5C8.6,2.5 10,3 10,4L10,16C10,17 8.6,17.5 7,17.5M13,2.5C11.4,2.5 10,3 10,4M10,16C10,17 11.4,17.5 13,17.5"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="1.4" />
+</vector>

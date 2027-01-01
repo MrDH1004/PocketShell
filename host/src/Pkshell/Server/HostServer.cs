@@ -2485,11 +2485,14 @@ public sealed partial class HostServer : IDisposable
             return;
         }
         static int Q(HttpContext c, string key, int fallback) => int.TryParse(c.Request.Query[key].ToString(), out var v) ? v : fallback;
+        // A phone that acknowledges frames gets a stream that follows its connection; fps and kbps are the fixed values of the others.
+        bool acks = ctx.Request.Query["ack"] == "1";
         var options = new ScreenOptions(
             Monitor: Q(ctx, "monitor", 0),
             MaxSize: Q(ctx, "max", ScreenProtocol.DefaultMaxSize),
-            Fps: Q(ctx, "fps", ScreenProtocol.DefaultFps),
-            Bitrate: Q(ctx, "kbps", ScreenProtocol.DefaultBitrate / 1000) * 1000).Clamped();
+            Fps: Q(ctx, acks ? "maxfps" : "fps", ScreenProtocol.DefaultFps),
+            Bitrate: Math.Clamp(Q(ctx, acks ? "maxkbps" : "kbps", ScreenProtocol.DefaultBitrate / 1000), 0, 1_000_000) * 1000,
+            Adaptive: acks).Clamped();
         var who = AuthOf(ctx).DeviceId ?? "local";
         using var ws = await ctx.WebSockets.AcceptWebSocketAsync();
         var conn = new WsConn(ws, AuthOf(ctx).DeviceId);
@@ -2515,6 +2518,12 @@ public sealed partial class HostServer : IDisposable
         Log.Info($"screen: viewer {who} joined ({options.MaxSize}px, {options.Fps} fps, monitor {options.Monitor}); {_screen.ViewerCount} watching");
         var client = new RemoteClient(who, json => viewer.Queue.Offer(ScreenPacket.Control(json)));
         client.Send(_remote.StateJson(client));
+        // Alone on the line, so its answer tells how far the phone is before the first large picture goes out.
+        if (viewer.Pacer is { } pace)
+        {
+            pace.Sent(0, 60, ScreenStreamer.NowMs);
+            client.Send("""{"type":"ping","ts":0}""");
+        }
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
         long sent = 0, frames = 0;
         Task? fromPhone = null;
@@ -2565,6 +2574,11 @@ public sealed partial class HostServer : IDisposable
                             if (Environment.TickCount64 - lastKey < 500) continue;
                             lastKey = Environment.TickCount64;
                             _screen.RequestKeyFrame();
+                        }
+                        else if (type == "ack")
+                        {
+                            if (root.TryGetProperty("ts", out var ts) && ts.ValueKind == JsonValueKind.Number && ts.TryGetInt64(out var us))
+                                viewer.Pacer?.Acked(us, root.TryGetProperty("q", out var q) && q.ValueKind == JsonValueKind.Number && q.TryGetInt32(out var n) ? n : 0, ScreenStreamer.NowMs);
                         }
                         else if (type == "monitor")
                         {

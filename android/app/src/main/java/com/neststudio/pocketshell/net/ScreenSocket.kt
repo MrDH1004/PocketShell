@@ -23,7 +23,8 @@ class ScreenRefusedException(val code: Int, message: String) : IOException(messa
  */
 class ScreenSocket private constructor(private val listener: Listener) {
     interface Listener {
-        fun onFrame(header: ScreenProtocol.FrameHeader, message: ByteArray)
+        /** Returns how many frames the decoder is behind. */
+        fun onFrame(header: ScreenProtocol.FrameHeader, message: ByteArray): Int
         fun onControl(control: ScreenProtocol.Control)
         /** The connection ended after it was open (not called after [close]); [retry] = connecting again may work. */
         fun onEnded(reason: String, retry: Boolean)
@@ -69,10 +70,11 @@ class ScreenSocket private constructor(private val listener: Listener) {
                     override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
                         val data = bytes.toByteArray()
                         val h = ScreenProtocol.readHeader(data) ?: return
-                        listener.onFrame(h, data)
+                        webSocket.send(ScreenProtocol.ackMessage(h.timestampUs, listener.onFrame(h, data)))
                     }
 
                     override fun onMessage(webSocket: WebSocket, text: String) {
+                        ScreenProtocol.pingTime(text)?.let { return webSocket.send(ScreenProtocol.ackMessage(it)).let {} }
                         ScreenProtocol.parseControl(text)?.let(listener::onControl)
                     }
 

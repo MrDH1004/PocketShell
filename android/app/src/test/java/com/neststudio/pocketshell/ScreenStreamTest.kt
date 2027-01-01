@@ -53,8 +53,8 @@ class ScreenStreamTest {
 
     @Test
     fun screenUrlCarriesSizeAndRate() {
-        assertEquals("wss://192.168.0.5:7380/ws/screen?max=1920&fps=30&kbps=3000", ClientProtocol.screenUrl("192.168.0.5", 7380, com.neststudio.pocketshell.core.ScreenQuality.Ask(1920, 30, 3000)))
-        assertEquals("wss://[fd7a::1]:7380/ws/screen?max=1280&fps=15&kbps=1000", ClientProtocol.screenUrl("fd7a::1", 7380, com.neststudio.pocketshell.core.ScreenQuality.Ask(1280, 15, 1000)))
+        assertEquals("wss://192.168.0.5:7380/ws/screen?max=1920&fps=30&kbps=3000&ack=1&maxfps=30&maxkbps=3000", ClientProtocol.screenUrl("192.168.0.5", 7380, com.neststudio.pocketshell.core.ScreenQuality.Ask(1920, 30, 3000)))
+        assertEquals("wss://[fd7a::1]:7380/ws/screen?max=1280&fps=15&kbps=1000&ack=1&maxfps=15&maxkbps=1000", ClientProtocol.screenUrl("fd7a::1", 7380, com.neststudio.pocketshell.core.ScreenQuality.Ask(1280, 15, 1000)))
     }
 
     @Test

@@ -381,10 +381,30 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
             cursorView.visibility = View.GONE
             return
         }
-        val tip = 2 * density // the arrow's tip in ic_cursor
-        cursorView.translationX = p.first - tip
-        cursorView.translationY = p.second - tip / 2
+        cursorView.translationX = p.first - shape.hotX * density
+        cursorView.translationY = p.second - shape.hotY * density
         cursorView.visibility = View.VISIBLE
+    }
+
+    private enum class PointerShape(val id: String, val icon: Int, val hotX: Float, val hotY: Float, val turn: Float = 0f) {
+        ARROW("", R.drawable.ic_cursor, 2f, 1f),
+        TEXT("text", R.drawable.ic_cursor_text, 10f, 10f),
+        HAND("hand", R.drawable.ic_cursor_hand, 8f, 1.5f),
+        EW("ew", R.drawable.ic_cursor_resize, 10f, 10f),
+        NS("ns", R.drawable.ic_cursor_resize, 10f, 10f, 90f),
+        NWSE("nwse", R.drawable.ic_cursor_resize, 10f, 10f, 45f),
+        NESW("nesw", R.drawable.ic_cursor_resize, 10f, 10f, -45f),
+    }
+
+    private var shape = PointerShape.ARROW
+
+    private fun setShape(id: String) {
+        val s = PointerShape.entries.firstOrNull { it.id == id } ?: PointerShape.ARROW
+        if (s == shape) return
+        shape = s
+        cursorView.setImageResource(s.icon)
+        cursorView.rotation = s.turn
+        placeCursor()
     }
 
     private fun phoneLeads() = remoteActive && (dragging || SystemClock.uptimeMillis() - pointerMovedAt < LEAD_MS)
@@ -1032,9 +1052,8 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
             onError = { msg -> runOnUiThread { if (gen == generation) failed(getString(R.string.screen_decoder_failed), msg) } },
         )
         val listener = object : ScreenSocket.Listener {
-            override fun onFrame(header: ScreenProtocol.FrameHeader, message: ByteArray) {
-                if (gen == generation) decoder?.offer(header, message)
-            }
+            override fun onFrame(header: ScreenProtocol.FrameHeader, message: ByteArray): Int =
+                if (gen == generation) decoder?.offer(header, message) ?: 0 else 0
 
             override fun onControl(control: ScreenProtocol.Control) = runOnUiThread { if (gen == generation) handle(control) }
 
@@ -1152,7 +1171,9 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
                 if (c.active) refused = false else if (c.message != null) refused = true
                 askControl()
             }
-            is ScreenProtocol.Control.Cursor -> if (!phoneLeads()) {
+            is ScreenProtocol.Control.Cursor -> {
+                if (c.visible) setShape(c.shape) // what is under the pointer, also while the phone moves it
+                if (phoneLeads()) return
                 if (c.visible) { // hidden (an app hides it while typing) or on another monitor comes without a place
                     pointerX = c.x
                     pointerY = c.y

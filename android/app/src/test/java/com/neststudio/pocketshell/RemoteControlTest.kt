@@ -322,15 +322,16 @@ class RemoteControlTest {
     @Test
     fun screenUrlAsksForTheMonitorOnlyWhenNotTheFirst() {
         val q = ScreenQuality.Ask(1920, 30, 3000)
-        assertEquals("max=1920&fps=30&kbps=3000", ScreenProtocol.query(q))
-        assertEquals("max=1920&fps=30&kbps=3000&monitor=2", ScreenProtocol.query(q, 2))
+        assertEquals("max=1920&fps=30&kbps=3000&ack=1&maxfps=30&maxkbps=3000", ScreenProtocol.query(q))
+        assertEquals("max=1920&fps=30&kbps=3000&ack=1&maxfps=30&maxkbps=3000&monitor=2", ScreenProtocol.query(q, 2))
     }
 
     @Test
     fun qualityFollowsTheChoiceTheNetworkAndTheDecoder() {
-        assertEquals(ScreenQuality.Ask(1920, 30, 3000), ScreenQuality.AUTO.ask(2340, 2560, metered = false))
-        assertEquals(ScreenQuality.Ask(1280, 15, 1000), ScreenQuality.AUTO.ask(2340, 2560, metered = true))
-        assertEquals(ScreenQuality.Ask(1920, 30, 8000), ScreenQuality.SHARP.ask(2340, 1920, metered = true)) // chosen on purpose
+        assertEquals(ScreenQuality.Ask(1920, 30, 3000, 60, 12_000), ScreenQuality.AUTO.ask(2340, 2560, metered = false))
+        assertEquals(ScreenQuality.Ask(1280, 15, 1000, 30, 2000), ScreenQuality.AUTO.ask(2340, 2560, metered = true))
+        assertEquals(ScreenQuality.Ask(1280, 15, 1000), ScreenQuality.SAVING.ask(2340, 2560, metered = false))
+        assertEquals(ScreenQuality.Ask(1920, 30, 8000, 60, 20_000), ScreenQuality.SHARP.ask(2340, 1920, metered = true)) // chosen on purpose
         assertEquals(ScreenQuality.AUTO, ScreenQuality.of("gone"))
     }
 
@@ -350,5 +351,21 @@ class RemoteControlTest {
         assertEquals(ScreenProtocol.Control.Clip("글", false, null), ScreenProtocol.parseControl("""{"type":"clip","text":"글","truncated":false,"error":null}"""))
         assertNull(ScreenProtocol.parseControl("""{"type":"caret","caret":null}"""))
         assertNull(ScreenProtocol.parseControl("""{"type":"something-newer"}"""))
+    }
+
+    @Test
+    fun framesAreAcknowledged() {
+        assertEquals("""{"type":"ack","ts":1234567}""", ScreenProtocol.ackMessage(1234567))
+        assertEquals("""{"type":"ack","ts":5,"q":4}""", ScreenProtocol.ackMessage(5, 4))
+        assertEquals(0L, ScreenProtocol.pingTime("""{"type":"ping","ts":0}"""))
+        assertEquals(null, ScreenProtocol.pingTime("""{"type":"ping"}"""))
+        assertEquals(null, ScreenProtocol.pingTime("""{"type":"cursor","x":0,"y":0}"""))
+    }
+
+    @Test
+    fun pointerShapeIsOptional() {
+        val old = ScreenProtocol.parseControl("""{"type":"cursor","x":0.5,"y":0.25,"visible":true}""")
+        assertEquals(ScreenProtocol.Control.Cursor(0.5f, 0.25f, true), old)
+        assertEquals("text", (ScreenProtocol.parseControl("""{"type":"cursor","x":0,"y":0,"visible":true,"shape":"text"}""") as ScreenProtocol.Control.Cursor).shape)
     }
 }

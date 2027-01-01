@@ -18,6 +18,7 @@ public interface ISyntheticDesktop
     /// <summary>A secure desktop (UAC) is simulated: nothing can be captured.</summary>
     bool Secure { get; }
     (int X, int Y) Pointer { get; }
+    string PointerShape { get; }
     /// <summary>BGRA, top-down.</summary>
     void Render(int monitor, uint[] pixels);
 }

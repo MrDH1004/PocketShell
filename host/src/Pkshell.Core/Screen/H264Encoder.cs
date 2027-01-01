@@ -78,7 +78,7 @@ public sealed unsafe class H264Encoder : IDisposable
 
     private readonly ID3D11Device _device;
     private readonly ID3D11DeviceContext _context;
-    private readonly int _width, _height, _fps;
+    private readonly int _width, _height, _fps, _keySeconds;
     private IMFActivate? _activate;
     private IMFTransform? _mft;
     private IMFDXGIDeviceManager? _manager;
@@ -95,16 +95,20 @@ public sealed unsafe class H264Encoder : IDisposable
     public string Name { get; private set; } = "";
     public bool Hardware { get; private set; }
 
+    /// <summary>It takes a picture now (after <see cref="Pump"/>); asked before the picture is converted for it.</summary>
+    public bool Ready => !Hardware || _needInput > 0;
+
     /// <summary>Frames given to the hardware encoder whose output has not come back yet (it may still read their texture).</summary>
     public int InFlight => _inFlight;
 
-    private H264Encoder(ID3D11Device device, ID3D11DeviceContext context, int width, int height, int fps)
+    private H264Encoder(ID3D11Device device, ID3D11DeviceContext context, int width, int height, int fps, int keySeconds)
     {
         _device = device;
         _context = context;
         _width = width;
         _height = height;
         _fps = fps;
+        _keySeconds = keySeconds;
     }
 
     /// <summary>
@@ -112,7 +116,7 @@ public sealed unsafe class H264Encoder : IDisposable
     /// is reported to <paramref name="log"/> with its HRESULT. Throws when none works.
     /// </summary>
     public static H264Encoder Create(ID3D11Device device, ID3D11DeviceContext context, int width, int height, int fps, int bitrate,
-        bool allowHardware, Action<string> log)
+        bool allowHardware, Action<string> log, int keySeconds = 4)
     {
         var errors = new List<string>();
         foreach (bool hw in allowHardware ? new[] { true, false } : new[] { false })
@@ -121,7 +125,7 @@ public sealed unsafe class H264Encoder : IDisposable
             for (int i = 0; i < candidates.Count; i++)
             {
                 // The encoder owns its activation object from here on (released by Dispose).
-                var enc = new H264Encoder(device, context, width, height, fps) { Hardware = hw, _activate = candidates[i] };
+                var enc = new H264Encoder(device, context, width, height, fps, keySeconds) { Hardware = hw, _activate = candidates[i] };
                 string name = "?";
                 try
                 {
@@ -246,9 +250,12 @@ public sealed unsafe class H264Encoder : IDisposable
         SetCodecValue(CodecRateControlMode, VtUi4, 0); // eAVEncCommonRateControlMode_CBR
         SetCodecValue(CodecMeanBitRate, VtUi4, (uint)bitrate);
         SetCodecValue(CodecBPictureCount, VtUi4, 0);
-        // A key frame every 4 s even when no viewer asks: a decoder that missed one recovers by itself.
-        SetCodecValue(CodecGopSize, VtUi4, (uint)(_fps * 4));
+        // A key frame now and then even when no viewer asks: a decoder that missed one recovers by itself.
+        SetCodecValue(CodecGopSize, VtUi4, (uint)(_fps * _keySeconds));
     }
+
+    /// <summary>Another bitrate from the next frame on (a dynamic property of the encoder MFTs); false when this one does not take it.</summary>
+    public bool SetBitrate(int bitrate) => _codecApi != IntPtr.Zero && SetCodecValue(CodecMeanBitRate, VtUi4, (uint)bitrate) >= 0;
 
     private const ushort VtBool = 11, VtUi4 = 19;
 

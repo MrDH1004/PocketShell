@@ -27,7 +27,7 @@ class ScreenDecoder(
 ) {
     private class Item(val header: ScreenProtocol.FrameHeader, val data: ByteArray)
 
-    private val queue = FrameDropQueue<Item>(6)
+    private val queue = FrameDropQueue<Item>(8)
     @Volatile private var running = true
     @Volatile var hasPicture = false
         private set
@@ -40,8 +40,10 @@ class ScreenDecoder(
     private var failures = 0
     private val thread = Thread(::loop, "screen-decoder").apply { start() }
 
-    fun offer(header: ScreenProtocol.FrameHeader, message: ByteArray) {
+    /** Returns how many frames wait for the decoder. */
+    fun offer(header: ScreenProtocol.FrameHeader, message: ByteArray): Int {
         if (queue.offer(Item(header, message), header.key) == FrameDropQueue.Offer.DROPPED_NEED_KEY) requestKeyFrame()
+        return queue.size
     }
 
     /** Stops the thread and releases the codec (before the surface goes away). */
