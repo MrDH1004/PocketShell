@@ -30,6 +30,7 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -79,7 +80,6 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
     private lateinit var progress: ProgressBar
     private lateinit var status: TextView
     private lateinit var retry: Button
-    private lateinit var info: TextView
     private var surface: Surface? = null
     private var socket: ScreenSocket? = null
     private var decoder: ScreenDecoder? = null
@@ -89,7 +89,6 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
     private var generation = 0
     private var videoW = 0
     private var videoH = 0
-    private var encoderLabel = ""
 
     // ---- view and remote control
     private lateinit var prefs: UiPrefs
@@ -128,6 +127,7 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
     private var toast: Toast? = null
     private var features: Set<String> = emptySet()
     private var remoteActive = false
+    private var allowed = false
     private var askedControl = false
     /** The PC refused or ended control: it is not asked again until the user does. */
     private var refused = false
@@ -165,7 +165,8 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
     private val frame = Choreographer.FrameCallback { onFrame() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge()
+        val bars = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT) // light icons: this screen is black whatever the theme
+        enableEdgeToEdge(bars, bars)
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_screen)
         api = (application as PkshellApp).api() ?: run {
@@ -178,7 +179,6 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         progress = findViewById(R.id.progress)
         status = findViewById(R.id.status)
         retry = findViewById(R.id.retry)
-        info = findViewById(R.id.info)
         findViewById<View>(R.id.back).setOnClickListener { finish() }
         retry.setOnClickListener {
             retries = 0
@@ -744,7 +744,7 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
             row(R.drawable.ic_copy, getString(R.string.screen_copy_from_pc)) { socket?.send(ScreenProtocol.clipGetMessage()) }
         }
         row(R.drawable.ic_fit_screen, getString(R.string.screen_fit), ::pickFit)
-        row(R.drawable.ic_tune, getString(R.string.screen_quality, getString(qualityName(prefs.screenQuality))), ::pickQuality)
+        row(R.drawable.ic_tune, getString(R.string.screen_quality, getString(qualityName(prefs.screenQuality)), videoW, videoH), ::pickQuality)
         val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         row(R.drawable.ic_rotate, getString(if (landscape) R.string.screen_rotate_port else R.string.screen_rotate_land)) {
             requestedOrientation = if (landscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -937,6 +937,7 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
                 if (gen != generation) return@launch
                 socket = opened
                 opened = null
+                askControl()
                 if (decoder?.hasPicture != true) showStatus(getString(R.string.screen_waiting), busy = true)
             } catch (e: ScreenRefusedException) {
                 if (gen != generation) return@launch
@@ -961,6 +962,7 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
     private fun stop() {
         generation++
         askedControl = false
+        allowed = false
         pointerVisible = false
         if (::gestures.isInitialized) {
             setControlMode(false)
@@ -973,6 +975,14 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         socket = null
         decoder?.release()
         decoder = null
+    }
+
+    /** Control starts by itself, once per connection; refused or ended by the PC, or 보기만 하기: only the button asks. */
+    private fun askControl() {
+        val s = socket ?: return // the PC's first messages may come before the connection is handed over
+        if (remoteActive || !allowed || refused || askedControl || prefs.screenViewOnly) return
+        askedControl = true
+        s.send(ScreenProtocol.controlMessage(true))
     }
 
     private fun handle(c: ScreenProtocol.Control) {
@@ -992,7 +1002,6 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
                 wantedMonitor = c.index
                 monitors = c.monitors
                 monitorButton.visibility = if (monitors.size > 1) View.VISIBLE else View.GONE
-                info.text = getString(R.string.screen_info, c.width, c.height, if (c.encoder == "hw") "GPU" else "CPU")
                 viewport.setContent(c.width, c.height, c.monitors.firstOrNull { it.index == c.index }?.width ?: c.width)
                 viewport.show(looks[c.index] ?: RemoteViewport.Look(1f, 0.5f, 0.5f))
                 place()
@@ -1006,12 +1015,9 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
                     prefs.screenHelpShown = true
                     showHelp()
                 }
-                // Asked once per connection, as the user left it; refused or ended by the PC: the button asks again.
+                allowed = c.allowed
                 if (c.active) refused = false else if (c.message != null) refused = true
-                if (!c.active && c.allowed && !refused && !prefs.screenViewOnly && !askedControl) {
-                    askedControl = true
-                    socket?.send(ScreenProtocol.controlMessage(true))
-                }
+                askControl()
             }
             is ScreenProtocol.Control.Cursor -> if (!phoneLeads()) {
                 pointerX = c.x

@@ -116,17 +116,6 @@
             android:textColor="@color/text_primary"
             android:textSize="16sp" />
 
-        <TextView
-            android:id="@+id/info"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginEnd="12dp"
-            android:shadowColor="#000000"
-            android:shadowRadius="3"
-            android:singleLine="true"
-            android:textColor="@color/text_muted"
-            android:textSize="12sp" />
-
         <ImageButton
             android:id="@+id/control"
             style="@style/ScreenBarIcon"

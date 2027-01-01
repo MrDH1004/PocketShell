@@ -1,6 +1,7 @@
 package com.neststudio.pocketshell.ui
 
 import android.content.Context
+import android.os.Build
 import android.text.InputType
 import android.util.AttributeSet
 import android.view.KeyEvent
@@ -20,6 +21,8 @@ class RemoteKeyInput @JvmOverloads constructor(context: Context, attrs: Attribut
     init {
         isFocusable = true
         isFocusableInTouchMode = true
+        // A pen on the picture points at the PC; without this it starts the keyboard's handwriting.
+        if (Build.VERSION.SDK_INT >= 33) isAutoHandwritingEnabled = false
     }
 
     override fun onCheckIsTextEditor() = true
