@@ -203,6 +203,11 @@ class UiPrefs(context: Context) {
         get() = prefs.getBoolean(K_SCREEN_FULL, false)
         set(value) = prefs.edit().putBoolean(K_SCREEN_FULL, value).apply()
 
+    /** PC 화면: letters are made readable while typing into a PC text field. */
+    var screenTypingZoom: Boolean
+        get() = prefs.getBoolean(K_SCREEN_TYPING_ZOOM, true)
+        set(value) = prefs.edit().putBoolean(K_SCREEN_TYPING_ZOOM, value).apply()
+
     var screenQuality: com.neststudio.pocketshell.core.ScreenQuality
         get() = com.neststudio.pocketshell.core.ScreenQuality.of(prefs.getString(K_SCREEN_QUALITY, null))
         set(value) = prefs.edit().putString(K_SCREEN_QUALITY, value.id).apply()
@@ -217,6 +222,7 @@ class UiPrefs(context: Context) {
         private const val K_SCREEN_TRACKPAD = "screen_trackpad"
         private const val K_SCREEN_VIEW_ONLY = "screen_view_only"
         private const val K_SCREEN_FULL = "screen_full"
+        private const val K_SCREEN_TYPING_ZOOM = "screen_typing_zoom"
         private const val K_SCREEN_QUALITY = "screen_quality"
         private const val K_SCREEN_HELP = "screen_help_shown"
         private const val K_TERMINAL_HISTORY = "terminal_history"

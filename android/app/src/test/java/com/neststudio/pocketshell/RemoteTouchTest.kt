@@ -6,6 +6,7 @@ import com.neststudio.pocketshell.core.RemoteGestures
 import com.neststudio.pocketshell.core.RemoteGestures.Finger
 import com.neststudio.pocketshell.core.RemoteOut
 import com.neststudio.pocketshell.core.RemoteViewport
+import com.neststudio.pocketshell.core.TypingZoom
 import com.neststudio.pocketshell.core.TapSnap
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -238,6 +239,79 @@ class RemoteTouchTest {
     }
 
     // ---- the picture
+
+    /** 2560x1440 monitor on a 1080x2340 phone (density 2.6). */
+    private fun typingView() = RemoteViewport().apply { setView(1080f, 2340f, 0f, 220f, 0f, 190f); setContent(1920, 1080, 2560) }
+
+    @Test
+    fun typingMakesLettersReadableAndComesBack() {
+        val v = typingView()
+        val t = TypingZoom(v, 2.6f)
+        val start = v.pose
+        assertNull(t.look(0.3f, 0.9f, 0.014f, 0.1f)) // no keyboard
+        t.opened(); v.setCovered(1000f)
+        val to = t.look(0.12f, 0.9f, 20f / 1440f, 0.1f)!!
+        val end = v.poseOf(to)
+        assertEquals(start.zoom, v.pose.zoom, 0f) // not there yet
+        // Mid-way the touch mapping follows what is drawn.
+        v.glide(v.pose, end, 0.5f)
+        val mid = v.toView(0.12f, 0.9f)!!
+        val back = v.toPc(mid.first, mid.second)!!
+        assertEquals(0.12f, back.first, 1e-4f); assertEquals(0.9f, back.second, 1e-4f)
+        v.glide(v.pose, end, 1f)
+        assertEquals(17 * 2.6f, v.scale * 20f, 0.5f)
+        val p = v.toView(0.12f, 0.9f)!!
+        assertTrue("caret $p", p.first in 0f..1080f && p.second in 220f..1340f)
+        assertEquals(12 * 2.6f, v.toView(0.1f, 0.9f)!!.first, 1f) // the field's start at the edge
+        assertNull(t.look(0.5f, 0.5f, 20f / 1440f, null)) // zoomed already
+        assertEquals(1f, t.own().zoom, 0f)
+        v.setCovered(0f)
+        v.show(t.closed()!!)
+        assertEquals(start, v.pose)
+        assertNull(t.closed())
+    }
+
+    @Test
+    fun typingLeavesAViewThatIsLargeEnoughOrTheUsers() {
+        val v = typingView()
+        v.zoomBy(6f, 540f, 1200f)
+        val t = TypingZoom(v, 2.6f)
+        t.opened()
+        assertNull(t.look(0.5f, 0.5f, 20f / 1440f, null))
+        assertNull(t.closed())
+
+        v.fitTo(RemoteViewport.Fit.SCREEN)
+        t.opened()
+        v.show(t.look(0.5f, 0.5f, null, null)!!)
+        t.userZoomed(); v.zoomBy(0.7f, 500f, 500f)
+        assertNull(t.look(0.5f, 0.5f, null, null))
+        assertNull(t.closed())
+        t.opened() // next time it works again
+        v.fitTo(RemoteViewport.Fit.SCREEN)
+        assertNotNull(t.look(0.5f, 0.5f, null, null))
+    }
+
+    @Test
+    fun typingComesBackToTheSameLetterSizeAfterARotation() {
+        val v = typingView()
+        v.zoomBy(2f, 540f, 1200f)
+        val scale = v.scale
+        val t = TypingZoom(v, 2.6f)
+        t.opened()
+        v.show(t.look(0.5f, 0.5f, null, null)!!)
+        v.setView(2340f, 1080f, 0f, 0f, 0f, 0f)
+        v.show(t.closed()!!)
+        assertEquals(scale, v.scale, 1e-3f)
+    }
+
+    @Test
+    fun aLongLineKeepsItsEndInView() {
+        val v = typingView()
+        val t = TypingZoom(v, 2.6f)
+        t.opened(); v.setCovered(1000f)
+        v.show(t.look(0.55f, 0.5f, 20f / 1440f, 0.05f)!!)
+        assertEquals(648f, v.toView(0.55f, 0.5f)!!.first, 2f)
+    }
 
     @Test
     fun rotationKeepsTheSizeOfAZoomedPicture() {

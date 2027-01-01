@@ -259,13 +259,17 @@ class TapSnap(private val reach: Float) {
     private var x = 0f
     private var y = 0f
     private var at = Long.MIN_VALUE / 2
+    /** The last [place] was the second tap of a double tap. */
+    var second = false
+        private set
 
     fun place(tx: Float, ty: Float, now: Long): Pair<Float, Float> {
         if (now - at <= DOUBLE_TAP_MS && hypot(tx - x, ty - y) <= reach) {
             at = Long.MIN_VALUE / 2 // a third tap starts over
+            second = true
             return x to y
         }
-        x = tx; y = ty; at = now
+        x = tx; y = ty; at = now; second = false
         return tx to ty
     }
 

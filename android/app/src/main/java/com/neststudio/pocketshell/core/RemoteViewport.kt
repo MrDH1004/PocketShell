@@ -38,6 +38,47 @@ class RemoteViewport {
     /** The free area: below the top bar, above the key row or the keyboard. */
     private val freeBottom: Float get() = max(top + 1f, viewH - max(bottom, covered))
 
+    /** Phone pixels per PC pixel: how large letters are, whatever the orientation. */
+    val scale: Float get() = if (valid) contentW * fit * zoom / pcW else 0f
+
+    /** The picture's place itself, for moving smoothly: on the way from one to another every point moves in a straight line. */
+    data class Pose(val zoom: Float, val x: Float, val y: Float)
+
+    val pose: Pose get() = Pose(zoom, x, y)
+
+    /** The place [l] would give, without going there. */
+    fun poseOf(l: Look): Pose {
+        val now = pose
+        show(l)
+        return pose.also { set(now) }
+    }
+
+    /** [t] = 0..1 of the way. */
+    fun glide(from: Pose, to: Pose, t: Float) =
+        set(Pose(from.zoom + (to.zoom - from.zoom) * t, from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t))
+
+    private fun set(p: Pose) {
+        zoom = p.zoom; x = p.x; y = p.y
+    }
+
+    /** The zoom with [pxPerPc] phone pixels per PC pixel. */
+    fun zoomFor(pxPerPc: Float): Float = if (valid) (pxPerPc * pcW / (contentW * fit)).coerceIn(1f, maxZoom) else 1f
+
+    /** Height of [h] (0..1 of the picture) in PC pixels. */
+    fun pcHeight(h: Float): Float = if (contentW > 0f) h * contentH * pcW / contentW else 0f
+
+    /**
+     * The point typed at in the middle of the free area's height; the field's start at the left edge while the point
+     * is well inside then, else the point right of the middle (most of what was just typed is left of it).
+     */
+    fun lookAt(z: Float, atX: Float, atY: Float, fieldX: Float?, margin: Float): Look {
+        if (!valid) return Look(z, atX, atY)
+        val w = contentW * fit * z
+        val free = viewW - left - right
+        val px = if (fieldX != null && atX >= fieldX && (atX - fieldX) * w + margin <= free * 0.7f) margin - fieldX * w else free * 0.6f - atX * w
+        return Look(z, (free / 2f - px) / w, atY)
+    }
+
     /** What is looked at: kept per monitor and across a rotation ([cx], [cy] = 0..1 of the picture at the free area's center). */
     data class Look(val zoom: Float, val cx: Float, val cy: Float)
 
