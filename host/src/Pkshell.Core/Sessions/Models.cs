@@ -110,6 +110,15 @@ public sealed class RunFileRequest
     public int? Rows { get; set; }
 }
 
+public sealed class RunCommandRequest
+{
+    public string? Command { get; set; }
+    /// <summary>"powershell" (default), "cmd" or "bash".</summary>
+    public string? Shell { get; set; }
+    public int? Cols { get; set; }
+    public int? Rows { get; set; }
+}
+
 public static class ControlMessages
 {
     public static string Size(int cols, int rows) => $"{{\"type\":\"size\",\"cols\":{cols},\"rows\":{rows}}}";

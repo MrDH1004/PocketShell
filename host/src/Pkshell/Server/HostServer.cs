@@ -1267,6 +1267,47 @@ public sealed partial class HostServer : IDisposable
             });
         });
 
+        // The code in the recent answers as written (0.2.241+): what a tap or a selection on the wrapped screen stands for.
+        // From the same part of the conversation as the chat view, so a guest may ask too. since = the last answer's cursor.
+        app.MapGet("/api/sessions/{id}/code", (string id, string? since) =>
+        {
+            if (SessionTranscript(id, out var match) is { } refused) return refused;
+            var t = match.Transcript!;
+            try
+            {
+                var cursor = $"{t.Key}:{new FileInfo(t.Path).Length}";
+                if (since == cursor) return Json(new { status = "ok", cursor, same = true });
+                return Json(new { status = "ok", cursor, same = false, code = AgentCode.Of(AgentChat.Read(t.Path, t.Format, null).Messages) });
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return Json(new { status = "unknown", agent = match.Agent, reason = "cannot read the conversation: " + ex.Message });
+            }
+        });
+
+        // A command from this session's AI, confirmed on the phone (0.2.241+): a new session in the same folder runs it.
+        // Its own route, so an older PC answers 404. Guests never get here (ShareAccess has no such path).
+        app.MapPost("/api/sessions/{id}/run", async (HttpContext ctx, string id) =>
+        {
+            var req = await ReadBody<RunCommandRequest>(ctx);
+            string? cwd;
+            if (TryExtPid(id, out var ext)) { if (_externals.Get(ext) is not { } e) return Error(404, "세션이 없습니다"); cwd = e.Cwd; }
+            else if (_sessions.Get(id) is { } from) cwd = from.Snapshot().Cwd;
+            else return Error(404, "세션이 없습니다");
+            try
+            {
+                var s = _sessions.RunCommand(req?.Command, req?.Shell, cwd, req?.Cols, req?.Rows);
+                Log.Info($"command from {id} runs in session {s.Id} ({s.Snapshot().Shell}) by {AuthOf(ctx).DeviceId ?? "local"}");
+                return Json(s.Snapshot());
+            }
+            catch (BatchRunException ex) { return Error(ex.Status, ex.Message); }
+            catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+                Log.Error($"command from {id} failed to start: {ex.Message}");
+                return Error(500, "셸을 시작하지 못했습니다: " + ex.Message);
+            }
+        });
+
         // 내 질문 (0.2.226+): everything the person asked in this conversation, from its beginning. The first read of a
         // very long one takes several calls (more = true, percent). Guests are refused by ShareAccess (not in its list).
         app.MapGet("/api/sessions/{id}/questions", (string id) =>

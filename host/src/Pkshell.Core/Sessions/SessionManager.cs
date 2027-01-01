@@ -65,6 +65,17 @@ public sealed class SessionManager : IDisposable
         return Start(BatchRun.Launch(file), new CreateSessionRequest { Title = Path.GetFileName(file), Cols = cols, Rows = rows }, null, null);
     }
 
+    /// <summary>A session in <paramref name="cwd"/> that runs <paramref name="command"/> once (<see cref="CommandRun"/>) and stays at its prompt.</summary>
+    public HostSession RunCommand(string? command, string? shell, string? cwd, int? cols, int? rows)
+    {
+        command = CommandRun.Check(command);
+        var (launch, typed) = CommandRun.Launch(shell, command, cwd);
+        var title = command.ReplaceLineEndings(" ").Trim();
+        var s = Start(launch, new CreateSessionRequest { Title = title.Length <= 60 ? title : title[..59] + "…", Cols = cols, Rows = rows }, null, null);
+        if (typed != null) s.WriteInput(System.Text.Encoding.UTF8.GetBytes(typed));
+        return s;
+    }
+
     /// <summary>
     /// An admin terminal (DESIGN §20): the shell runs in the elevated broker, which checks <paramref name="signed"/>.
     /// Throws <see cref="Admin.AdminRefusedException"/>. It leaves no history and ends with this host.
