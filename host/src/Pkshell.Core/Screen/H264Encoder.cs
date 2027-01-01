@@ -46,6 +46,7 @@ public sealed unsafe class H264Encoder : IDisposable
     private static readonly Guid IidTexture2D = new("6f15aaf2-d208-4e89-9ab4-489535d34f9c");
     private static readonly Guid CodecLowLatencyMode = LowLatency; // CODECAPI_AVLowLatencyMode has the same GUID
     private static readonly Guid CodecRateControlMode = new(0x1c0608e9, 0x370c, 0x4710, 0x8a, 0x58, 0xcb, 0x61, 0x81, 0xc4, 0x24, 0x23);
+    private static readonly Guid CodecBufferSize = new(0x0db96574, 0xb6a4, 0x4c8b, 0x81, 0x06, 0x37, 0x73, 0xde, 0x03, 0x10, 0xcd); // CODECAPI_AVEncCommonBufferSize, bits
     private static readonly Guid CodecMeanBitRate = new(0xf7222374, 0x2144, 0x4815, 0xb5, 0x50, 0xa3, 0x7f, 0x8e, 0x12, 0xee, 0x52);
     private static readonly Guid CodecGopSize = new(0x95f31b26, 0x95a4, 0x41aa, 0x93, 0x03, 0x24, 0x6a, 0x7f, 0xc6, 0xee, 0xf1);
     private static readonly Guid CodecBPictureCount = new(0x8d390aac, 0xdc5c, 0x4200, 0xb5, 0x7f, 0x81, 0x4d, 0x04, 0xba, 0xba, 0xb2);
@@ -78,7 +79,7 @@ public sealed unsafe class H264Encoder : IDisposable
 
     private readonly ID3D11Device _device;
     private readonly ID3D11DeviceContext _context;
-    private readonly int _width, _height, _fps, _keySeconds;
+    private readonly int _width, _height, _fps, _keySeconds, _buffer;
     private IMFActivate? _activate;
     private IMFTransform? _mft;
     private IMFDXGIDeviceManager? _manager;
@@ -101,7 +102,7 @@ public sealed unsafe class H264Encoder : IDisposable
     /// <summary>Frames given to the hardware encoder whose output has not come back yet (it may still read their texture).</summary>
     public int InFlight => _inFlight;
 
-    private H264Encoder(ID3D11Device device, ID3D11DeviceContext context, int width, int height, int fps, int keySeconds)
+    private H264Encoder(ID3D11Device device, ID3D11DeviceContext context, int width, int height, int fps, int keySeconds, int buffer)
     {
         _device = device;
         _context = context;
@@ -109,6 +110,7 @@ public sealed unsafe class H264Encoder : IDisposable
         _height = height;
         _fps = fps;
         _keySeconds = keySeconds;
+        _buffer = buffer;
     }
 
     /// <summary>
@@ -116,7 +118,7 @@ public sealed unsafe class H264Encoder : IDisposable
     /// is reported to <paramref name="log"/> with its HRESULT. Throws when none works.
     /// </summary>
     public static H264Encoder Create(ID3D11Device device, ID3D11DeviceContext context, int width, int height, int fps, int bitrate,
-        bool allowHardware, Action<string> log, int keySeconds = 4)
+        bool allowHardware, Action<string> log, int keySeconds = 4, int buffer = 0)
     {
         var errors = new List<string>();
         foreach (bool hw in allowHardware ? new[] { true, false } : new[] { false })
@@ -125,7 +127,7 @@ public sealed unsafe class H264Encoder : IDisposable
             for (int i = 0; i < candidates.Count; i++)
             {
                 // The encoder owns its activation object from here on (released by Dispose).
-                var enc = new H264Encoder(device, context, width, height, fps, keySeconds) { Hardware = hw, _activate = candidates[i] };
+                var enc = new H264Encoder(device, context, width, height, fps, keySeconds, buffer) { Hardware = hw, _activate = candidates[i] };
                 string name = "?";
                 try
                 {
@@ -249,6 +251,8 @@ public sealed unsafe class H264Encoder : IDisposable
         SetCodecValue(CodecLowLatencyMode, VtBool, 1);
         SetCodecValue(CodecRateControlMode, VtUi4, 0); // eAVEncCommonRateControlMode_CBR
         SetCodecValue(CodecMeanBitRate, VtUi4, (uint)bitrate);
+        // NVIDIA's encoder reads this only here, before the media types (later it answers S_OK and ignores it; AVEncVideoMinQP always).
+        if (_buffer > 0) SetCodecValue(CodecBufferSize, VtUi4, (uint)_buffer);
         SetCodecValue(CodecBPictureCount, VtUi4, 0);
         // A key frame now and then even when no viewer asks: a decoder that missed one recovers by itself.
         SetCodecValue(CodecGopSize, VtUi4, (uint)(_fps * _keySeconds));

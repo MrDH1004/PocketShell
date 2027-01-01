@@ -283,7 +283,7 @@ public sealed class ScreenStreamer : IDisposable
     {
         using var cap = new DesktopCapture(options.Monitor, options.MaxSize);
         using var enc = H264Encoder.Create(cap.Device, cap.Context, cap.Width, cap.Height, options.Fps, options.Bitrate, options.AllowHardware,
-            Log.Warn, keySeconds: options.Adaptive ? 60 : 4);
+            Log.Warn, keySeconds: options.Adaptive ? 60 : 4, buffer: options.Adaptive ? EncoderBuffer : 0);
         Encoder = $"{(enc.Hardware ? "hw" : "sw")}: {enc.Name}";
         Log.Info($"screen: started {cap.MonitorName} {cap.SourceWidth}x{cap.SourceHeight} -> {cap.Width}x{cap.Height} @{options.Fps} fps, "
                  + $"{options.Bitrate / 1000} kbps, encoder {Encoder}");
@@ -422,6 +422,9 @@ public sealed class ScreenStreamer : IDisposable
             Settle(Dispatch(output, cap.Width, cap.Height));
         }
     }
+
+    /// <summary>Bits. Keeps a whole new page after a still picture at about 150 KB in one picture; without it, 1.1 MB (5 s at 2 Mbps).</summary>
+    private const int EncoderBuffer = 200_000;
 
     /// <summary>More than this adds nothing one could see on a phone.</summary>
     private const int SettleBytes = 500_000;
