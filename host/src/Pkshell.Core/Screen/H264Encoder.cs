@@ -426,7 +426,7 @@ public sealed unsafe class H264Encoder : IDisposable
     /// The hardware encoder works on Media Foundation work-queue threads: releasing it while a frame is still being
     /// encoded there crashed the process (access violation in nvEncMFTH264x on an RTWorkQ thread after a monitor
     /// switch). Drain first and wait (up to 1 s) for METransformDrainComplete, consuming the last outputs, so no work
-    /// item of this encoder is left when it and its D3D device go away.
+    /// item of this encoder is left when its D3D device goes away (the last one may still be on its way out: see <see cref="Dispose"/>).
     /// </summary>
     private void Drain()
     {
@@ -459,21 +459,43 @@ public sealed unsafe class H264Encoder : IDisposable
         catch (SharpGenException) { /* the encoder failed already: released below either way */ }
     }
 
+    /// <summary>
+    /// How long a hardware encoder that has finished stays in memory. NVIDIA's reports "drain complete" from inside its
+    /// last work item, and that item locks a critical section of the encoder afterwards: releasing it at once still crashed
+    /// the whole host now and then (two dumps: nvEncMFTH264x on an RTWorkQ thread, when the last viewer left). Not longer:
+    /// the driver allows only a few encoders at a time.
+    /// </summary>
+    private const int ReleaseDelayMs = 1000;
+
     public void Dispose()
     {
         Drain();
-        if (_codecApi != IntPtr.Zero) { Marshal.Release(_codecApi); _codecApi = IntPtr.Zero; }
-        if (_events != IntPtr.Zero) { Marshal.Release(_events); _events = IntPtr.Zero; }
-        _mft?.Dispose();
-        _mft = null;
-        // Releases the encoder object itself (the hardware encoder session) even if something still holds a reference.
-        try { _activate?.ShutdownObject(); }
-        catch (SharpGenException ex) when (ex.HResult == ENotImpl) { }
-        _activate?.Dispose();
-        _activate = null;
-        _manager?.Dispose();
-        _manager = null;
         _staging?.Dispose();
         _staging = null;
+        var (mft, activate, manager, codecApi, events) = (_mft, _activate, _manager, _codecApi, _events);
+        (_mft, _activate, _manager, _codecApi, _events) = (null, null, null, IntPtr.Zero, IntPtr.Zero);
+        // Media Foundation stays up until then (it counts its users). The manager keeps the D3D device alive.
+        if (Hardware && mft != null && MediaFactory.MFStartup(true).Success)
+        {
+            _ = Task.Delay(ReleaseDelayMs).ContinueWith(_ =>
+            {
+                try { Release(); }
+                catch (Exception ex) { Util.Log.Warn($"screen: releasing the encoder failed: {ex.Message}"); }
+                finally { MediaFactory.MFShutdown(); }
+            }, TaskScheduler.Default);
+        }
+        else Release();
+
+        void Release()
+        {
+            if (codecApi != IntPtr.Zero) Marshal.Release(codecApi);
+            if (events != IntPtr.Zero) Marshal.Release(events);
+            mft?.Dispose();
+            // Releases the encoder object itself (the hardware encoder session) even if something still holds a reference.
+            try { activate?.ShutdownObject(); }
+            catch (SharpGenException ex) when (ex.HResult == ENotImpl) { }
+            activate?.Dispose();
+            manager?.Dispose();
+        }
     }
 }
