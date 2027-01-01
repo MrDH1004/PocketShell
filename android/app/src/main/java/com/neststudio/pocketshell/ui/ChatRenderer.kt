@@ -8,7 +8,6 @@ import android.graphics.drawable.GradientDrawable
 import android.text.SpannableString
 import android.text.SpannableStringBuilder
 import android.text.Spanned
-import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
 import android.util.TypedValue
 import android.view.Gravity
@@ -26,7 +25,6 @@ import androidx.core.content.res.ResourcesCompat
 import com.neststudio.pocketshell.R
 import com.neststudio.pocketshell.core.ChatBlocks
 import com.neststudio.pocketshell.core.CodeHighlight
-import com.neststudio.pocketshell.core.CodeToken
 import com.neststudio.pocketshell.core.MdBlock
 import com.neststudio.pocketshell.core.TerminalLinks
 import io.noties.markwon.AbstractMarkwonPlugin
@@ -221,16 +219,7 @@ class ChatRenderer(private val context: Context, private val filePaths: Boolean,
         val links = WebLinks.find(code, filePaths)
         if (toks.isEmpty() && links.isEmpty()) return code
         val s = SpannableString(code)
-        for (t in toks) {
-            val c = when (t.kind) {
-                CodeToken.Kind.KEYWORD -> CODE_KEYWORD
-                CodeToken.Kind.STRING -> CODE_STRING
-                CodeToken.Kind.COMMENT -> CODE_COMMENT
-                CodeToken.Kind.NUMBER -> CODE_NUMBER
-            }
-            s.setSpan(ForegroundColorSpan(c), t.start, t.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            if (t.kind == CodeToken.Kind.COMMENT) s.setSpan(StyleSpan(Typeface.ITALIC), t.start, t.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-        }
+        CodeColors.add(s, toks)
         WebLinks.add(context, s, links) // last: over the string / comment colour
         return s
     }
@@ -259,9 +248,5 @@ class ChatRenderer(private val context: Context, private val filePaths: Boolean,
         val HEADING_SCALE = floatArrayOf(1.30f, 1.18f, 1.07f, 1f, 1f, 1f)
         const val TABLE_CELL_MAX_DP = 220
         private const val CACHE_MAX = 400
-        private const val CODE_KEYWORD = 0xFFC79BE8.toInt()
-        private const val CODE_STRING = 0xFF9CCB8A.toInt()
-        private const val CODE_COMMENT = 0xFF6F7782.toInt()
-        private const val CODE_NUMBER = 0xFFE3B55A.toInt()
     }
 }

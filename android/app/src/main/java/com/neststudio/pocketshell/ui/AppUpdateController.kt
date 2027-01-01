@@ -135,7 +135,7 @@ class AppUpdateController(private val activity: AppCompatActivity, private val p
         } else if (gh != null) {
             b.setPositiveButton(activity.getString(R.string.update_from_github, gh.candidate.version.toString())) { _, _ -> download(gh) }
         }
-        b.show()
+        PatchNotesController.small(b.show())
     }
 
     /** Floating "새 버전 x · 눌러서 설치" over the screen; closing it hides that version until a newer one. */

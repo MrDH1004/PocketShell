@@ -75,7 +75,7 @@ class ChatBlocksTest {
             kinds("val s = \"a // b\" // c", "kotlin"),
         )
         assertEquals(
-            listOf("def" to CodeToken.Kind.KEYWORD, "return" to CodeToken.Kind.KEYWORD, "42" to CodeToken.Kind.NUMBER, "# x" to CodeToken.Kind.COMMENT),
+            listOf("def" to CodeToken.Kind.KEYWORD, "f" to CodeToken.Kind.FUNCTION, "return" to CodeToken.Kind.KEYWORD, "42" to CodeToken.Kind.NUMBER, "# x" to CodeToken.Kind.COMMENT),
             kinds("def f():\n    return 42 # x", "Python"),
         )
         assertEquals(listOf("/* a\nb */" to CodeToken.Kind.COMMENT, "0x1F" to CodeToken.Kind.NUMBER), kinds("/* a\nb */ x1 = 0x1F;", "c"))

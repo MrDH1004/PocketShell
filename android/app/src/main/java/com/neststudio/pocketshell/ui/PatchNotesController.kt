@@ -1,8 +1,17 @@
 package com.neststudio.pocketshell.ui
 
+import android.graphics.Typeface
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.AbsoluteSizeSpan
+import android.text.style.BulletSpan
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
+import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.neststudio.pocketshell.BuildConfig
 import com.neststudio.pocketshell.R
@@ -47,7 +56,7 @@ object PatchNotesController {
             val fresh = PatchNotes.since(entries, SemVer.parse(prefs.patchNotesSeen), current)
             prefs.patchNotesSeen = current.toString()
             if (fresh.isEmpty() || activity.isFinishing || activity.isDestroyed) return@launch
-            show(activity, activity.getString(R.string.patch_notes_updated, current.toString()), PatchNotes.format(fresh))
+            show(activity, activity.getString(R.string.patch_notes_updated, current.toString()), compact(activity, fresh))
         }
     }
 
@@ -60,18 +69,56 @@ object PatchNotesController {
                 return@launch
             }
             if (activity.isFinishing || activity.isDestroyed) return@launch
-            val text = if (entries.isEmpty()) activity.getString(R.string.patch_notes_empty) else PatchNotes.format(entries)
+            val text = if (entries.isEmpty()) activity.getString(R.string.patch_notes_empty) else compact(activity, entries)
             show(activity, activity.getString(R.string.patch_notes_menu), text)
         }
     }
 
-    private fun show(activity: AppCompatActivity, title: String, text: String) {
-        AlertDialog.Builder(activity)
+    private fun show(activity: AppCompatActivity, title: String, text: CharSequence) {
+        val dialog = AlertDialog.Builder(activity)
             .setTitle(title)
             .setMessage(text)
             .setPositiveButton(R.string.confirm, null)
             .show()
+        small(dialog)
     }
+
+    /** Notes take little room: small type and tight lines (the system font size still counts). */
+    fun small(dialog: AlertDialog) {
+        dialog.findViewById<TextView>(android.R.id.message)?.apply {
+            textSize = BODY_SP
+            setLineSpacing(0f, 1f)
+            includeFontPadding = false
+        }
+    }
+
+    /** One line per section head, its items right under it with a hanging bullet. */
+    private fun compact(activity: AppCompatActivity, entries: List<PatchNotes.Entry>): CharSequence {
+        val d = activity.resources.displayMetrics.density
+        val out = SpannableStringBuilder()
+        for (e in entries) {
+            if (out.isNotEmpty()) {
+                out.append("\n\n")
+                // The blank line between sections is lower than a line of text.
+                out.setSpan(AbsoluteSizeSpan((BODY_SP / 2).toInt(), true), out.length - 1, out.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            val name = out.length
+            out.append("v${e.version}")
+            out.setSpan(StyleSpan(Typeface.BOLD), name, out.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            out.setSpan(ForegroundColorSpan(ContextCompat.getColor(activity, R.color.accent)), name, out.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            if (e.date.isNotEmpty()) out.append("  ${e.date}")
+            val items = out.length
+            for (i in e.items) out.append("\n").append(i)
+            var from = items + 1
+            for (i in e.items) {
+                out.setSpan(BulletSpan((d * 6).toInt()), from, from + i.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                from += i.length + 1
+            }
+        }
+        return out
+    }
+
+    private const val BODY_SP = 12f
 
     private suspend fun fetch(): List<PatchNotes.Entry> = withContext(Dispatchers.IO) {
         val req = Request.Builder().url(URL).header("User-Agent", AppUpdater.USER_AGENT).build()

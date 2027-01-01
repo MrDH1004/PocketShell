@@ -53,6 +53,11 @@
         <item name="titleTextColor">@color/text_primary</item>
     </style>
 
+    <!-- A list made in code gets its scrollbar from here. -->
+    <style name="ThemeOverlay.Pkshell.Scrollbar" parent="">
+        <item name="android:scrollbars">vertical</item>
+    </style>
+
     <!-- File browser: narrower action buttons, so the title keeps room beside four icons on a 360dp phone. -->
     <style name="ThemeOverlay.Pkshell.FilesToolbar" parent="">
         <item name="actionButtonStyle">@style/Widget.Pkshell.ActionButton.Narrow</item>

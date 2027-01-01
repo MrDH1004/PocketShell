@@ -39,10 +39,12 @@ import com.neststudio.pocketshell.core.PcPath
 import com.neststudio.pocketshell.core.PreviewKind
 import com.neststudio.pocketshell.core.ExternalDocs
 import com.neststudio.pocketshell.core.OpenRoute
+import com.neststudio.pocketshell.core.EditDrafts
 import com.neststudio.pocketshell.core.EditRefusal
 import com.neststudio.pocketshell.core.EditSession
 import com.neststudio.pocketshell.core.Sha256
 import com.neststudio.pocketshell.core.TextEdit
+import com.neststudio.pocketshell.core.ViewerMode
 import com.neststudio.pocketshell.net.ApiClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -95,6 +97,7 @@ class FileViewerActivity : AppCompatActivity() {
         }
         api = apiClient
 
+        mode = ViewerMode(FilePreview.isMarkdown(name))
         toolbar = MaterialToolbar(this).apply {
             title = name
             subtitle = if (size >= 0) FilePreview.humanSize(size) else null
@@ -112,8 +115,9 @@ class FileViewerActivity : AppCompatActivity() {
                 when (it.itemId) {
                     MENU_CHAT -> ChatWith.start(this@FileViewerActivity, ChatWith.Item.PcFiles(listOf(path)))
                     MENU_DOWNLOAD -> { com.neststudio.pocketshell.net.TailscaleControl.holdForPicker(); save.launch(name) }
-                    MENU_MARKDOWN -> toggleMarkdown()
+                    MENU_MARKDOWN -> switchTo { mode.toggleSource() }
                     MENU_EDIT -> startEdit()
+                    MENU_VIEW -> switchTo { mode.view() }
                     MENU_SAVE -> save(force = false)
                     MENU_RUN -> runBatch()
                 }
@@ -128,16 +132,26 @@ class FileViewerActivity : AppCompatActivity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(toolbar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(unsavedBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(stage, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         }
         setContentView(root)
         root.applySystemInsets(includeIme = true)
-        // Unsaved edits: ask before leaving.
+        // From the editor back to the view; leaving with unsaved edits asks first.
         onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (edit?.let { syncEdit(); it.dirty } == true) confirmLeave() else finish()
+                val line = topLine()
+                when (mode.back(dirty())) {
+                    ViewerMode.Back.VIEW -> showMode(line)
+                    ViewerMode.Back.ASK -> confirmLeave()
+                    ViewerMode.Back.CLOSE -> finish()
+                }
             }
         })
+        savedInstanceState?.getString(STATE_MODE)?.let { mode = ViewerMode(mode.markdown, ViewerMode.Mode.valueOf(it)) }
+        restoredLine = savedInstanceState?.getFloat(STATE_LINE, -1f)?.takeIf { it >= 0 }
+        drafts.purge(System.currentTimeMillis())
+        if (savedInstanceState?.containsKey(STATE_DRAFT) == true && restoreDraft(savedInstanceState)) return
 
         val kind = FilePreview.kind(name, if (size >= 0) size else 0)
         when (kind) {
@@ -239,6 +253,7 @@ class FileViewerActivity : AppCompatActivity() {
         }
         if (isFinishing) pdfFile.delete()
         webProxy?.stop()
+        if (isFinishing) draftKey?.let(drafts::delete)
     }
 
     /** The shown file's bytes into [out]: the PC file, or the web address fetched through the PC (the 로컬창's proxy). */
@@ -367,33 +382,123 @@ class FileViewerActivity : AppCompatActivity() {
             return
         }
         val text = withContext(Dispatchers.Default) { FilePreview.decodeText(bytes) }
-        shownText = text
         loadedBytes = bytes
-        // Editing: not for a session shared with this phone (the PC refuses guests anyway).
-        if (url == null && (application as PkshellApp).pairing()?.share == null) {
-            toolbar.menu.add(0, MENU_EDIT, 0, R.string.edit_file).setIcon(R.drawable.ic_edit)
-                .setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS)
-        }
+        shownText = text
         val line = intent.getIntExtra(EXTRA_LINE, 0)
-        if (FilePreview.isMarkdown(name)) {
-            toolbar.menu.add(0, MENU_MARKDOWN, 0, R.string.files_markdown_raw).setIcon(R.drawable.ic_code)
-                .setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS)
-            if (line > 0) toggleMarkdown() // a line was asked for: the raw text, where lines are numbered
-            else showMarkdown(text)
-        } else showRawText(text)
-        if (line > 0) scrollToLine(line)
+        val restored = restoredLine
+        when {
+            // The editor was open, without changes, when Android dropped the screen.
+            mode.mode == ViewerMode.Mode.EDIT -> { mode.view(); showMode(restored ?: 0f); startEdit(restored ?: 0f) }
+            restored != null -> showMode(restored)
+            line > 0 -> {
+                if (mode.mode == ViewerMode.Mode.RENDERED) mode.toggleSource() // a line was asked for: the text, where lines are numbered
+                showMode(0f)
+                scrollToLine(line - 1f, above = 0.25f)
+            }
+            else -> showMode(0f)
+        }
     }
 
-    /** Scrolls the raw text so line [line] (1-based) is near the top, once it is laid out. */
-    private fun scrollToLine(line: Int) {
-        val scroll = body.getChildAt(0) as? ScrollView ?: return
+    /** Rendered page, text or editor, and what the toolbar offers in each. */
+    private var mode = ViewerMode(false)
+    private var mdView: MdView? = null
+    private var restoredLine: Float? = null
+
+    private fun dirty(): Boolean = edit?.let { syncEdit(); it.dirty } == true
+
+    /** What the views show: the text being edited, or the file's. */
+    private fun currentText(): String = edit?.current ?: shownText.orEmpty()
+
+    private fun switchTo(change: () -> Unit) {
+        val line = topLine()
+        if (mode.mode != ViewerMode.Mode.EDIT && viewMoved()) leftEditorAt = -1 // the next view starts unscrolled, the reader did move
+        syncEdit()
+        change()
+        showMode(line)
+    }
+
+    /** Shows [mode]'s view with source line [line] (0-based, with a fraction) at the top. */
+    private fun showMode(line: Float) {
+        syncMenu()
+        if (mode.mode != ViewerMode.Mode.EDIT) {
+            editor?.let { getSystemService(android.view.inputmethod.InputMethodManager::class.java)?.hideSoftInputFromWindow(it.windowToken, 0) }
+        }
+        when (mode.mode) {
+            ViewerMode.Mode.RENDERED -> showMarkdown(currentText(), line)
+            ViewerMode.Mode.TEXT -> { showRawText(currentText()); scrollToLine(line) }
+            ViewerMode.Mode.EDIT -> showEditor(line)
+        }
+    }
+
+    private fun syncMenu() {
+        for (id in listOf(MENU_EDIT, MENU_VIEW, MENU_SAVE, MENU_MARKDOWN)) toolbar.menu.removeItem(id)
+        fun add(id: Int, title: Int, icon: Int) = toolbar.menu.add(0, id, 0, title).setIcon(icon).setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS)
+        // Editing: not for a session shared with this phone (the PC refuses guests anyway).
+        for (b in mode.buttons(canEdit = url == null && (application as PkshellApp).pairing()?.share == null)) when (b) {
+            ViewerMode.Button.EDIT -> add(MENU_EDIT, R.string.edit_file, R.drawable.ic_edit)
+            ViewerMode.Button.VIEW -> add(MENU_VIEW, R.string.edit_view, R.drawable.ic_visibility)
+            ViewerMode.Button.SAVE -> add(MENU_SAVE, R.string.edit_save, R.drawable.ic_check)
+            ViewerMode.Button.SOURCE -> add(MENU_MARKDOWN, R.string.files_markdown_raw, R.drawable.ic_code)
+            ViewerMode.Button.RENDERED -> add(MENU_MARKDOWN, R.string.files_markdown_rendered, R.drawable.ic_visibility)
+        }
+        unsavedBar.visibility = if (mode.unsavedBar(edit?.dirty == true)) View.VISIBLE else View.GONE
+    }
+
+    /** "저장 안 됨" over a view that shows edits the PC does not have yet. */
+    private val unsavedBar by lazy {
+        val d = resources.displayMetrics.density
+        LinearLayout(this).apply {
+            visibility = View.GONE
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(androidx.core.content.ContextCompat.getColor(context, R.color.ink_2))
+            setPadding((d * 16).toInt(), 0, (d * 4).toInt(), 0)
+            addView(TextView(context).apply {
+                setText(R.string.edit_unsaved_bar)
+                textSize = 13f
+                setTextColor(androidx.core.content.ContextCompat.getColor(context, R.color.attention))
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(com.google.android.material.button.MaterialButton(context, null, com.google.android.material.R.attr.borderlessButtonStyle).apply {
+                setText(R.string.edit_save)
+                setOnClickListener { save(force = false) }
+            })
+        }
+    }
+
+    /** The source line at the top of what is shown now (0-based, with a fraction). */
+    private fun topLine(): Float = when (mode.mode) {
+        ViewerMode.Mode.RENDERED -> mdView?.topLine() ?: 0f
+        ViewerMode.Mode.EDIT -> editor?.let { lineAt(it, it.scrollY) } ?: 0f
+        ViewerMode.Mode.TEXT -> rawText()?.let { (scroll, tv) -> lineAt(tv, scroll.scrollY) } ?: 0f
+    }
+
+    // Neither the text view nor the editor wraps: a layout line is a source line.
+    private fun lineAt(tv: TextView, y: Int): Float {
+        val layout = tv.layout ?: return 0f
+        if (y <= 0) return 0f
+        val i = layout.getLineForVertical(y - tv.paddingTop)
+        val h = (layout.getLineBottom(i) - layout.getLineTop(i)).coerceAtLeast(1)
+        return i + ((y - tv.paddingTop - layout.getLineTop(i)).toFloat() / h).coerceIn(0f, 0.99f)
+    }
+
+    private fun yOf(tv: TextView, line: Float): Int {
+        val layout = tv.layout ?: return 0
+        if (line <= 0f) return 0
+        val i = line.toInt().coerceIn(0, layout.lineCount - 1)
+        return tv.paddingTop + layout.getLineTop(i) + ((layout.getLineBottom(i) - layout.getLineTop(i)) * (line - i).coerceIn(0f, 1f)).toInt()
+    }
+
+    private fun rawText(): Pair<ScrollView, TextView>? {
+        val scroll = body.getChildAt(0) as? ScrollView ?: return null
+        val tv = ((scroll.getChildAt(0) as? LinearLayout)?.getChildAt(1) as? HorizontalScrollView)?.getChildAt(0) as? TextView ?: return null
+        return scroll to tv
+    }
+
+    /** Scrolls the text so [line] (0-based) is at the top, or [above] of the screen below it, once it is laid out. */
+    private fun scrollToLine(line: Float, above: Float = 0f) {
+        val (scroll, tv) = rawText() ?: return
         scroll.post {
-            val tv = (scroll.getChildAt(0) as? LinearLayout)?.let { row ->
-                ((row.getChildAt(1) as? HorizontalScrollView)?.getChildAt(0)) as? TextView
-            } ?: return@post
-            val layout = tv.layout ?: return@post
-            val i = (line - 1).coerceIn(0, layout.lineCount - 1)
-            scroll.scrollTo(0, (tv.paddingTop + layout.getLineTop(i) - scroll.height / 4).coerceAtLeast(0))
+            scroll.scrollTo(0, (yOf(tv, line) - (scroll.height * above).toInt()).coerceAtLeast(0))
+            rawLandedAt = scroll.scrollY
         }
     }
 
@@ -403,7 +508,8 @@ class FileViewerActivity : AppCompatActivity() {
     private var editor: EditText? = null
     private var saving = false
 
-    private fun startEdit() {
+    private fun startEdit(line: Float = topLine()) {
+        if (edit != null) { mode.edit(); return showMode(line) } // the edits so far go on
         val bytes = loadedBytes ?: return
         val refusal = TextEdit.refusal(bytes)
         if (refusal != null) {
@@ -417,12 +523,38 @@ class FileViewerActivity : AppCompatActivity() {
         val file = TextEdit.decode(bytes) ?: return
         edit = EditSession(file)
         if (file.mixed) Toast.makeText(this, getString(R.string.edit_mixed_endings, file.lineEnding.name), Toast.LENGTH_LONG).show()
-        toolbar.menu.removeItem(MENU_EDIT)
-        toolbar.menu.removeItem(MENU_MARKDOWN)
-        toolbar.menu.add(0, MENU_SAVE, 0, R.string.edit_save).setIcon(R.drawable.ic_check)
-            .setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS)
+        mode.edit()
+        showMode(line)
+    }
+
+    /** Where the editor was when the view took its place, and the line the view then showed. */
+    private var leftEditorAt = -1
+
+    private fun showEditor(line: Float) {
+        val s = edit ?: return
+        val kept = editor
+        val et = kept ?: newEditor(s.current).also { editor = it }
+        toolbarSubtitle(getString(R.string.edit_mode, if (s.file.bom) "UTF-8 BOM" else "UTF-8", s.file.lineEnding.name))
+        // The view was only looked at, not scrolled: exactly where the cursor was. Else the line being read.
+        val back = leftEditorAt.takeIf { kept != null && it >= 0 && !viewMoved() }
+        body.removeAllViews()
+        body.addView(et, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        et.requestFocus()
+        et.post {
+            val y = back ?: yOf(et, line)
+            if (back == null) et.layout?.let { l -> et.setSelection(l.getLineStart(kotlin.math.ceil(line).toInt().coerceIn(0, l.lineCount - 1))) }
+            // After the cursor has been brought into view.
+            et.post { et.scrollTo(et.scrollX, y.coerceAtMost(maxOf(0, (et.layout?.height ?: 0) + et.paddingTop + et.paddingBottom - et.height))) }
+        }
+    }
+
+    /** Where the text view was put; elsewhere means the reader scrolled it. */
+    private var rawLandedAt = -1
+    private fun viewMoved(): Boolean = mdView?.takeIf { it.parent != null }?.moved ?: (rawText()?.first?.scrollY != rawLandedAt && rawLandedAt >= 0)
+
+    private fun newEditor(text: String): EditText {
         val pad = (resources.displayMetrics.density * 12).toInt()
-        val et = EditText(this).apply {
+        return EditText(this).apply {
             typeface = TerminalFont.of(com.neststudio.pocketshell.data.UiPrefs(this@FileViewerActivity).fontId).typeface(this@FileViewerActivity)
             textSize = 13f
             setLineSpacing(0f, 1.15f)
@@ -432,20 +564,46 @@ class FileViewerActivity : AppCompatActivity() {
             setPadding(pad, pad, pad, pad)
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
                 android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-            setText(file.text)
+            setText(text)
             setTextColor(androidx.core.content.ContextCompat.getColor(this@FileViewerActivity, R.color.text_primary))
+            if (mode.markdown) MdSourceColors(this)
         }
-        editor = et
-        toolbarSubtitle(getString(R.string.edit_mode, if (file.bom) "UTF-8 BOM" else "UTF-8", file.lineEnding.name))
-        body.removeAllViews()
-        body.addView(et, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        et.requestFocus()
+    }
+
+    private val drafts by lazy { EditDrafts(File(filesDir, "edit-drafts")) }
+    private var draftKey: String? = null
+
+    /** Android may drop this screen in the background: the mode, the place and unsaved edits come back with it. */
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (shownText == null) return // not a text, or not loaded yet
+        outState.putString(STATE_MODE, mode.mode.name)
+        outState.putFloat(STATE_LINE, topLine())
+        val s = edit
+        val base = loadedBytes
+        if (s == null || base == null || !dirty()) return
+        val key = draftKey ?: java.util.UUID.randomUUID().toString().also { draftKey = it }
+        if (drafts.write(key, base, s.current)) outState.putString(STATE_DRAFT, key)
+        else android.util.Log.w("FileViewer", "unsaved edits not kept")
+    }
+
+    /** False when the draft is gone: the file is loaded as usual. */
+    private fun restoreDraft(state: Bundle): Boolean {
+        val key = state.getString(STATE_DRAFT) ?: return false
+        val draft = drafts.read(key) ?: return false
+        val file = TextEdit.decode(draft.base) ?: return false
+        draftKey = key
+        loadedBytes = draft.base
+        shownText = file.text
+        edit = EditSession(file).apply { current = draft.text }
+        showMode(restoredLine ?: 0f)
+        return true
     }
 
     /** Copies the editor's text into the edit state. */
     private fun syncEdit() {
         val s = edit ?: return
-        editor?.let { s.current = it.text.toString() }
+        if (mode.mode == ViewerMode.Mode.EDIT) editor?.let { s.current = it.text.toString() }
     }
 
     private fun save(force: Boolean, mixedOk: Boolean = false, then: (() -> Unit)? = null) {
@@ -501,6 +659,7 @@ class FileViewerActivity : AppCompatActivity() {
         setResult(RESULT_OK) // the page this is the source of reloads
         shownText = sent
         loadedBytes = bytes
+        syncMenu()
         Toast.makeText(this, R.string.edit_saved, Toast.LENGTH_SHORT).show()
     }
 
@@ -574,43 +733,8 @@ class FileViewerActivity : AppCompatActivity() {
         androidx.appcompat.app.AlertDialog.Builder(this).setMessage(text).setPositiveButton(R.string.confirm, null).show()
     }
 
-    /** Text shown in this preview (a markdown file switches between rendered and raw). */
+    /** The file's text as loaded or last saved. */
     private var shownText: String? = null
-    private var markdownRaw = false
-    private val markwon by lazy {
-        io.noties.markwon.Markwon.builder(this)
-            .usePlugin(io.noties.markwon.ext.tables.TablePlugin.create(this))
-            .usePlugin(io.noties.markwon.ext.strikethrough.StrikethroughPlugin.create())
-            .usePlugin(object : io.noties.markwon.AbstractMarkwonPlugin() {
-                override fun configureTheme(builder: io.noties.markwon.core.MarkwonTheme.Builder) {
-                    builder.linkColor(WebLinks.color(this@FileViewerActivity))
-                }
-
-                // Marked while rendering: a table's cells cannot be reached afterwards.
-                override fun configure(registry: io.noties.markwon.MarkwonPlugin.Registry) {
-                    registry.require(io.noties.markwon.core.CorePlugin::class.java) { core ->
-                        core.addOnTextAddedListener { visitor, text, start -> markLinks(visitor, text, start) }
-                    }
-                }
-
-                // Inline code as the core plugin renders it, plus its links.
-                override fun configureVisitor(builder: io.noties.markwon.MarkwonVisitor.Builder) {
-                    builder.on(org.commonmark.node.Code::class.java) { visitor, code ->
-                        val start = visitor.length()
-                        visitor.builder().append('\u00a0').append(code.literal).append('\u00a0')
-                        visitor.setSpansForNodeOptional(code, start)
-                        markLinks(visitor, code.literal, start + 1)
-                    }
-                }
-
-                private fun markLinks(visitor: io.noties.markwon.MarkwonVisitor, text: String, start: Int) {
-                    for (l in WebLinks.find(text, filePaths)) {
-                        visitor.builder().setSpan(WebLinks.Span(l, WebLinks.color(this@FileViewerActivity)), start + l.start, start + l.end)
-                    }
-                }
-            })
-            .build()
-    }
 
     /** Links of a PC file: web addresses and file paths. A web document has only its addresses. */
     private val filePaths get() = url == null
@@ -620,39 +744,25 @@ class FileViewerActivity : AppCompatActivity() {
         generateSequence(PcPath.parentOrTop(path)) { PcPath.parentOrTop(it) }.takeWhile { it.isNotEmpty() }.take(LINK_FOLDERS).toList()
     }
 
-    private fun toggleMarkdown() {
-        val text = shownText ?: return
-        markdownRaw = !markdownRaw
-        toolbar.menu.findItem(MENU_MARKDOWN)?.apply {
-            setTitle(if (markdownRaw) R.string.files_markdown_rendered else R.string.files_markdown_raw)
-            setIcon(if (markdownRaw) R.drawable.ic_visibility else R.drawable.ic_code)
-        }
-        if (markdownRaw) showRawText(text) else lifecycleScope.launch { showMarkdown(text) }
-    }
-
-    /** Rendered markdown (Markwon): wrapped to the screen, links open in the app ([WebLinks]). */
-    private suspend fun showMarkdown(text: String) {
-        val spanned = withContext(Dispatchers.Default) {
-            android.text.SpannableStringBuilder(markwon.toMarkdown(if (filePaths) com.neststudio.pocketshell.core.TerminalLinks.protectMarkdown(text) else text)).also { WebLinks.addToMarkdown(this@FileViewerActivity, it, filePaths) }
-        }
-        if (markdownRaw) return // switched to the raw text while rendering
-        val pad = (resources.displayMetrics.density * 16).toInt()
-        val tv = TextView(this).apply {
-            textSize = 15f
-            setLineSpacing(0f, 1.2f)
-            setTextColor(androidx.core.content.ContextCompat.getColor(this@FileViewerActivity, R.color.text_primary))
-            setPadding(pad, pad, pad, pad)
-        }
-        markwon.setParsedMarkdown(tv, spanned)
-        tv.movementMethod = null // Markwon set one: it selects the link under a finger; WebLinks does the taps
-        tv.isClickable = true
-        WebLinks.touch(tv, ::openLink)
+    /** Rendered markdown ([MdView]); one that cannot be drawn (nested too deep) shows its text instead. */
+    private fun showMarkdown(text: String, line: Float) {
+        keepEditorPlace()
+        val v = mdView ?: MdView(this, filePaths, ::openLink).also { mdView = it }
         toolbarSubtitle(getString(R.string.files_lines, text.count { it == '\n' } + 1))
         body.removeAllViews()
-        body.addView(ScrollView(this).apply { addView(tv) }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        body.addView(v, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        v.show(lifecycleScope, text, line) {
+            if (mode.mode == ViewerMode.Mode.RENDERED) switchTo { mode.toggleSource() }
+        }
+    }
+
+    private fun keepEditorPlace() {
+        editor?.takeIf { it.parent != null }?.let { leftEditorAt = it.scrollY }
     }
 
     private fun showRawText(text: String) {
+        keepEditorPlace()
+        rawLandedAt = -1
         val pad = (resources.displayMetrics.density * 16).toInt()
         val tv = TextView(this).apply {
             // Same font as the terminal (보기 설정), so code reads the same in both places.
@@ -787,6 +897,10 @@ class FileViewerActivity : AppCompatActivity() {
         private const val MENU_CHAT = 5
         private const val MENU_COPY_URL = 6
         private const val MENU_RUN = 7
+        private const val MENU_VIEW = 8
+        private const val STATE_MODE = "mode"
+        private const val STATE_LINE = "line"
+        private const val STATE_DRAFT = "draft"
 
         fun intent(context: Context, path: String, name: String, size: Long): Intent =
             Intent(context, FileViewerActivity::class.java)

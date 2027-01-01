@@ -783,6 +783,15 @@
     <string name="usage_title">AI 사용량</string>
     <string name="usage_desc">AI 사용량: %1$s. 눌러서 자세히</string>
     <string name="edit_file">편집</string>
+    <string name="edit_view">보기</string>
+    <string name="edit_unsaved_bar">저장 안 됨 · 편집한 내용을 보는 중</string>
+    <string name="md_image">[이미지] %1$s</string>
+    <string name="md_note">참고</string>
+    <string name="md_tip">팁</string>
+    <string name="md_important">중요</string>
+    <string name="md_warning">경고</string>
+    <string name="md_caution">주의</string>
+    <string name="md_cell_cut">… (원문 보기에서 전체 확인)</string>
     <string name="edit_save">저장</string>
     <string name="edit_discard">버리기</string>
     <string name="edit_mode">편집 중 · %1$s · %2$s</string>
