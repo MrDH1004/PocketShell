@@ -1326,7 +1326,7 @@ class TerminalActivity : AppCompatActivity() {
     private fun pasteText(text: String, send: (String) -> Unit = { terminalView.mEmulator?.paste(it); terminalView.resetImeLine() }) {
         if (readOnly) return
         if (!atPlainShell()) return send(text)
-        if (!com.neststudio.pocketshell.core.PasteText.hasLines(text)) return send(text.filter { it >= ' ' || it == '\t' })
+        if (!com.neststudio.pocketshell.core.PasteText.hasLines(text)) return send(com.neststudio.pocketshell.core.PasteText.line(text))
         val id = sessionId
         CommandSheet.askLines(this, text) { if (sessionId == id) send(it) }
     }

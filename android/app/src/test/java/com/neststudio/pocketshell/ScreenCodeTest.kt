@@ -348,6 +348,14 @@ class ScreenCodeTest {
     }
 
     @Test
+    fun oneLineLosesOnlyWhatNobodySees() {
+        assertEquals(" git status\t한글 😀 ", PasteText.line(" git\u200B status\t한\u202E글 😀 \u001B\r\n"))
+        val hidden = "\u00AD\u034F\u115F\u180E\u200D\u2060\u2066\u2069\u2800\u3164\uFE0F\uFFA0\uE000"
+        assertEquals("ab", CommandText.clean("a" + hidden + "b").text)
+        assertEquals(hidden.length, CommandText.clean("a" + hidden + "b").removed)
+    }
+
+    @Test
     fun severalCommandsAreNotRecommendedAsOne() {
         for (t in listOf("git add .\ngit commit -m x", "foreach (\$a in \$b) {\n  \$a\n}", "안녕하세요\n반갑습니다", "npm install\n\nnpm test"))
             assertFalse(t, PasteText.looksWrapped(t))

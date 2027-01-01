@@ -556,3 +556,20 @@ Claude 챗만. 세션(터미널)의 권한·빠른 승인·목록과는 따로�
 
 ### 20.6 시험 빌드
 `-p:AdminTest=true`(Debug만, Release는 빌드 오류, `release.ps1`도 문자열 검사)면 `PKSHELL_ADMIN_TEST_DIR` 폴더에서 권한 상승 없이 동작. 실제 UAC, 작업 등록, Program Files ACL은 이 빌드로 확인되지 않음.
+
+## 21. AI 답변 속 명령과 여러 줄 붙여넣기 (0.2.242+)
+
+### 21.1 API
+- `GET /api/sessions/{id}/code?since=<cursor>` → `{status:"ok", cursor, same, code:[{text, block, lang}]}` 또는 `{status:"none"|"unknown", reason}`. 최근 답변의 인라인 코드와 코드 블록 원문(`AgentCode`), 최신 답변부터. 최대 400개, 합계 20만 자, 하나 8000자. 게스트는 `/chat`과 같은 내용이라 GET만 허용.
+- `POST /api/sessions/{id}/run` body `{command, shell:"powershell"|"cmd"|"bash", cols?, rows?}` → 새 세션 JSON. 그 세션의 폴더에서 실행하고 프롬프트를 남김. 보이지 않는 글자·빈 명령 400, 8000자 초과 413, Git Bash 없음 409, 게스트·관리자 세션 403. 이전 호스트는 빈 404. 폰은 다시 보내지 않음(`once`).
+- 명령은 명령줄에 끼워 넣지 않음(`CommandRun`): PowerShell은 환경 변수 `PKSHELL_RUN_COMMAND` + `Invoke-Expression`, Git Bash는 환경 변수 + `eval`, cmd는 열린 셸에 입력.
+
+### 21.2 누르기
+- 대상: AI CLI(claude, codex)가 도는 세션. `ScreenCode.find`가 누른 칸의 명령을 찾음. 1) 공백과 보이지 않는 글자를 뺀 비교로 답변 원문과 한 가지로만 맞으면 원문. 2) 아니면 같은 색 구간이나 문단을 줄 배치로 합치고 "줄을 합친 결과, 확인 필요" 표시.
+- `Commands.shellOf`가 명령으로 보지 않는 말(`IMAGE_NAME`, 경로, 파일 이름, URL)은 메뉴 없이 전과 같음. 셸도 여기서 정하고 시트에서 바꿀 수 있음.
+- `CommandSheet`: 명령 전체를 고칠 수 있게 보임. 보이지 않는 글자(제어, 양방향, 폭 0)는 빼고 개수를 알림. 고친 글에 있으면 빼고 다시 누르게 함. 게스트·보기 전용은 복사만.
+- 관리자: §20 그대로. 서명 요청에 명령을 넣지 않으므로 PC는 열기 전에 명령을 모름. 지문 창 설명에 명령을 보이고, 명령은 폰 메모리에만 두었다가 새 관리자 세션의 빈 프롬프트가 보이면 봉인한 입력 한 번으로 보냄(20초 안에 안 보이면 보내지 않고 안내). 시작 폴더는 사용자 폴더. 이미 열린 관리자 세션으로는 보내지 않음.
+
+### 21.3 복사와 붙여넣기
+- 길게 눌러 복사(`SelectionText`, AI 세션의 두 줄 이상): 원문과 맞으면 원문, 아니면 폭 때문에 나뉜 줄만 합치고 들여쓰기를 뺌. 목록·표·로그·코드 줄과 확실하지 않은 줄은 줄바꿈 유지.
+- 일반 셸(cmd, PowerShell, 관리자)에 여러 줄을 넣으면 먼저 물음(`CommandSheet.askLines`): 한 줄로 합쳐 넣기, 그대로 넣기, 취소. 마지막 줄 뒤에 Enter를 붙이지 않음. 길게 눌러 붙여넣기, 키보드 클립보드, 문구, 음성, 공유가 모두 `pasteText`를 지남. AI CLI와 전체 화면 프로그램은 전과 같음.

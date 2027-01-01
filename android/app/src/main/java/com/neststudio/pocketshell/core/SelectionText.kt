@@ -108,6 +108,13 @@ object PasteText {
     /** [text] for a shell: no hidden characters, nothing after the last word (no Enter of its own). */
     fun forShell(text: String): String = CommandText.clean(text).text
 
+    /** One line for a shell: its spaces and tabs as they are, without line breaks at its ends or characters nobody sees. */
+    fun line(text: String): String {
+        val s = StringBuilder(text.length)
+        text.codePoints().forEach { if (it == '\t'.code || !CommandText.invisible(it)) s.appendCodePoint(it) }
+        return s.toString()
+    }
+
     fun hasLines(text: String): Boolean = '\n' in forShell(text)
 
     /** [text] read as one line that a screen or a program broke over several. */
