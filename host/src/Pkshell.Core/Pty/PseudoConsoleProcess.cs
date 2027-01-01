@@ -38,6 +38,24 @@ public sealed class PseudoConsoleProcess : IPty
     }
 
     public static PseudoConsoleProcess Start(string commandLine, string? workingDirectory, IDictionary<string, string>? envOverrides, int cols, int rows,
+        Action<byte[]> onOutput, Action<int> onExit) =>
+        Start(null, commandLine, string.IsNullOrEmpty(workingDirectory) || !Directory.Exists(workingDirectory) ? null : workingDirectory,
+            BuildEnvironmentBlock(envOverrides), IntPtr.Zero, cols, rows, onOutput, onExit);
+
+    /// <summary>Admin terminals: exactly this program, folder and environment (nothing of this process), inside this job.</summary>
+    public static PseudoConsoleProcess StartExact(string application, string commandLine, string workingDirectory, IDictionary<string, string> environment, IntPtr job,
+        int cols, int rows, Action<byte[]> onOutput, Action<int> onExit) =>
+        Start(application, commandLine, workingDirectory, EnvironmentBlock(environment), job, cols, rows, onOutput, onExit);
+
+    /// <param name="envBlock">HGlobal, freed here.</param>
+    private static PseudoConsoleProcess Start(string? application, string commandLine, string? workingDirectory, IntPtr envBlock, IntPtr job, int cols, int rows,
+        Action<byte[]> onOutput, Action<int> onExit)
+    {
+        try { return StartCore(application, commandLine, workingDirectory, envBlock, job, cols, rows, onOutput, onExit); }
+        finally { Marshal.FreeHGlobal(envBlock); }
+    }
+
+    private static PseudoConsoleProcess StartCore(string? application, string commandLine, string? workingDirectory, IntPtr envBlock, IntPtr job, int cols, int rows,
         Action<byte[]> onOutput, Action<int> onExit)
     {
         cols = Math.Clamp(cols, 1, short.MaxValue);
@@ -63,18 +81,26 @@ public sealed class PseudoConsoleProcess : IPty
         }
 
         IntPtr attrList = IntPtr.Zero;
-        IntPtr envBlock = IntPtr.Zero;
+        IntPtr jobList = IntPtr.Zero; // must stay valid until the attribute list is deleted
+        int attributes = job == IntPtr.Zero ? 1 : 2;
         try
         {
             IntPtr size = IntPtr.Zero;
             // First call is expected to fail with ERROR_INSUFFICIENT_BUFFER and return the required size.
-            Win32.InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref size);
+            Win32.InitializeProcThreadAttributeList(IntPtr.Zero, attributes, 0, ref size);
             if (size == IntPtr.Zero) throw Win32.LastError("InitializeProcThreadAttributeList(size)");
             attrList = Marshal.AllocHGlobal(size);
-            if (!Win32.InitializeProcThreadAttributeList(attrList, 1, 0, ref size))
+            if (!Win32.InitializeProcThreadAttributeList(attrList, attributes, 0, ref size))
                 throw Win32.LastError("InitializeProcThreadAttributeList");
             if (!Win32.UpdateProcThreadAttribute(attrList, 0, Win32.PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, hPC, (IntPtr)IntPtr.Size, IntPtr.Zero, IntPtr.Zero))
                 throw Win32.LastError("UpdateProcThreadAttribute(PSEUDOCONSOLE)");
+            if (job != IntPtr.Zero)
+            {
+                jobList = Marshal.AllocHGlobal(IntPtr.Size);
+                Marshal.WriteIntPtr(jobList, job);
+                if (!Win32.UpdateProcThreadAttribute(attrList, 0, Win32.PROC_THREAD_ATTRIBUTE_JOB_LIST, jobList, (IntPtr)IntPtr.Size, IntPtr.Zero, IntPtr.Zero))
+                    throw Win32.LastError("UpdateProcThreadAttribute(JOB_LIST)");
+            }
 
             var si = new Win32.STARTUPINFOEX();
             si.StartupInfo.cb = Marshal.SizeOf<Win32.STARTUPINFOEX>();
@@ -82,12 +108,10 @@ public sealed class PseudoConsoleProcess : IPty
             si.StartupInfo.dwFlags = Win32.STARTF_USESTDHANDLES;
             si.lpAttributeList = attrList;
 
-            envBlock = BuildEnvironmentBlock(envOverrides);
             // CreateProcessW may modify lpCommandLine in place, so it needs a writable NUL-terminated buffer.
             var cmd = (commandLine + "\0").ToCharArray();
-            string? cwd = string.IsNullOrEmpty(workingDirectory) || !Directory.Exists(workingDirectory) ? null : workingDirectory;
-            if (!Win32.CreateProcess(null, cmd, IntPtr.Zero, IntPtr.Zero, false,
-                    Win32.EXTENDED_STARTUPINFO_PRESENT | Win32.CREATE_UNICODE_ENVIRONMENT, envBlock, cwd, ref si, out var pi))
+            if (!Win32.CreateProcess(application, cmd, IntPtr.Zero, IntPtr.Zero, false,
+                    Win32.EXTENDED_STARTUPINFO_PRESENT | Win32.CREATE_UNICODE_ENVIRONMENT, envBlock, workingDirectory, ref si, out var pi))
                 throw Win32.LastError($"CreateProcess({commandLine})");
             Win32.CloseHandle(pi.hThread);
 
@@ -110,7 +134,7 @@ public sealed class PseudoConsoleProcess : IPty
                 Win32.DeleteProcThreadAttributeList(attrList);
                 Marshal.FreeHGlobal(attrList);
             }
-            if (envBlock != IntPtr.Zero) Marshal.FreeHGlobal(envBlock);
+            if (jobList != IntPtr.Zero) Marshal.FreeHGlobal(jobList);
         }
     }
 
@@ -139,8 +163,13 @@ public sealed class PseudoConsoleProcess : IPty
         }
         if (overrides != null)
             foreach (var kv in overrides) env[kv.Key] = kv.Value;
+        return EnvironmentBlock(env);
+    }
+
+    private static IntPtr EnvironmentBlock(IDictionary<string, string> env)
+    {
         var sb = new StringBuilder();
-        foreach (var kv in env) sb.Append(kv.Key).Append('=').Append(kv.Value).Append('\0');
+        foreach (var kv in new SortedDictionary<string, string>(env, StringComparer.OrdinalIgnoreCase)) sb.Append(kv.Key).Append('=').Append(kv.Value).Append('\0');
         sb.Append('\0');
         return Marshal.StringToHGlobalUni(sb.ToString());
     }

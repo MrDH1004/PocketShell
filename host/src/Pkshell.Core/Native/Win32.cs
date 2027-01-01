@@ -14,6 +14,8 @@ public static class Win32
     public const int STARTF_USESTDHANDLES = 0x00000100;
     // ProcThreadAttributeValue(ProcThreadAttributePseudoConsole=22, FALSE, TRUE, FALSE) = 22 | PROC_THREAD_ATTRIBUTE_INPUT(0x00020000)
     public static readonly IntPtr PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE = (IntPtr)0x00020016;
+    // ProcThreadAttributeValue(ProcThreadAttributeJobList=13, FALSE, TRUE, FALSE)
+    public static readonly IntPtr PROC_THREAD_ATTRIBUTE_JOB_LIST = (IntPtr)0x0002000D;
     public const uint INFINITE = 0xFFFFFFFF;
     public const uint WAIT_OBJECT_0 = 0;
     public const uint STILL_ACTIVE = 0x103;
