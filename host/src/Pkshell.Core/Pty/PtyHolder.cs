@@ -51,6 +51,8 @@ public static class PtyFrames
     public const int Version = 1;
     public const byte Hello = (byte)'H', Output = (byte)'O', Exit = (byte)'X', Failed = (byte)'F';
     public const byte Input = (byte)'I', Resize = (byte)'R', KillShell = (byte)'K';
+    /// <summary>Admin terminals only (<see cref="Admin.AdminBroker"/>): JSON request and answer, and "that input was not accepted".</summary>
+    public const byte Request = (byte)'Q', Answer = (byte)'A', BadInput = (byte)'B';
     private const int MaxPayload = 16 * 1024 * 1024;
 
     public static void Write(Stream s, byte type, ReadOnlySpan<byte> payload)
@@ -74,12 +76,12 @@ public static class PtyFrames
         payload.Length >= (index + 1) * 4 ? BinaryPrimitives.ReadInt32LittleEndian(payload.AsSpan(index * 4)) : 0;
 
     /// <summary>Next frame, or null at end of stream (also for a frame cut off by the other end going away).</summary>
-    public static (byte Type, byte[] Payload)? Read(Stream s)
+    public static (byte Type, byte[] Payload)? Read(Stream s, int maxPayload = MaxPayload)
     {
         var head = new byte[5];
         if (!ReadExactly(s, head)) return null;
         int len = BinaryPrimitives.ReadInt32LittleEndian(head.AsSpan(1));
-        if (len < 0 || len > MaxPayload) throw new InvalidDataException($"pty frame length {len}");
+        if (len < 0 || len > maxPayload) throw new InvalidDataException($"pty frame length {len}");
         var payload = new byte[len];
         if (len > 0 && !ReadExactly(s, payload)) return null;
         return (head[0], payload);

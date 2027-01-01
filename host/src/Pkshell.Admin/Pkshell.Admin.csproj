@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- psh-admin.exe: the elevated side of admin terminals (DESIGN §20). Set up once from the tray menu into Program Files,
+       never run elevated from the install folder. No window of its own; Native AOT: no runtime settings, startup hooks or
+       profilers from the environment. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <AssemblyName>psh-admin</AssemblyName>
+    <RootNamespace>Pkshell.Admin</RootNamespace>
+    <ApplicationIcon>..\..\..\assets\pocketshell.ico</ApplicationIcon>
+    <Product>PocketShell</Product>
+    <AssemblyTitle>PocketShell 관리자 터미널</AssemblyTitle>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <PublishAot>true</PublishAot>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <UseSystemResourceKeys>true</UseSystemResourceKeys>
+    <OptimizationPreference>Size</OptimizationPreference>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Its own imports load from System32 only (0x800 = LOAD_LIBRARY_SEARCH_SYSTEM32), not from its folder or PATH. -->
+    <LinkerArg Include="/DEPENDENTLOADFLAG:0x800" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Pkshell.Core\Pkshell.Core.csproj" />
+  </ItemGroup>
+</Project>

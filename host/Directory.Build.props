@@ -15,6 +15,15 @@
     <DefineConstants>$(DefineConstants);REMOTE_TEST</DefineConstants>
   </PropertyGroup>
 
+  <!-- `-p:AdminTest=true` (Debug only, see AdminPlace.cs): the admin broker runs without elevation in a test folder. It would
+       make the checks worthless on a real PC, so a Release build with it stops. -->
+  <PropertyGroup Condition="'$(AdminTest)' == 'true'">
+    <DefineConstants>$(DefineConstants);ADMIN_TEST</DefineConstants>
+  </PropertyGroup>
+  <Target Name="NoAdminTestInRelease" BeforeTargets="BeforeBuild;CoreCompile" Condition="'$(AdminTest)' == 'true' And '$(Configuration)' != 'Debug'">
+    <Error Text="AdminTest is for Debug builds only" />
+  </Target>
+
   <!-- Single version source (DESIGN.md §11.1): repo-root version.properties (versionName=..., versionCode=N).
        `-p:VersionOverride=x.y.z[-pre]` replaces versionName for one build (QA fake releases). -->
   <PropertyGroup>

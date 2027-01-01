@@ -1,5 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Security;
+using System.Security.AccessControl;
+using System.Security.Principal;
 
 namespace Pkshell.Core.Admin;
 
@@ -17,6 +19,22 @@ public static unsafe class AdminTask
 
     /// <summary>The user may look at and start the task, not change it.</summary>
     public static string Sddl(string userSid) => $"O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;GRGX;;;{userSid})";
+
+    /// <summary>Why the security descriptor a task really got is not safe, or null: only Windows and administrators may own or change it.</summary>
+    public static string? SddlProblem(string sddl, string userSid)
+    {
+        var sd = new CommonSecurityDescriptor(false, false, sddl);
+        static bool Trusted(SecurityIdentifier? s) => s != null && (s.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid) || s.IsWellKnown(WellKnownSidType.LocalSystemSid));
+        if (!Trusted(sd.Owner)) return $"owner {sd.Owner}";
+        if (sd.DiscretionaryAcl == null) return "no access list";
+        foreach (var ace in sd.DiscretionaryAcl)
+        {
+            if (ace is not CommonAce { AceQualifier: AceQualifier.AccessAllowed } a || Trusted(a.SecurityIdentifier)) continue;
+            // FILE_GENERIC_READ | FILE_GENERIC_EXECUTE, or their generic forms: look and start.
+            if ((a.AccessMask & ~unchecked((int)(0x001200A9 | 0xA0000000))) != 0) return $"{a.SecurityIdentifier} has 0x{a.AccessMask:X}";
+        }
+        return null;
+    }
 
     public static string Xml(string exe, string userSid) => $"""
         <?xml version="1.0" encoding="UTF-16"?>
