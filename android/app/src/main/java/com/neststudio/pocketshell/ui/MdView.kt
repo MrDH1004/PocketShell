@@ -241,12 +241,14 @@ class MdView(context: Context, private val filePaths: Boolean, private val openL
             if (widths[c] < max) widths[c] = maxOf(widths[c], minOf(max, kotlin.math.ceil(Layout.getDesiredWidth(text, 0, minOf(text.length, 200), paint)).toInt() + dp(21)))
         }
         val head = cells(part.header, true).also(::measure)
-        // Widths come from the first rows; a longer cell further down wraps.
-        val measured = part.rows.take(MEASURED_ROWS).map { r -> cells(r, false).also(::measure) }
+        // Widths come from rows all over the table; a longer cell elsewhere wraps.
+        val step = part.rows.size / MEASURED_ROWS + 1
+        val measured = HashMap<Int, List<CharSequence>>()
+        for (i in part.rows.indices) if (i % step == 0 || i >= part.rows.size - 20) measured[i] = cells(part.rows[i], false).also(::measure)
         val group = Group(widths.sum() + widths.size + 1)
         out += CellRow(part.line, dp(12), group, head, widths, part.align, 0)
         for (i in part.rows.indices) {
-            out += CellRow(part.line + 2 + i, 0, group, measured.getOrNull(i) ?: cells(part.rows[i], false), widths, part.align, i + 1)
+            out += CellRow(part.line + 2 + i, 0, group, measured[i] ?: cells(part.rows[i], false), widths, part.align, i + 1)
         }
     }
 

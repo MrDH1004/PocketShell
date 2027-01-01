@@ -198,6 +198,39 @@ Session { id: string(12 hex), kind: "host"|"external"|"history"|"recent",
 - 한글 IME(AC-17): `TerminalView.onCreateInputConnection`에서 `commitText`/조합 텍스트를 UTF-8로 전송, 조합 중 텍스트는 확정 시 전송.
 - 크기: TerminalView의 cols/rows를 연결 쿼리와 `resize` 메시지로 보고.
 
+### 8.1 마크다운 보기와 코드 색 (0.2.237+)
+- 파일 보기(`FileViewerActivity`)의 화면은 셋: 보기(마크다운만) / 글 / 편집. 전환은 `core/ViewerMode`. 연필 = 편집, 편집 중 눈 = 보기(마크다운이 아니면 글). 뒤로 = 편집 → 보기 → 닫기. 저장 안 한 편집은 보기에서도 그대로 보이고 위에 "저장 안 됨" 줄과 저장 버튼이 나오며, 화면을 떠날 때만 묻는다. 전환할 때 맨 윗줄의 원문 줄 번호로 자리를 맞추고, 보기에서 밀지 않았으면 편집칸의 자리와 커서를 그대로 둔다. Android가 화면을 없앴다가 되살릴 때는 모드·자리는 상태에, 저장 안 한 편집은 `files/edit-drafts`(`EditDrafts`, 불러온 바이트 + 편집한 글)에서 되살린다. 저장의 비교 기준은 처음 불러온 바이트라 충돌 확인은 그대로다.
+- 그리기: `core/MdDoc`이 commonmark 결과를 블록으로 나누고(원문 줄 번호 포함, 목록은 8개씩), `ui/MdRender`(Markwon + 콜아웃·체크 상자·HTML 태그·각주·문서 안 링크)가 글로 만들고, `ui/MdView`(RecyclerView)가 줄로 보여 준다. 백그라운드에서 만들어 첫 60개부터 나온다. 긴 코드(60줄씩)와 표(한 행씩)는 여러 줄로 나뉘지만 옆으로는 함께 밀린다. 1,500자가 넘는 코드 줄과 3,000자가 넘는 문단은 나눠서 그린다. 너무 깊게 겹친 문서는 글로 보여 준다.
+- 코드 색: `core/CodeHighlight`(C#, Kotlin, Java, Python, JS/TS, JSON, YAML, INI, HTML/XML, CSS, C/C++, Go, Rust, Bash, PowerShell, bat, SQL, diff, 마크다운). 모르는 언어는 색 없음. 챗과 같은 것을 쓴다.
+- 편집칸: 마크다운이면 보이는 줄 근처만 제목·코드·링크·목록 표시에 색(`MdSourceColors`, 입력이 멈추고 0.2초 뒤, 200,000자까지). 글자 크기에 영향이 없는 색만 써서 한글 조합과 줄 배치를 건드리지 않는다.
+- HTML은 자주 쓰는 태그만 해석하고 모르는 태그(`List<String>` 같은 것)는 쓴 그대로 보인다. 문서가 정한 색(`<font color>`, `style="color:…"`)은 배경과 대비 4.5:1이 될 때까지 밝게 한다.
+- 색 규칙: `core/MdPalette` 한 곳. 글자색은 모두 쓰이는 배경에서 대비 4.5:1 이상(`MdPaletteTest`). 색만으로 구분하지 않는다(제목 = 크기, 링크 = 밑줄, 콜아웃 = 이름, diff = +/−, 주석 = 기울임). 앱은 어두운 테마만 있다.
+
+| 요소 | 색 | 출처 |
+|---|---|---|
+| 제목 1 / 2 (밑줄선) | `#79C0FF` / `#D2A8FF` | 단계마다 다른 색 = Obsidian Minimal, 선 = github-markdown-css, 값 = Primer |
+| 제목 3 / 4 / 5 / 6 | `#7EE787` / `#F2CC60` / `#A5D6FF` / `#9198A1` | 값 = Primer, 6단계 흐림 = github-markdown-css |
+| 굵게, 기울임 | 본문색 + 모양 | github-markdown-css |
+| 취소선 | `#9198A1` | Primer 흐린 글자 |
+| 인라인 코드 | `#FFA657` / 배경 `#232830` | 따로 색을 주는 방식 = VS Code Dark+·Glow, 값 = Primer |
+| 링크, PC 경로 | `#6CB4FF` + 밑줄 | 앱의 기존 규칙 |
+| 목록 점·번호 | `#F2CC60` | Primer `pl-ml` |
+| 체크 상자 | 끝남 `#3FB950` + 표시, 남음 테두리 | Primer |
+| 인용 | `#A3A9B2`, 막대 `#3D444D` | github-markdown-css(글자는 앱의 보조색) |
+| NOTE 참고 / TIP 팁 / IMPORTANT 중요 / WARNING 경고 / CAUTION 주의 | `#4493F8` / `#3FB950` / `#AB7DF8` / `#D29922` / `#F85149` | github-markdown-css |
+| 표 | 머리 `#232830`, 짝수 행 `#15181D`, 선 `#3D444D` | github-markdown-css의 방식, 앱의 배경 |
+| `<kbd>` / `<mark>` | `#F0F6FC` / 흰색 + `#6B4E0A` | github-markdown-css(mark 배경은 불투명하게) |
+| 키워드 | `#FF7B72` | Primer `pl-k` |
+| 문자열 | `#A5D6FF` | Primer `pl-s` |
+| 주석 | `#9198A1` 기울임 | Primer `pl-c` |
+| 숫자, 상수, 키·속성 | `#79C0FF` | Primer `pl-c1` |
+| 함수, 주석 태그·전처리 | `#D2A8FF` | Primer `pl-en` |
+| 형식, 변수 | `#FFA657` | Primer `pl-v` |
+| HTML 태그, CSS 선택자 | `#7EE787` | Primer `pl-ent` |
+| diff 추가 / 삭제 | `#AFF5B4` + `#033A16` / `#FFDCD7` + `#67060C` | Primer `pl-mi1` / `pl-md` |
+
+  본 것(색 값과 규칙만 참고, 코드는 가져오지 않음): sindresorhus/github-markdown-css(MIT, GitHub Primer 색), microsoft/vscode Dark+(MIT), charmbracelet/glamour `dark`(MIT), kepano/obsidian-minimal(MIT), noties/Markwon·Prism4j Darkula(Apache-2.0, Markwon은 이미 쓰는 라이브러리). 새 라이브러리 없음.
+
 ## 9. QA 드라이버 (`qa/Pkshell.QA`)
 - 임시 `PKSHELL_HOME` + 테스트 포트(예: 7391)로 `psh serve`를 자식 프로세스로 실행, 시나리오별 AC 체크, 결과를 `qa/out/report.md` + 콘솔 표(PASS/FAIL/SKIP + 증거)로 출력. 실패 시 exit code 1.
 - 시나리오는 AC 번호별 함수. Android 렌더링은 `android` 모듈 JVM 단위테스트(`gradlew test`)가 담당하고, QA 드라이버는 adb 기기가 연결돼 있으면 APK 설치·실행 스모크까지 수행.

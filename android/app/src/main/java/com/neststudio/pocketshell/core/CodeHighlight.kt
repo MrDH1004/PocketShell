@@ -181,7 +181,7 @@ object CodeHighlight {
                 continue
             }
             if (l === BATCH) {
-                if (first && code.startsWith("::", i) || (first || prev in " \t&@(") && isRem(code, i, n)) {
+                if (first && code.startsWith("::", i) || (first || before in "&|@(") && isRem(code, i, n)) {
                     val end = lineEnd(code, i, n)
                     add(i, end, CodeToken.Kind.COMMENT)
                     i = end

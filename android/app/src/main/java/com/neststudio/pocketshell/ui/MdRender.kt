@@ -23,6 +23,7 @@ import android.text.style.SubscriptSpan
 import android.text.style.SuperscriptSpan
 import android.text.style.URLSpan
 import android.text.style.UnderlineSpan
+import android.util.TypedValue
 import android.view.View
 import android.widget.TextView
 import com.neststudio.pocketshell.R
@@ -77,6 +78,11 @@ class MdRender(private val context: Context, private val doc: MdDoc, private val
     private val density = context.resources.displayMetrics.density
     /** Names the last [render] gives its place: `<a id>`, footnotes. */
     val anchors = ArrayList<String>()
+    /** A task box and the blank after it, in body text. */
+    private val boxWidth = TextPaint().run {
+        textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, MdView.BODY_SP, context.resources.displayMetrics)
+        (textSize * BOX).toInt() + measureText(" ").toInt()
+    }
     private val html = Html()
     private var nestedTable = false
 
@@ -179,7 +185,7 @@ class MdRender(private val context: Context, private val doc: MdDoc, private val
         }
         v.visitChildren(item)
         if (done != null) {
-            v.builder().setSpan(LeadingMarginSpan.Standard(dp(2), dp(24)), start, v.length())
+            v.builder().setSpan(LeadingMarginSpan.Standard(dp(2), dp(2) + boxWidth), start, v.length())
         } else {
             val parent = item.parent
             if (parent is OrderedList) {
@@ -220,7 +226,7 @@ class MdRender(private val context: Context, private val doc: MdDoc, private val
         nestedTable = holdsTable(node)
         val s = SpannableStringBuilder(markwon.render(node))
         var end = s.length
-        while (end > 0 && s[end - 1].isWhitespace()) end--
+        while (end > 0 && s[end - 1] in " \t\r\n") end-- // not the no-break space that ends inline code
         if (end < s.length) s.delete(end, s.length)
         var start = 0
         while (start < s.length && s[start] == '\n') start++
@@ -341,7 +347,8 @@ class MdRender(private val context: Context, private val doc: MdDoc, private val
             val (fore, back) = MdHtml.colors(t)
             if (back != null) out += BackgroundColorSpan(back)
             val on = back ?: MdPalette.PAGE
-            if (fore != null || back != null) out += ForegroundColorSpan(MdPalette.readable(fore ?: MdPalette.TEXT, on))
+            if (fore != null) out += ForegroundColorSpan(MdPalette.readable(fore, on))
+            else if (back != null) out += ForegroundColorSpan(if (MdPalette.contrast(MdPalette.TEXT, back) >= MdPalette.MIN) MdPalette.TEXT else MdPalette.PAGE)
             return out
         }
     }
@@ -374,7 +381,7 @@ class MdRender(private val context: Context, private val doc: MdDoc, private val
 
     /** A task box over the characters ☐ / ☑ (fonts draw those as emoji): empty outline, or filled with a tick. */
     private inner class Box(private val done: Boolean) : ReplacementSpan() {
-        override fun getSize(p: Paint, text: CharSequence, s: Int, e: Int, fm: Paint.FontMetricsInt?) = (p.textSize * 1.05f).toInt()
+        override fun getSize(p: Paint, text: CharSequence, s: Int, e: Int, fm: Paint.FontMetricsInt?) = (p.textSize * BOX).toInt()
         override fun draw(c: Canvas, text: CharSequence, s: Int, e: Int, x: Float, top: Int, y: Int, bottom: Int, paint: Paint) {
             val p = Paint(Paint.ANTI_ALIAS_FLAG)
             val size = paint.textSize * 0.92f
@@ -423,6 +430,7 @@ class MdRender(private val context: Context, private val doc: MdDoc, private val
 
     companion object {
         val HEADING_SCALE = floatArrayOf(1.6f, 1.38f, 1.2f, 1.08f, 1f, 0.94f)
+        private const val BOX = 1.15f
         private val FOOTNOTE = Regex("""\[\^([^\]\s]{1,60})]""")
         private val BAD_PERCENT = Regex("%(?![0-9A-Fa-f]{2})")
     }

@@ -56,7 +56,7 @@ object PatchNotesController {
             val fresh = PatchNotes.since(entries, SemVer.parse(prefs.patchNotesSeen), current)
             prefs.patchNotesSeen = current.toString()
             if (fresh.isEmpty() || activity.isFinishing || activity.isDestroyed) return@launch
-            show(activity, activity.getString(R.string.patch_notes_updated, current.toString()), compact(activity, fresh))
+            show(activity, activity.getString(R.string.patch_notes_updated, current.toString()), fresh)
         }
     }
 
@@ -69,15 +69,15 @@ object PatchNotesController {
                 return@launch
             }
             if (activity.isFinishing || activity.isDestroyed) return@launch
-            val text = if (entries.isEmpty()) activity.getString(R.string.patch_notes_empty) else compact(activity, entries)
-            show(activity, activity.getString(R.string.patch_notes_menu), text)
+            val title = activity.getString(R.string.patch_notes_menu)
+            show(activity, title, entries)
         }
     }
 
-    private fun show(activity: AppCompatActivity, title: String, text: CharSequence) {
+    fun show(activity: AppCompatActivity, title: String, entries: List<PatchNotes.Entry>) {
         val dialog = AlertDialog.Builder(activity)
             .setTitle(title)
-            .setMessage(text)
+            .setMessage(if (entries.isEmpty()) activity.getString(R.string.patch_notes_empty) else compact(activity, entries))
             .setPositiveButton(R.string.confirm, null)
             .show()
         small(dialog)
