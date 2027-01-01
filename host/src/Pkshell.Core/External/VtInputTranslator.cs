@@ -15,14 +15,15 @@ public sealed class VtInputTranslator
 
     private readonly Decoder _decoder = new UTF8Encoding(false, false).GetDecoder();
 
-    public List<KeyPress> Translate(ReadOnlySpan<byte> data)
+    /// <param name="mouse">Pass mouse reports on (the program reads its input as VT sequences); otherwise they are dropped.</param>
+    public List<KeyPress> Translate(ReadOnlySpan<byte> data, bool mouse = false)
     {
         var chars = new char[_decoder.GetCharCount(data, flush: false)];
         _decoder.GetChars(data, chars, flush: false);
-        return TranslateChars(chars);
+        return TranslateChars(chars, mouse);
     }
 
-    public static List<KeyPress> TranslateChars(ReadOnlySpan<char> s)
+    public static List<KeyPress> TranslateChars(ReadOnlySpan<char> s, bool mouse = false)
     {
         var keys = new List<KeyPress>();
         int i = 0;
@@ -41,6 +42,15 @@ public sealed class VtInputTranslator
                     if (j >= s.Length) { keys.Add(new(VK_ESCAPE, '\x1b', 0)); i++; continue; }
                     char fin = s[j];
                     string param = n == '[' ? s[(i + 2)..j].ToString() : "";
+                    if (mouse && IsMouseReport(fin, param))
+                    {
+                        // A terminal hands the program a mouse report as these characters (a MOUSE_EVENT record does not
+                        // reach a program in VT input mode).
+                        keys.Add(new(VK_ESCAPE, '\x1b', 0));
+                        foreach (char ch in s[(i + 1)..(j + 1)]) keys.Add(new(0, ch, 0));
+                        i = j + 1;
+                        continue;
+                    }
                     var key = MapSequence(fin, param);
                     if (key is KeyPress kp) keys.Add(kp);
                     i = j + 1;
@@ -73,6 +83,14 @@ public sealed class VtInputTranslator
             i++;
         }
         return keys;
+    }
+
+    /// <summary>SGR mouse report: ESC [ &lt; button ; column ; row, then M (press, wheel) or m (release).</summary>
+    private static bool IsMouseReport(char fin, string param)
+    {
+        if (fin is not ('M' or 'm') || !param.StartsWith('<')) return false;
+        var n = param[1..].Split(';');
+        return n.Length == 3 && n.All(x => x.Length is > 0 and < 5 && x.All(char.IsAsciiDigit));
     }
 
     private static KeyPress? MapSequence(char fin, string param)

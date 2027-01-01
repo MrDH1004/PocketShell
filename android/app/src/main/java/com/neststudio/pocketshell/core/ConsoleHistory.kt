@@ -54,6 +54,7 @@ class ConsoleHistory(private val maxLines: Int = 3000) {
         while (history.size > maxLines) history.removeFirst()
         window = next.asList()
         cursor = CURSOR.find(text)?.let { it.groupValues[1].toInt() to it.groupValues[2].toInt() }
+        draw()
         version++
         return maxOf(0, added)
     }
@@ -70,13 +71,14 @@ class ConsoleHistory(private val maxLines: Int = 3000) {
         history.clear()
         window = emptyList()
         cursor = null
+        draw()
         version++
     }
 
     /** Index (0-based, in history + window) of the last line worth showing at the bottom: content or cursor. */
     private fun liveBottom(): Int {
-        val lastContent = window.indexOfLast { it.isNotEmpty() }
-        val cursorRow = (cursor?.first ?: 0) - 1
+        val lastContent = drawn.rows.indexOfLast { it.isNotEmpty() }
+        val cursorRow = (drawn.cursor?.first ?: 0) - 1
         val bottomInWindow = maxOf(lastContent, cursorRow, 0)
         return history.size + bottomInWindow
     }
@@ -141,6 +143,54 @@ class ConsoleHistory(private val maxLines: Int = 3000) {
         return countCache.getOrPut(bodies.joinToString("\n")) { Reflow.layoutGroup(bodies, cols).lines.size }
     }
 
+    /** The window as it is laid out: with a side question panel beside the conversation moved above the prompt. */
+    private class Drawn(
+        val rows: List<String>,
+        /** Window row of each row (null: the same). */
+        val from: List<Int>?,
+        /** The panel in [rows]. */
+        val panel: BtwPanel.Panel?,
+        /** 1-based (row, col) of the cursor in [rows]. */
+        val cursor: Pair<Int, Int>?,
+    )
+
+    private var drawn = Drawn(emptyList(), null, null, null)
+
+    /** The side question panel in the PC's own rows and columns, null when there is none. */
+    var panel: BtwPanel.Panel? = null
+        private set
+
+    /** The PC's cursor, 0-based (row, col). */
+    val pcCursor: Pair<Int, Int>? get() = cursor?.let { it.first - 1 to it.second - 1 }
+
+    /** What the last [render] drew in each phone row: the PC window's row for a line of [panel], else -1. */
+    private var panelRows = IntArray(0)
+
+    fun panelRowAt(viewRow: Int): Int = panelRows.getOrElse(viewRow) { -1 }
+
+    /** The panel's upper border is on the phone's screen. */
+    val panelTopShown: Boolean get() = panel?.let { p -> panelRows.any { it == p.top } } ?: false
+
+    /** Width of the panel as [render] draws it at [cols]. */
+    fun panelWidth(cols: Int): Int = drawn.panel?.let { if (cols <= 0) it.right + 1 else minOf(cols, it.right + 1) } ?: 0
+
+    private fun draw() {
+        val p = BtwPanel.find(window.map(TerminalText::strip))
+        panel = p
+        if (p == null || !p.side) {
+            drawn = Drawn(window, null, p, cursor)
+            return
+        }
+        val rows = Reflow.below(window, p)
+        val bodies = rows.map { it.first }
+        val c = cursor?.let { (r, col) ->
+            val inPanel = r - 1 <= p.bottom && col - 1 >= p.left
+            val at = rows.indexOfFirst { it.second == r - 1 && it.third == inPanel && it.first.isNotEmpty() }
+            if (at < 0) null else at + 1 to if (inPanel) col - p.left else col
+        }
+        drawn = Drawn(bodies, rows.map { it.second }, BtwPanel.find(bodies.map(TerminalText::strip)), c)
+    }
+
     private val infoCache = HashMap<String, Reflow.RowInfo>()
 
     private fun info(body: String): Reflow.RowInfo {
@@ -148,53 +198,11 @@ class ConsoleHistory(private val maxLines: Int = 3000) {
         return infoCache.getOrPut(body) { Reflow.info(body) }
     }
 
-    /** First row of the logical line (joined PC rows) that row [idx] belongs to. */
+    /** First row of the logical line (joined PC rows) that row [idx] belongs to; a side question panel is one. */
     private fun groupStart(idx: Int): Int {
-        if (pcCols <= 0) return idx
-        tableStart(idx).let { if (it >= 0) return it }
-        diffHead(idx).let { if (it >= 0) return it }
-        var s = idx
-        while (s > 0 && idx - s < MAX_GROUP && Reflow.joins(info(line(s - 1)), info(line(s)), pcCols)) s--
-        return s
-    }
-
-    /**
-     * First row of the box-drawn table that row [idx] belongs to (rows above it with the same indent and width, up to
-     * its top border), so the table is laid out as a whole (Reflow.layoutTable). -1 when [idx] is not a table row.
-     */
-    private fun tableStart(idx: Int): Int {
-        val row = info(line(idx))
-        if (!Reflow.isTableRow(row)) return -1
-        var s = idx
-        while (s > 0 && idx - s < MAX_TABLE && !Reflow.isTableTop(info(line(s)))) {
-            val above = info(line(s - 1))
-            if (!Reflow.isTableRow(above) || above.indent != row.indent || above.width != row.width) break
-            s--
-        }
-        return if (s < idx) s else -1
-    }
-
-    /**
-     * First row of the diff / code line that row [idx] continues (Reflow.diffContinues): its numbered row, or, when
-     * that has left the history (Claude Code redraws its screen), the first of a run of rows with the same sign in
-     * the same column cut at the same width (Reflow.headlessDiff). -1 when none.
-     */
-    private fun diffHead(idx: Int): Int {
-        val row = info(line(idx))
-        if (row.blank || row.numbered) return -1
-        val signed = row.lead == '+' || row.lead == '-'
-        var k = idx
-        while (k > 0 && idx - k < MAX_GROUP) {
-            val above = info(line(k - 1))
-            if (above.numbered) {
-                if (above.headSignCol >= 0 && (k..idx).all { Reflow.diffContinues(above, info(line(it))) }) return k - 1
-                break
-            }
-            if (above.blank || above.indent != row.indent || (signed && above.lead != row.lead)) break
-            k--
-        }
-        if (k == idx) return -1
-        return if (Reflow.headlessDiff((k..idx).map { info(line(it)) }, pcCols)) k else -1
+        val p = drawn.panel
+        if (p != null && idx - history.size in p) return history.size + p.top
+        return if (pcCols <= 0) idx else Reflow.groupStart(idx, pcCols) { info(line(it)) }
     }
 
     /**
@@ -202,9 +210,10 @@ class ConsoleHistory(private val maxLines: Int = 3000) {
      * counts phone lines; only the lines needed for the view are laid out.
      */
     private fun renderReflowed(viewRows: Int, scroll: Int, cols: Int): ByteArray {
-        val c = cursor
+        val c = drawn.cursor
         val need = scroll.coerceAtLeast(0) + viewRows
         val lines = ArrayList<String>() // bottom first
+        val from = ArrayList<Int>() // the PC row of each, for the lines of a side question panel
         var cursorFromBottom = -1
         var cursorCol = 0
         var idx = if (window.isEmpty()) -1 else liveBottom()
@@ -213,6 +222,7 @@ class ConsoleHistory(private val maxLines: Int = 3000) {
             val s = groupStart(idx)
             val cr = if (cursorIdx in s..idx) cursorIdx - s else -1
             val r = Reflow.layoutGroup((s..idx).map(::line), cols, cr, if (cr >= 0) c!!.second else 0)
+            val inPanel = drawn.panel?.contains(s - history.size) == true
             idx = s
             for (k in r.lines.indices.reversed()) {
                 if (k == r.cursorLine) {
@@ -220,11 +230,13 @@ class ConsoleHistory(private val maxLines: Int = 3000) {
                     cursorCol = r.cursorCol
                 }
                 lines.add(r.lines[k])
+                from.add(if (!inPanel) -1 else (s - history.size + (r.from?.get(k) ?: 0)).let { drawn.from?.get(it) ?: it })
             }
             idx--
         }
         val s = scroll.coerceIn(0, maxOf(0, lines.size - viewRows))
         val sb = StringBuilder(START)
+        panelRows = IntArray(viewRows) { r -> from.getOrElse(s + viewRows - 1 - r) { -1 } }
         for (r in 0 until viewRows) {
             val i = s + viewRows - 1 - r
             sb.append(ROW_START.format(r + 1)).append(lines.getOrElse(i) { "" }).append(ROW_END)
@@ -246,13 +258,14 @@ class ConsoleHistory(private val maxLines: Int = 3000) {
         val s = scroll.coerceIn(0, maxScroll(viewRows))
         val end = if (window.isEmpty()) -1 else liveBottom() - s
         val start = end - viewRows + 1
+        panelRows = IntArray(viewRows) { r -> (start + r - history.size).let { if (drawn.panel?.contains(it) == true) drawn.from?.get(it) ?: it else -1 } }
         val sb = StringBuilder(START)
         for (r in 0 until viewRows) {
             val idx = start + r
             val body = if (idx in 0..end) line(idx) else ""
             sb.append(ROW_START.format(r + 1)).append(body).append(ROW_END)
         }
-        val c = cursor
+        val c = drawn.cursor
         if (s == 0 && c != null) {
             val idx = history.size + c.first - 1
             if (idx in start..end) sb.append("\u001b[").append(idx - start + 1).append(';').append(c.second).append("H\u001b[?25h")
@@ -260,12 +273,10 @@ class ConsoleHistory(private val maxLines: Int = 3000) {
         return sb.toString().toByteArray(Charsets.UTF_8)
     }
 
-    private fun line(idx: Int): String = if (idx < history.size) history[idx] else window[idx - history.size]
+    private fun line(idx: Int): String = if (idx < history.size) history[idx] else drawn.rows[idx - history.size]
 
     companion object {
         private const val START = "\u001b[?25l\u001b[H"
-        private const val MAX_GROUP = 60
-        private const val MAX_TABLE = 200
         /**
          * A drawn phone row: position, clear, text. The clear comes first: after a row that fills the width the
          * cursor rests on the last column, and an erase there would take the row's last character with it.

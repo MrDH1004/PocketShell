@@ -19,8 +19,11 @@ import com.termux.terminal.WcWidth
  * once, 2 cells wide). The PC cursor column is mapped through every step.
  */
 object Reflow {
-    /** [cursorLine] is the index in [lines] holding the cursor (-1 = none), [cursorCol] its 1-based column. */
-    class Result(val lines: List<String>, val cursorLine: Int, val cursorCol: Int)
+    /**
+     * [cursorLine] is the index in [lines] holding the cursor (-1 = none), [cursorCol] its 1-based column. [from]: for a
+     * side question panel, the index of the PC row each line came from.
+     */
+    class Result(val lines: List<String>, val cursorLine: Int, val cursorCol: Int, val from: List<Int>? = null)
 
     /** What [joins] needs to know about one row, cheap to cache per row body. */
     class RowInfo(
@@ -77,6 +80,7 @@ object Reflow {
      */
     fun layoutGroup(bodies: List<String>, cols: Int, cursorRow: Int = -1, cursorCol: Int = 0): Result {
         if (cols <= 0) return Result(listOf(bodies.joinToString("")), if (cursorRow >= 0) 0 else -1, cursorCol)
+        if (bodies.size >= 5 && bodies[0].contains('╭')) layoutPanel(bodies, cols, cursorRow, cursorCol)?.let { return it }
         if (bodies.size >= 2 && bodies.all { isTableRow(info(it)) }) {
             if (cursorRow < 0) layoutTable(bodies, cols)?.let { return it }
             // Not a table that needs (or can take) a new layout: each row on its own, as before.
@@ -152,6 +156,57 @@ object Reflow {
         if (next.indent < prev.indent) return false
         return prev.width + 1 + next.firstWord > pcCols - WRAP_SLACK
     }
+
+    /** First row of the logical line (joined PC rows) that row [idx] belongs to. */
+    fun groupStart(idx: Int, pcCols: Int, row: (Int) -> RowInfo): Int {
+        tableStart(idx, row).let { if (it >= 0) return it }
+        diffHead(idx, pcCols, row).let { if (it >= 0) return it }
+        var s = idx
+        while (s > 0 && idx - s < MAX_GROUP && joins(row(s - 1), row(s), pcCols)) s--
+        return s
+    }
+
+    /**
+     * First row of the box-drawn table that row [idx] belongs to (rows above it with the same indent and width, up to
+     * its top border), so the table is laid out as a whole (layoutTable). -1 when [idx] is not a table row.
+     */
+    private fun tableStart(idx: Int, info: (Int) -> RowInfo): Int {
+        val row = info(idx)
+        if (!isTableRow(row)) return -1
+        var s = idx
+        while (s > 0 && idx - s < MAX_TABLE && !isTableTop(info(s))) {
+            val above = info(s - 1)
+            if (!isTableRow(above) || above.indent != row.indent || above.width != row.width) break
+            s--
+        }
+        return if (s < idx) s else -1
+    }
+
+    /**
+     * First row of the diff / code line that row [idx] continues (diffContinues): its numbered row, or, when
+     * that has left the history (Claude Code redraws its screen), the first of a run of rows with the same sign in
+     * the same column cut at the same width (headlessDiff). -1 when none.
+     */
+    private fun diffHead(idx: Int, pcCols: Int, info: (Int) -> RowInfo): Int {
+        val row = info(idx)
+        if (row.blank || row.numbered) return -1
+        val signed = row.lead == '+' || row.lead == '-'
+        var k = idx
+        while (k > 0 && idx - k < MAX_GROUP) {
+            val above = info(k - 1)
+            if (above.numbered) {
+                if (above.headSignCol >= 0 && (k..idx).all { diffContinues(above, info(it)) }) return k - 1
+                break
+            }
+            if (above.blank || above.indent != row.indent || (signed && above.lead != row.lead)) break
+            k--
+        }
+        if (k == idx) return -1
+        return if (headlessDiff((k..idx).map { info(it) }, pcCols)) k else -1
+    }
+
+    private const val MAX_GROUP = 60
+    private const val MAX_TABLE = 200
 
     fun info(body: String): RowInfo = info(parse(body))
 
@@ -410,6 +465,87 @@ object Reflow {
             sb.append(c.text)
         }
         return sb.toString()
+    }
+
+    /**
+     * Claude Code's side question panel ([BtwPanel]; [bodies] is exactly the panel) narrowed to [cols]: its text is laid
+     * out again inside the border, so a row wraps inside the box instead of past its right edge.
+     */
+    private fun layoutPanel(bodies: List<String>, cols: Int, cursorRow: Int, cursorCol: Int): Result? {
+        val p = BtwPanel.inner(bodies.map(TerminalText::strip)) ?: return null
+        val width = p.right + 1
+        if (width <= cols) return Result(bodies, cursorRow, cursorCol, bodies.indices.toList())
+        if (cols < 12) return null
+        val rows = bodies.map(::parse)
+        val inner = rows.map { r -> emit(r.filter { it.pcCol in 2..p.right - 2 }) + "\u001b[0m" }
+        val infos = inner.map(::info)
+        val lines = ArrayList<String>()
+        val from = ArrayList<Int>()
+        var cl = -1
+        var cc = 0
+        fun edge(r: Int) {
+            val row = ArrayList(rows[r].filter { it.pcCol <= p.right })
+            squeeze(row, cols)
+            lines.add(emit(row))
+            from.add(r)
+        }
+        fun group(s: Int, e: Int) {
+            val r = layoutGroup(inner.subList(s, e + 1), cols - 4, if (cursorRow in s..e) cursorRow - s else -1, cursorCol - 2)
+            val border = rows[s].first().sgr
+            val right = rows[s].last { !it.space }.sgr
+            r.lines.forEachIndexed { k, l ->
+                if (k == r.cursorLine) {
+                    cl = lines.size
+                    cc = r.cursorCol + 2
+                }
+                val pad = cols - 4 - parse(l).sumOf { it.width }
+                lines.add(border + "│\u001b[0m " + l + "\u001b[0m" + " ".repeat(maxOf(0, pad) + 1) + right + "│")
+                from.add(minOf(s + k, e))
+            }
+        }
+        /** Rows [s] until [e] as logical lines; nothing joins over the ends. */
+        fun part(s: Int, e: Int) {
+            val starts = ArrayList<Int>()
+            var i = e - 1
+            while (i >= s) {
+                val g = groupStart(i - s, p.right - 3) { infos[s + it] } + s
+                starts.add(g)
+                i = g - 1
+            }
+            starts.asReversed().forEachIndexed { n, g -> group(g, if (n + 1 < starts.size) starts[starts.size - 2 - n] - 1 else e - 1) }
+        }
+        edge(0)
+        part(1, if (p.more > 0) p.more else p.rule)
+        for (r in (if (p.more > 0) p.more else p.rule)..p.rule) group(r, r)
+        for (r in p.input until p.inputEnd) group(r, r) // not joined: the first one ends with the Enter sign
+        part(p.inputEnd, p.bottom)
+        edge(p.bottom)
+        return Result(lines, cl, cc, from)
+    }
+
+    /**
+     * [bodies] of a screen with the panel beside the conversation ([p]) as if it lay above the prompt: a phone has no
+     * room for two columns. Returns the rows and, for each, the row it came from and whether it is the panel's.
+     */
+    fun below(bodies: List<String>, p: BtwPanel.Panel): List<Triple<String, Int, Boolean>> {
+        val out = ArrayList<Triple<String, Int, Boolean>>()
+        val rows = bodies.subList(0, p.bottom + 1).map(::parse)
+        val talk = rows.map { r -> emit(r.filter { it.pcCol < p.left }.dropLastWhile { it.space }) }
+        val used = talk.indexOfLast { it.isNotEmpty() }
+        for (r in 0..used) out.add(Triple(talk[r], r, false))
+        val w = p.right - p.left - 1 // between the borders
+        fun line(r: Int, s: String) = out.add(Triple(s, r, true))
+        val sgr = rows[0].firstOrNull { it.pcCol == p.left }?.sgr.orEmpty()
+        line(0, sgr + "╭" + "─".repeat(w - 2) + rows[0].first { it.pcCol == p.close }.text + "─╮")
+        for (r in 1..p.bottom) {
+            val cells = rows[r].filter { it.pcCol > p.left && it.pcCol < p.right }
+            if (r == p.inputEnd || r > p.hint && cells.all { it.space }) continue // the rule under the input, blank rows at the end
+            val text = if (r == p.rule) " " + "─".repeat(w - 2) + " " else emit(cells)
+            line(r, sgr + "│" + text + "\u001b[0m" + " ".repeat(maxOf(0, w - if (r == p.rule) w else cells.sumOf { it.width })) + sgr + "│")
+        }
+        line(p.bottom, sgr + "╰" + "─".repeat(w) + "╯")
+        for (r in p.bottom + 1 until bodies.size) out.add(Triple(bodies[r], r, false))
+        return out
     }
 
     private fun hangOf(info: RowInfo, cols: Int): Int = if (info.blank) 0 else minOf(info.textStart, cols / 3)

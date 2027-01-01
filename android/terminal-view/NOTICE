@@ -10,4 +10,6 @@ Modifications for PocketShell (pkshell):
     type so Korean (Hangul) IMEs such as Gboard can compose; composed text is sent as UTF-8 only
     when committed (commitText / finishComposingText). The commit-text-to-code-point logic was
     extracted to ImeTextDecoder.java so it is unit-testable on the JVM.
+  - TerminalViewClient.onScrollStart / onScrollTaken: the app can take a scroll that starts on a part of the
+    screen that scrolls by itself (TerminalView.clientTakesScroll).
   - Gradle build script rewritten (Kotlin DSL, no maven-publish).

@@ -182,7 +182,9 @@ public static class ConsoleHelpers
             if (len < 0 || len > 1 << 20) throw new InvalidDataException($"bad input frame length {len}");
             var data = new byte[len];
             if (!ReadExact(stdin, data)) return;
-            var keys = translator.Translate(data).Select(ResolvePrintable).ToList();
+            bool mouse = data.AsSpan().IndexOf("\x1b[<"u8) >= 0
+                && Win32.GetConsoleMode(conin.DangerousGetHandle(), out uint mode) && (mode & Win32.ENABLE_VIRTUAL_TERMINAL_INPUT) != 0;
+            var keys = translator.Translate(data, mouse).Select(ResolvePrintable).ToList();
             if (keys.Count == 0) continue;
             var recs = VtInputTranslator.ToInputRecords(keys, vk => (ushort)Win32.MapVirtualKey(vk, Win32.MAPVK_VK_TO_VSC));
             if (!Win32.WriteConsoleInput(conin, recs, (uint)recs.Length, out var written))

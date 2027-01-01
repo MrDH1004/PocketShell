@@ -17,6 +17,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Log
@@ -40,6 +41,7 @@ import androidx.lifecycle.lifecycleScope
 import com.neststudio.pocketshell.PkshellApp
 import com.neststudio.pocketshell.R
 import com.neststudio.pocketshell.core.AgentList
+import com.neststudio.pocketshell.core.BtwPanel
 import com.neststudio.pocketshell.core.ConsoleHistory
 import com.neststudio.pocketshell.core.ImageSizing
 import com.neststudio.pocketshell.core.KeyMapper
@@ -1580,6 +1582,12 @@ class TerminalActivity : AppCompatActivity() {
         return linkMarker.at(emu, terminalView.topRow, row, col) ?: if (exact) null else linkMarker.onlyOn(emu, terminalView.topRow, row)
     }
 
+    /** The live screen's rows as text. */
+    private fun screenRows(): List<String> {
+        val emu = terminalView.mEmulator ?: return emptyList()
+        return (0 until emu.mRows).map { r -> emu.screen.allocateFullLineIfNecessary(emu.screen.externalToInternalRow(r)).let { String(it.mText, 0, it.spaceUsed) } }
+    }
+
     /** The on-screen lines (wrapped rows joined) and the line holding screen row [row]; null if [row] is off screen. */
     private fun screenLines(row: Int): Pair<List<String>, Int>? {
         val emu = terminalView.mEmulator ?: return null
@@ -1597,6 +1605,75 @@ class TerminalActivity : AppCompatActivity() {
         }
         return lines to at
     }
+
+    // ---- Claude Code's side question panel (/btw, BtwPanel)
+
+    /** The panel on the live screen in the program's own rows and columns; null unless Claude Code runs here. */
+    private fun sidePanel(): BtwPanel.Panel? = when {
+        readOnly || promptMicHost.agent != "claude" || !promptMicHost.connected -> null
+        sessionKind == SessionInfo.KIND_EXTERNAL -> history.panel
+        terminalView.topRow != 0 -> null
+        else -> BtwPanel.find(screenRows())
+    }
+
+    /** Is the phone's screen cell on [p]; for a session of the phone's own size the cells are the program's. */
+    private fun onPanel(p: BtwPanel.Panel, col: Int, row: Int): Boolean =
+        if (sessionKind == SessionInfo.KIND_EXTERNAL) history.panelRowAt(row) >= 0 else row in p && col in p.left..p.right
+
+    /** "N more" moves the answer on by a page, ✕ closes the panel; another tap on an unfocused panel gives it the focus. */
+    private fun tapPanel(e: MotionEvent): Boolean {
+        val p = sidePanel() ?: return false
+        val external = sessionKind == SessionInfo.KIND_EXTERNAL
+        val (col, row) = terminalView.getColumnAndRow(e, false).let { it[0] to it[1] }
+        val on = onPanel(p, col, row)
+        val at = when {
+            !external -> row
+            on -> history.panelRowAt(row)
+            history.panelRowAt(row + 1) == p.top -> p.top - 1
+            else -> return false
+        }
+        val cursor = if (external) history.pcCursor else terminalView.mEmulator?.let { it.cursorRow to it.cursorCol }
+        val focused = cursor != null && p.focused(cursor.first, cursor.second)
+        var tap = BtwPanel.tap(p, at, if (external) col else col - p.left, if (external) history.panelWidth(layoutCols()) else p.right - p.left + 1)
+        if (tap == BtwPanel.Tap.UP || tap == BtwPanel.Tap.DOWN) {
+            // After the first page "↑ 7 more" stands where "↓ 83 more" was: quick taps on the same spot keep going.
+            val last = panelTap
+            if (e.eventTime - panelTapAt < SAME_WAY_MS && (if (last == BtwPanel.Tap.UP) p.up else p.down) > 0) tap = last
+            panelTap = tap
+            panelTapAt = e.eventTime
+        }
+        when (tap) {
+            // Without mouse reports (Claude Code's classic renderer) ✕ is only drawn: the key for it, if the panel has the keys.
+            BtwPanel.Tap.CLOSE ->
+                if (external || terminalView.mEmulator?.isMouseTrackingActive == true) send(BtwPanel.click(p.top, p.close))
+                else if (focused) send(BtwPanel.CLOSE_KEYS)
+                else return false
+            BtwPanel.Tap.UP, BtwPanel.Tap.DOWN -> send(BtwPanel.page(p, tap == BtwPanel.Tap.DOWN, focused))
+            BtwPanel.Tap.NONE -> {
+                // A phone-sized session passes the click on by itself; the PC's window gets it from here.
+                if (external && on && !focused) send(BtwPanel.click(p.input, p.left + 4))
+                return false
+            }
+        }
+        return true
+    }
+
+    /** The last "N more" tap. */
+    private var panelTap = BtwPanel.Tap.NONE
+    private var panelTapAt = 0L
+
+    /** Rows of the finger not yet sent to the panel, and when the last ones were. */
+    private var panelRows = 0
+    private var panelSentAt = 0L
+    private val panelScroll = Runnable {
+        val rows = panelRows
+        if (kotlin.math.abs(rows) < 2) return@Runnable // the next ones may add to it
+        panelRows = rows - BtwPanel.moved(rows) // what it moves too far is owed by the next ones
+        panelSentAt = SystemClock.uptimeMillis()
+        sidePanel()?.let { send(BtwPanel.scroll(it, rows)) }
+    }
+
+    private fun send(bytes: ByteArray) = session.write(bytes, 0, bytes.size)
 
     private var agentListWait: Runnable? = null
 
@@ -1653,7 +1730,7 @@ class TerminalActivity : AppCompatActivity() {
         val link = if (terminalView.isTouchDuringFling) null else linkAt(e, exact = true)
         tapAnswer = when {
             link != null -> { onLink(link, ask = false); true }
-            else -> !readOnly && tapAgentList(e)
+            else -> !readOnly && (tapPanel(e) || tapAgentList(e))
         }
         return tapAnswer
     }
@@ -1704,6 +1781,21 @@ class TerminalActivity : AppCompatActivity() {
     private val viewClient = object : TerminalViewClient {
         // Pinch is handled by ZoomPanLayout (picture zoom + drag); the font size is set in 보기 설정.
         override fun onScale(scale: Float): Float = 1.0f
+
+        /** A swipe that starts on the side question panel scrolls its answer while there is more that way. */
+        override fun onScrollStart(column: Int, row: Int, newer: Boolean): Boolean {
+            val p = sidePanel()?.takeIf { onPanel(it, column, row) } ?: return false
+            panelRows = 0
+            // A tall panel of a PC window may not fit: the phone's own scrolling shows the rest of it first.
+            if (sessionKind == SessionInfo.KIND_EXTERNAL && (if (newer) scroll > 0 else !history.panelTopShown)) return false
+            return if (newer) p.down > 0 else p.up > 0
+        }
+
+        override fun onScrollTaken(rowsDown: Int) {
+            panelRows += rowsDown
+            main.removeCallbacks(panelScroll)
+            main.postAtTime(panelScroll, maxOf(SystemClock.uptimeMillis(), panelSentAt + BtwPanel.WHEEL_GAP_MS))
+        }
 
         override fun onRemoteScroll(rowsDown: Int): Boolean {
             if (sessionKind != SessionInfo.KIND_EXTERNAL || !history.hasFrame) return false
@@ -1775,6 +1867,7 @@ class TerminalActivity : AppCompatActivity() {
     }
 
     companion object {
+        private const val SAME_WAY_MS = 1500L
         private val ARROWS = setOf(SpecialKey.LEFT, SpecialKey.UP, SpecialKey.DOWN, SpecialKey.RIGHT)
         private const val ARROW_REPEAT_DELAY_MS = 400L
         private const val ARROW_REPEAT_MS = 50L

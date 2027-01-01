@@ -49,6 +49,18 @@ public interface TerminalViewClient {
         return false;
     }
 
+    /**
+     * PocketShell: a finger that went down on screen cell ({@code column}, {@code row}) starts to scroll, towards newer
+     * lines or not. Return true to get the whole gesture as {@link #onScrollTaken} instead of any other scrolling.
+     */
+    default boolean onScrollStart(int column, int row, boolean newer) {
+        return false;
+    }
+
+    /** PocketShell: {@code rowsDown} rows of a gesture (or its fling) the client took in {@link #onScrollStart}. */
+    default void onScrollTaken(int rowsDown) {
+    }
+
     boolean shouldBackButtonBeMappedToEscape();
 
     boolean shouldEnforceCharBasedInput();

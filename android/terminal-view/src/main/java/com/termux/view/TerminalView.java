@@ -94,6 +94,10 @@ public final class TerminalView extends View {
     float mRemoteOffset;
     private EdgeEffect mEdgeTop, mEdgeBottom;
     private boolean mRemoteFling;
+    /** PocketShell: who scrolls in the current gesture: 0 = not decided, 1 = the client (onScrollStart), 2 = this view. */
+    private int mScrollOwner;
+    private int[] mDownCell = {0, 0};
+
     /** PocketShell: the current touch went down while a fling was still moving the screen (that tap only stops it). */
     private boolean mDownDuringFling;
 
@@ -213,14 +217,15 @@ public final class TerminalView extends View {
                     scrolledWithFinger = true;
                     distanceY *= mScrollSensitivity;
                     stopFlingKeepingVelocity();
-                    if (isRemoteScroll()) {
+                    boolean taken = clientTakesScroll(distanceY);
+                    if (!taken && isRemoteScroll()) {
                         remoteScrollPx(distanceY, true);
                         return true;
                     }
                     distanceY += mScrollRemainder;
                     int deltaRows = (int) (distanceY / mRenderer.mFontLineSpacing);
                     mScrollRemainder = distanceY - deltaRows * mRenderer.mFontLineSpacing;
-                    doScroll(e, deltaRows);
+                    if (taken) mClient.onScrollTaken(deltaRows); else doScroll(e, deltaRows);
                 }
                 return true;
             }
@@ -243,13 +248,14 @@ public final class TerminalView extends View {
                 // it). Fling relative to the start in both directions, like mouse tracking: the emulator transcript
                 // (mTopRow, its bounds) has nothing to do with that history, which made a downward fling jump far
                 // back and an upward one do nothing.
-                if (isRemoteScroll()) {
+                final boolean taken = mScrollOwner == 1;
+                if (!taken && isRemoteScroll()) {
                     startRemoteFling(velocityY);
                     return true;
                 }
                 final boolean remote = false;
                 final boolean mouseTrackingAtStartOfFling = mEmulator.isMouseTrackingActive();
-                if (!mouseTrackingAtStartOfFling) {
+                if (!taken && !mouseTrackingAtStartOfFling) {
                     // Alternate screen (less, vim) without mouse: scrolling sends arrow keys, no fling (as before).
                     if (!mEmulator.isAlternateBufferActive()) startLocalFling(e2, velocityY);
                     return true;
@@ -271,8 +277,8 @@ public final class TerminalView extends View {
                         if (mScroller.isFinished()) return;
                         boolean more = mScroller.computeScrollOffset();
                         int newY = mScroller.getCurrY();
-                        int diff = mouseTrackingAtStartOfFling ? (newY - mLastY) : (newY - mTopRow);
-                        doScroll(e2, diff);
+                        int diff = newY - mLastY;
+                        if (taken) mClient.onScrollTaken(diff); else doScroll(e2, diff);
                         mLastY = newY;
                         if (more) post(this);
                     }
@@ -722,7 +728,8 @@ public final class TerminalView extends View {
     public void scrollByFinger(float distanceY) {
         if (mEmulator == null) return;
         distanceY *= mScrollSensitivity;
-        if (isRemoteScroll()) {
+        boolean taken = clientTakesScroll(distanceY);
+        if (!taken && isRemoteScroll()) {
             remoteScrollPx(distanceY, false);
             return;
         }
@@ -730,12 +737,22 @@ public final class TerminalView extends View {
         int deltaRows = (int) (distanceY / mRenderer.mFontLineSpacing);
         mScrollRemainder = distanceY - deltaRows * mRenderer.mFontLineSpacing;
         if (deltaRows == 0) return;
+        if (taken) {
+            mClient.onScrollTaken(deltaRows);
+            return;
+        }
         MotionEvent e = MotionEvent.obtain(0, 0, MotionEvent.ACTION_MOVE, getWidth() / 2f, getHeight() / 2f, 0);
         try {
             doScroll(e, deltaRows);
         } finally {
             e.recycle();
         }
+    }
+
+    /** Asked once per gesture, when it is known which way it goes. */
+    private boolean clientTakesScroll(float distanceY) {
+        if (mScrollOwner == 0 && distanceY != 0) mScrollOwner = mClient.onScrollStart(mDownCell[0], mDownCell[1], distanceY > 0) ? 1 : 2;
+        return mScrollOwner == 1;
     }
 
     private boolean isRemoteScroll() {
@@ -954,7 +971,11 @@ public final class TerminalView extends View {
     public boolean onTouchEvent(MotionEvent event) {
         if (mEmulator == null) return true;
         final int action = event.getAction();
-        if (action == MotionEvent.ACTION_DOWN) mDownDuringFling = !mScroller.isFinished() || mRemoteFling;
+        if (action == MotionEvent.ACTION_DOWN) {
+            mDownDuringFling = !mScroller.isFinished() || mRemoteFling;
+            mScrollOwner = 0;
+            mDownCell = getColumnAndRow(event, false);
+        }
 
         if (isSelectingText()) {
             updateFloatingToolbarVisibility(event);

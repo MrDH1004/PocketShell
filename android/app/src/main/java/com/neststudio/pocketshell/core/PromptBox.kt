@@ -15,8 +15,9 @@ object PromptBox {
     /**
      * [top]: the row the mic sits on (the upper rule, or the input row when there is none). [first]..[last]: the input
      * rows. [text]: what they hold, without the mark. [shell]: Claude Code's "!" mode, which runs the text as a command.
+     * [start]: the column where the text starts after the mark ("❯ ").
      */
-    data class Box(val top: Int, val first: Int, val last: Int, val text: String, val shell: Boolean = false)
+    data class Box(val top: Int, val first: Int, val last: Int, val text: String, val shell: Boolean = false, val start: Int = 2)
 
     private val RULE = Regex("""^\s*[╭╰]?[─━═]{2,}(?:.*[─━═])?[╮╯❯›>]?\s*$""")
     private val INPUT = Regex("""^\s?[│┃]?\s?([❯›>!])(?:[\s\u00a0].*)?$""")
@@ -24,8 +25,11 @@ object PromptBox {
     private val KEY_HINT = Regex("""\benter (?:to )?(?:select|confirm|continue)|\besc (?:to )?(?:cancel|back|dismiss|skip)""", RegexOption.IGNORE_CASE)
     private const val BORDER = "│┃"
 
-    /** The prompt in [rows] (screen rows, top to bottom), or null: a dialog, a plain shell, a full-screen program. */
-    fun find(rows: List<String>): Box? = ruled(rows) ?: bare(rows)
+    /**
+     * The prompt in [rows] (screen rows, top to bottom), or null: a dialog, a plain shell, a full-screen program. With
+     * a side question open ([BtwPanel]) it is the input that has the focus, the panel's or the main one.
+     */
+    fun find(rows: List<String>): Box? = BtwPanel.prompt(rows) ?: ruled(rows) ?: bare(rows)
 
     private fun isRule(row: String) = RULE.matches(row)
 
@@ -65,8 +69,8 @@ object PromptBox {
      */
     fun lead(rows: List<String>, box: Box, cursorRow: Int, cursorCol: Int, width: (Int) -> Int): Lead {
         if (box.text.isEmpty() || cursorRow !in box.first..box.last) return Lead(false, "")
-        if (cursorRow == box.first && cursorCol <= START_COL) return Lead(false, "")
-        val end = cells(rows[cursorRow].trimEnd { it.isWhitespace() || it in BORDER }, width)
+        if (cursorRow == box.first && cursorCol <= box.start) return Lead(false, "")
+        val end = cells(rows[cursorRow].trimEnd { it.isWhitespace() || it in BORDER || it == '⏎' }, width)
         val atEnd = cursorRow == box.last && cursorCol >= end
         return Lead(!atEnd, if (atEnd && cursorCol > end) "" else " ")
     }
@@ -84,7 +88,4 @@ object PromptBox {
         }
         return n
     }
-
-    /** Column where the text starts after the mark ("❯ "). */
-    private const val START_COL = 2
 }

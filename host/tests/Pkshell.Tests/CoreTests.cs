@@ -564,6 +564,19 @@ public class VtInputTranslatorTests
         Assert.Equal(vk, k[0].VirtualKey);
     }
 
+    /// <summary>A mouse report reaches a program in VT input mode as its characters; any other program must not get it typed.</summary>
+    [Fact]
+    public void MouseReportsOnlyWhenAskedFor()
+    {
+        const string wheel = "\x1b[<65;4;34M", click = "\x1b[<0;55;24M\x1b[<0;55;24m";
+        Assert.Empty(T(wheel + click));
+        var k = new VtInputTranslator().Translate(Encoding.UTF8.GetBytes("a" + wheel + click + "\x1b[A"), mouse: true);
+        Assert.Equal("a" + wheel + click, new string(k.SkipLast(1).Select(x => x.UnicodeChar).ToArray()));
+        Assert.Equal(VtInputTranslator.VK_UP, k[^1].VirtualKey);
+        foreach (var bad in new[] { "\x1b[<65;4M", "\x1b[<65;4;M", "\x1b[65;4;34M", "\x1b[<65;4;34x", "\x1b[<6555555;4;3M" })
+            Assert.Empty(new VtInputTranslator().Translate(Encoding.UTF8.GetBytes(bad), mouse: true));
+    }
+
     [Fact]
     public void EscPrintableIsAltKey()
     {

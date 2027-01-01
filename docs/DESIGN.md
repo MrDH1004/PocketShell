@@ -162,10 +162,14 @@ Session { id: string(12 hex), kind: "host"|"external"|"history"|"recent",
 - 클라→서버 메시지 1개는 최대 1 MB. 초과 시 서버가 close code **1009**(message too big)로 종료.
 - 서버 측 클라이언트별 출력 큐는 4096 청크로 제한. 소비가 밀려 큐가 넘치면 해당 소켓만 close code **4408**("slow consumer")로 종료 — 클라이언트는 재연결하여 replay로 복구(다른 클라이언트는 영향 없음).
 - close code 요약: **4401** = 기기 revoke(재연결 중단), **4408** = slow consumer(재연결), **1009** = 메시지 과대, 1000 = 정상 종료.
-- external 세션(`ext-<pid>`): 서버가 콘솔 버퍼를 ~200ms마다 폴링, 변경 시 **VT 프레임**(`\x1b[?25l\x1b[H` + 각 행 SGR 16색 + `\x1b[K` + 커서 위치 `\x1b[r;cH` + `\x1b[?25h`)으로 binary 전송. 클라이언트 입력 바이트는 KEY_EVENT로 변환해 `WriteConsoleInputW`(AC-13). 크기 정책 미적용.
+- external 세션(`ext-<pid>`): 서버가 콘솔 버퍼를 ~200ms마다 폴링, 변경 시 **VT 프레임**(`\x1b[?25l\x1b[H` + 각 행 SGR 16색 + `\x1b[K` + 커서 위치 `\x1b[r;cH` + `\x1b[?25h`)으로 binary 전송. 클라이언트 입력 바이트는 KEY_EVENT로 변환해 `WriteConsoleInputW`(AC-13). SGR 마우스 보고(`ESC [ < … M/m`, 0.2.234+)는 그 콘솔의 입력 모드에 `ENABLE_VIRTUAL_TERMINAL_INPUT`이 켜져 있을 때만 글자 그대로 넣고, 아니면 버림(MOUSE_EVENT 레코드는 Claude Code가 받지 않음). 크기 정책 미적용.
 - PC 탭 자동 열기(AC-21): `client=android` 연결이고 `openPcTab`≠0이며 해당 세션에 `cli` 클라이언트가 없고 진행 중인 열기 요청도 없으면 → `wt.exe -w 0 nt --title "<title>" "<psh.exe 경로>" attach <id> --port <서버포트> [--home <PKSHELL_HOME>]` 실행(`--home`은 서버에 PKSHELL_HOME이 설정된 경우만; WT 탭은 서버 환경변수를 상속하지 않으므로 필요). 15초 내 cli 클라이언트가 붙지 않으면 pending 해제. 포커스를 빼앗지 않도록 실행 전후 foreground 창을 기록하고 바뀌었으면 원래 창으로 복귀 시도. host 세션에만 적용.
 
 ## 6. 외부 콘솔(보조 모드)
+- Claude Code 곁가지 질문 창(`/btw`, 0.2.234+, 2.1.358에서 측정, `core/BtwPanel`): 터미널 모드에서 창을 모양 전체(테두리·✕·`N more`·입력칸·안내 줄·바로 아래 입력칸 구분선)로 엄격하게 찾고 claude 세션에서만 동작.
+  - 창 위에서 시작한 스와이프 = 휠 보고(`TerminalViewClient.onScrollStart/onScrollTaken`). Claude는 10~80ms 간격 휠을 가속하므로 120ms마다 한 덩어리로 보냄(n개 = n+2줄, 1개 = 3줄). `N more` 누르기 = 포커스가 창에 있으면 PgUp/PgDn(정확히 한 쪽), 아니면 휠. ✕ = 클릭, 마우스 보고가 없는 기본 렌더러에서는 포커스가 있을 때 Ctrl+X x.
+  - 외부 콘솔: PC 폭의 창을 폰 폭의 상자로 다시 배치(`Reflow.layoutPanel`), 110열 이상에서 오른쪽에 붙는 창은 대화 아래 상자로 옮겨 그림(`Reflow.below`). 입력칸에 `⏎`가 있으면(창에 포커스) `PromptBox`가 창의 입력칸을 가리켜 떠 있는 마이크도 그리로 감.
+  - 남은 점: 외부 콘솔의 다른 목록(`/skills`, `/config` 등)은 스와이프로 안 움직임. 키 줄의 ↑↓ 사용.
 - 열거: 프로세스 이름 `cmd.exe|powershell.exe|pwsh.exe` 중 부모가 위 셸이 아니고(최상위 셸), 호스트 세션의 자손이 아니며, pkshell 자신이 아닌 것. 그중 **사람이 띄운 것**(부모가 WindowsTerminal/OpenConsole/explorer/IDE 등 터미널 런처)이거나 **AI CLI 실행 중**(자손에 claude.exe→`agent:"claude"`, codex.exe→`agent:"gpt"`)인 것만 목록에 낸다 — MCP 서버·에이전트 도구 셸·네이티브 호스트 같은 백그라운드 셸 제외. `PKSHELL_EXTERNAL_ALL=1`이면 필터 없이 전부(QA용). 세션 JSON의 `agent`는 external에만 채워진다.
 - 콘솔 API 호출은 **헬퍼 자식 프로세스**에서: `psh console-info <pid...>` → stdout JSON `[{pid,title,cols,rows}]`; `psh console-reader <pid>` → `FreeConsole`→`AttachConsole(pid)`→`CONOUT$`/`CONIN$` 열고, stdout(파이프)에 길이접두 프레임(4바이트 LE 길이 + [2바이트 LE cols + 2바이트 LE rows] + VT 프레임 바이트) 출력. 서버는 콘솔 창 크기가 바뀌면 프레임보다 먼저 `{"type":"size"}`를 방송하고, 새 클라이언트에는 hello 직후·replay 전에 보낸다(외부 콘솔은 클라이언트 크기로 리사이즈하지 않으므로 Android는 PC 행을 폰 폭에 맞게 다시 배치한다), stdin(파이프)으로 입력 바이트 수신(4바이트 LE 길이 + 바이트).
 - 색 변환: Windows 속성 FG(B=1,G=2,R=4,I=8) → ANSI 인덱스 `(R?1:0)|(G?2:0)|(B?4:0)`, I면 90번대 아니면 30번대; BG 동일(40/100번대). `COMMON_LVB_UNDERSCORE`→`4`, `COMMON_LVB_REVERSE_VIDEO`→`7`.
