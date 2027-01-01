@@ -28,6 +28,10 @@ android {
     }
 
     buildTypes {
+        debug {
+            // `-PtestApp=x`: a second app beside the installed one for device checks, with its own pairings.
+            (findProperty("testApp") as String?)?.let { applicationIdSuffix = ".$it" }
+        }
         release {
             // Update-in-place requires the same signing key as v0.1.0, which was signed with the default
             // debug keystore (~/.android/debug.keystore). Release reuses that signing config.
