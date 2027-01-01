@@ -158,6 +158,8 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
     private var glideRest: (() -> RemoteViewport.Look)? = null
     private var area = emptyList<Float>()
     private var imeVisible = false
+    /** Only a click (or a drag's release) opens the keyboard: the PC tells the focus after keys and shortcuts too. */
+    private var mayOpen = false
     /** The keyboard was opened with a button: a click outside a text field does not close it. */
     private var keyboardManual = false
     private var dragging = false
@@ -524,6 +526,7 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
             // Always release a button that went down (the PC takes the up even for an old monitor).
             if (!dragging) return
             dragging = false
+            mayOpen = true
             out.now(mouse("up", pointerX to pointerY), SystemClock.uptimeMillis())
         }
 
@@ -582,6 +585,7 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         lead(p)
         lastClick = p
         lastClickAt = SystemClock.uptimeMillis()
+        mayOpen = true
         ring(p)
         out.now(mouse("click", p, button = button, mods = mouseMods()), SystemClock.uptimeMillis())
         keys.used()
@@ -1141,7 +1145,9 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
                 // A whole-page field says little about where the typing goes: the click does then.
                 caret = if (c.editable) c.caret else null
                 field = if (c.editable) c.field?.takeIf { it.height < 0.2f } else null
-                if (c.editable && !imeVisible) showKeyboard(manual = false)
+                val open = mayOpen && c.editable && !imeVisible
+                mayOpen = false
+                if (open) showKeyboard(manual = false)
                 else if (!c.editable && imeVisible && !keyboardManual) hideKeyboard()
                 else showTyping()
             }
