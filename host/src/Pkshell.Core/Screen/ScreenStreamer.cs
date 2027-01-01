@@ -309,8 +309,17 @@ public sealed class ScreenStreamer : IDisposable
         var output = new List<EncodedFrame>();
         long freq = Stopwatch.Frequency, interval = freq / options.Fps;
         long start = Stopwatch.GetTimestamp(), lastEncode = long.MinValue / 2;
-        // After the last change the same picture goes out a few times more: each one is sharper, until nothing is left to add.
-        int settling = 0, bitrate = options.Bitrate;
+        // After the last change the same picture goes out again and again: each one is sharper, until nothing is left to add.
+        long changedAt = start;
+        int settling = 0, small = 0, added = 0, bitrate = options.Bitrate;
+        void Settle(int bytes)
+        {
+            if (bytes == 0) return;
+            // The encoder saves up in between: only a row of next to empty pictures means that it is done.
+            small = bytes < 600 ? small + 1 : 0;
+            added += bytes;
+            if (small >= 10 || added > SettleBytes) settling = 0;
+        }
 #if REMOTE_TEST
         Log.Info($"screen: clock {start / (double)freq:F6}"); // capture times + this = QueryPerformanceCounter seconds
 #endif
@@ -341,11 +350,16 @@ public sealed class ScreenStreamer : IDisposable
             }
             // While the encoder works on a frame, look often: the finished picture must not wait for the next desktop change.
             // A change goes out at once unless the last picture is less than one interval old.
-            long due = lastEncode + interval;
+            // (A little early is fine: the screen's own rhythm would otherwise be missed every few pictures.)
+            long due = lastEncode + interval - freq / 500;
             int most = enc.InFlight > 0 || dirty || settling > 0 ? 2 : 16;
-            if (cap.TryAcquire(now < due ? (int)Math.Min((due - now) * 1000 / freq, most) : most)) dirty = true;
+            if (cap.TryAcquire(now < due ? (int)Math.Min((due - now) * 1000 / freq, most) : most))
+            {
+                dirty = true;
+                changedAt = now;
+            }
             enc.Pump(output);
-            settling = Settle(settling, Dispatch(output, cap.Width, cap.Height));
+            Settle(Dispatch(output, cap.Width, cap.Height));
             now = Stopwatch.GetTimestamp();
             if (now < due) continue;
             if (Interlocked.Exchange(ref _keyRequested, 0) == 1) key = true;
@@ -361,14 +375,16 @@ public sealed class ScreenStreamer : IDisposable
                 }
             }
             var pacer = Pacer;
-            if (!cap.HasImage || !(dirty || key || settling > 0 || now - lastEncode >= (pacer == null ? freq : 5 * freq))) continue;
+            bool settle = settling > 0 && now - changedAt > freq / 8; // not between the pictures of a film
+            if (!cap.HasImage || !(dirty || key || settle || now - lastEncode >= (pacer == null ? freq : 5 * freq))) continue;
             if (pacer != null)
             {
                 double ms = NowMs;
                 int fps = Math.Min(options.Fps, enc.Hardware ? pacer.Fps(ms) : Math.Min(30, pacer.Fps(ms)));
                 interval = freq / fps;
                 // The encoder shares the bitrate out over the frame rate it was opened with.
-                int want = (int)Math.Min(100_000_000, (long)pacer.Bitrate * options.Fps / fps);
+                // A picture that stands still may take more: nothing newer waits behind it, and MaySend keeps to the connection.
+                int want = (int)Math.Min(100_000_000, (long)pacer.Bitrate * options.Fps / fps * (settle && !dirty ? 2 : 1));
                 if (Math.Abs(want - bitrate) > bitrate / 20 && enc.SetBitrate(want)) bitrate = want;
                 if (!pacer.MaySend(ms)) continue;
             }
@@ -384,7 +400,8 @@ public sealed class ScreenStreamer : IDisposable
             long ts100 = (now - start) * 10_000_000 / freq;
             if (enc.Encode(nv12, ts100, key, output))
             {
-                settling = dirty || key ? SettleFrames : Math.Max(0, settling - 1);
+                settling = dirty || key ? 150 : Math.Max(0, settling - 1);
+                if (dirty || key) small = added = 0;
                 dirty = false;
                 key = false;
                 lastEncode = now;
@@ -395,14 +412,12 @@ public sealed class ScreenStreamer : IDisposable
                 delivered = true;
                 _failures = _unavailable = 0; // working again: the next failure backs off from the start
             }
-            settling = Settle(settling, Dispatch(output, cap.Width, cap.Height));
+            Settle(Dispatch(output, cap.Width, cap.Height));
         }
     }
 
-    private const int SettleFrames = 30, SettledBytes = 1500;
-
-    /// <summary>A repeated picture that added next to nothing was the last one needed.</summary>
-    private static int Settle(int settling, int bytes) => settling is > 0 and < SettleFrames - 1 && bytes is > 0 and < SettledBytes ? 0 : settling;
+    /// <summary>More than this adds nothing one could see on a phone.</summary>
+    private const int SettleBytes = 500_000;
 
     /// <summary>The mouse pointer relative to the streamed monitor (0..1, 4 decimals); hidden when off it or not shown.</summary>
     internal readonly record struct CursorSample(double X, double Y, bool Visible, string Shape = "")

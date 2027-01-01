@@ -17,8 +17,9 @@ public sealed class StreamPacer
 
     private readonly object _gate = new();
     private readonly Queue<(long Ts, int Bytes, double At, bool Alone)> _way = new();
-    /// <summary>Acknowledged lately: when, and how much.</summary>
-    private readonly Queue<(double At, int Bytes)> _got = new();
+    /// <summary>Acknowledged lately: when, how much, and how long it kept the line busy.</summary>
+    private readonly Queue<(double At, int Bytes, double Busy)> _got = new();
+    private double _arrived = double.MinValue, _cutAt = double.MinValue, _capacity;
     /// <summary>The shortest round trip of this and of the last period: the distance, without waiting.</summary>
     private double _near = double.MaxValue, _nearBefore = double.MaxValue, _nearSince;
     private const double NearPeriodMs = 10_000;
@@ -31,9 +32,8 @@ public sealed class StreamPacer
     private readonly int _max;
     private double _rate;
     private long _bytes;
-    private double _busySince, _changed, _slowUntil;
+    private double _changed, _slowUntil;
     private long _sentSince;
-    private bool _full;
     private int _fps = 30;
 
     public StreamPacer(int maxBitrate, double now)
@@ -54,7 +54,6 @@ public sealed class StreamPacer
     {
         lock (_gate)
         {
-            if (_way.Count == 0) _busySince = now;
             _way.Enqueue((ts, bytes, now, _way.Count == 0 && bytes * 8000.0 / _rate < 50));
             _bytes += bytes;
             _sentSince += bytes;
@@ -67,7 +66,7 @@ public sealed class StreamPacer
         lock (_gate)
         {
             if (waiting > 3) _slowUntil = now + 10_000;
-            double trip = -1;
+            double trip = -1, sentAt = 0;
             int bytes = 0, last = 0;
             bool alone = false;
             while (_way.TryPeek(out var f) && f.Ts <= ts)
@@ -75,10 +74,13 @@ public sealed class StreamPacer
                 _way.Dequeue();
                 _bytes -= f.Bytes;
                 bytes += f.Bytes;
+                if (trip < 0) sentAt = f.At;
                 (trip, alone, last) = (now - f.At, f.Alone, f.Bytes);
             }
             if (trip < 0) return;
-            _got.Enqueue((now, bytes));
+            // It was on the line from when the one before it was through, or from when it got there.
+            _got.Enqueue((now, bytes, Math.Max(0, now - Math.Max(_arrived, sentAt + Near))));
+            _arrived = now;
             while (_got.Peek().At < now - 500) _got.Dequeue();
             if (alone && _drain)
             {
@@ -97,16 +99,25 @@ public sealed class StreamPacer
         }
     }
 
+    /// <summary>
+    /// What the connection carries: the bytes of the last half second over the time they kept the line busy. Independent of
+    /// how little was sent, and right after a single large picture too. Infinite when it took no time that could be measured.
+    /// </summary>
+    private double Capacity()
+    {
+        double bytes = 0, busy = 0;
+        foreach (var g in _got) (bytes, busy) = (bytes + g.Bytes, busy + g.Busy);
+        return busy < 2 ? double.MaxValue : bytes * 8000 / busy;
+    }
+
     /// <summary>Under the gate.</summary>
     private void Adapt(double queue, double now)
     {
-        // What came through since the connection has been busy, at most over the last half second.
-        double from = Math.Max(_busySince + Near, now - 500), span = now - from;
-        double through = span < 20 ? double.MaxValue : _got.Where(g => g.At > from).Sum(g => (double)g.Bytes) * 8000 / span;
-        if (queue > QueueHighMs && through < _rate && now - _changed > Near + 100)
+        _capacity = Capacity();
+        if (queue > QueueHighMs && _capacity < _rate * 0.95 && now - _changed > Near + 100)
         {
-            _rate = Math.Max(Math.Max(MinBitrate, _rate * 0.35), through * 0.9);
-            _full = true;
+            _rate = Math.Max(Math.Max(MinBitrate, _rate * 0.35), _capacity * 0.9);
+            _cutAt = now;
             if (++_cuts >= 3) _drain = true;
             Changed(now);
         }
@@ -114,9 +125,9 @@ public sealed class StreamPacer
         {
             // Up only when what was sent says something about it: a still picture proves nothing.
             bool used = _sentSince * 8000.0 / (now - _changed) > _rate * 0.4;
-            if (used && queue < QueueLowMs)
+            if (used && queue < QueueLowMs && _capacity > _rate * 1.08)
             {
-                _rate = Math.Min(_max, _rate * (_full ? 1.04 : 1.25));
+                _rate = Math.Min(_max, _rate * (_capacity < _rate * 1.5 ? 1.05 : now - _cutAt < 5000 ? 1.1 : 1.25));
                 _cuts = 0;
             }
             Changed(now);
@@ -137,11 +148,10 @@ public sealed class StreamPacer
                 _bytes = 0;
                 _drain = false;
                 _rate = Math.Max(MinBitrate, _rate * 0.5);
-                _full = true;
                 Changed(now);
                 return true;
             }
-            return !_drain && _bytes * 8000.0 / _rate < Near + SlackMs;
+            return !_drain && _bytes * 8000.0 / Math.Clamp(_capacity * 0.9, _rate, _max) < Near + SlackMs;
         }
     }
 

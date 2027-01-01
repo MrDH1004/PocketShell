@@ -11,7 +11,7 @@ public sealed record EncodedFrame(byte[] AnnexB, bool Key, long TimestampUs);
 /// <summary>
 /// Media Foundation H.264 encoder MFT for the screen stream: the GPU's hardware encoder (async MFT fed D3D11 NV12
 /// textures through the MF DXGI device manager) when there is one that accepts this device, else Microsoft's software
-/// encoder (sync MFT fed NV12 copied to system memory). Low-latency CBR, Baseline profile (no B-frames: decoders
+/// encoder (sync MFT fed NV12 copied to system memory). Low-latency CBR, High profile without B-frames (decoders
 /// output each frame at once), key frames on request. Every key frame leaves here with its SPS/PPS in front.
 /// Media Foundation must be started (MFStartup) on the calling thread's process; all calls come from one thread.
 /// </summary>
@@ -56,7 +56,7 @@ public sealed unsafe class H264Encoder : IDisposable
         MessageEndStreaming = 0x10000001, MessageEndOfStream = 0x10000002, MessageStartOfStream = 0x10000003;
     private const uint EventNeedInput = 601, EventHaveOutput = 602, EventDrainComplete = 603;
     private const uint EventFlagNoWait = 1;
-    private const uint ProfileBaseline = 66;
+    private const uint ProfileHigh = 100; // eAVEncH264VProfile_High: about 1 dB better on text than Baseline at the same rate
     private const int ENotImpl = unchecked((int)0x80004001);
     public const int NeedMoreInput = unchecked((int)0xC00D6D72);
     public const int StreamChange = unchecked((int)0xC00D6D61);
@@ -195,7 +195,7 @@ public sealed unsafe class H264Encoder : IDisposable
             outType.Set(MtFrameRate, Pack(_fps, 1));
             outType.Set(MtPixelAspectRatio, Pack(1, 1));
             outType.Set(MtInterlaceMode, 2u); // MFVideoInterlace_Progressive
-            outType.Set(MtMpeg2Profile, ProfileBaseline);
+            outType.Set(MtMpeg2Profile, ProfileHigh);
             SetColor(outType);
             _mft.SetOutputType(0, outType, 0);
         }

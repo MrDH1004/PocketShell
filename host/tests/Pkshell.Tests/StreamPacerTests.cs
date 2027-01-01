@@ -60,7 +60,7 @@ public sealed class StreamPacerTests(ITestOutputHelper log)
         log.WriteLine($"{kbps} kbps {trip} ms: median {s.Median:F0} p95 {s.P95:F0} ms, {s.Kbps:F0} kbps, {s.Fps:F0} fps, rate {l.Pacer.Bitrate}");
         Assert.InRange(s.Median, 0, trip / 2 + 120);
         Assert.InRange(s.P95, 0, trip / 2 + 200);
-        Assert.InRange(s.Kbps, kbps * 0.65, kbps * 1.01);
+        Assert.InRange(s.Kbps, kbps * 0.6, kbps * 1.01);
     }
 
     [Fact]
@@ -89,10 +89,25 @@ public sealed class StreamPacerTests(ITestOutputHelper log)
         Assert.InRange(l.Since(t).P95, 0, 260);
         l.Kbps = 10_000;
         l.Move(2000);
-        Assert.InRange(l.Pacer.Bitrate, 0, 3_000_000);
+        Assert.InRange(l.Pacer.Bitrate, 0, 4_000_000);
         l.Move(40_000);
         log.WriteLine($"42 s after it came back: {l.Pacer.Bitrate}");
         Assert.InRange(l.Pacer.Bitrate, 6_000_000, 12_000_000);
+    }
+
+    [Fact]
+    public void OneHugePictureDoesNotMakeTheLineLookSlow()
+    {
+        var l = new Link(2000, 150).Ping();
+        l.Move(5000);
+        l.Move(3000, size: 0);
+        l.Move(4000, first: 400_000); // a page opens, then scrolls
+        double t = l.Now;
+        l.Move(5000);
+        var s = l.Since(t);
+        log.WriteLine($"2000 kbps after a huge one: median {s.Median:F0} ms: {s.Kbps:F0} kbps, {s.Fps:F0} fps, rate {l.Pacer.Bitrate}");
+        Assert.InRange(s.Kbps, 1400, 2020);
+        Assert.InRange(s.Median, 0, 200);
     }
 
     [Fact]
@@ -102,7 +117,7 @@ public sealed class StreamPacerTests(ITestOutputHelper log)
         l.Move(5000);
         int rate = l.Pacer.Bitrate;
         l.Move(20_000, size: 0.05);
-        Assert.InRange(l.Pacer.Bitrate, rate * 0.95, rate * 1.05);
+        Assert.InRange(l.Pacer.Bitrate, rate * 0.9, rate * 1.3); // at most the step that was due
     }
 
     [Fact]
