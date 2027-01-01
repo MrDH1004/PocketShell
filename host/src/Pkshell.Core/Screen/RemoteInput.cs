@@ -102,6 +102,11 @@ public sealed class RemoteControl
     private readonly IRemoteClipboard? _clipboard;
     private readonly string[] _features;
     private readonly TimeSpan _watchInterval;
+    private readonly IScreenSaver? _saver;
+    private readonly Action? _saverGone;
+    /// <summary>Under <see cref="_gate"/>: the saver is being closed; until this time input is still meant for it.</summary>
+    private bool _saverClosing;
+    private long _saverQuietUntil = long.MinValue;
     /// <summary>Pointer moves and the wheel on one budget, clicks / keys / text on another: a flood of moves never costs a click.</summary>
     private readonly Budget _moves, _actions;
     private bool _heldAlive;
@@ -112,12 +117,14 @@ public sealed class RemoteControl
     /// <param name="deviceActive">Whether a controller's device (<see cref="RemoteClient.Who"/>) is still paired; a revoked one loses control.</param>
     /// <param name="changed">Control started (true) or ended (false) for a client: log / notify the PC's user.</param>
     /// <param name="watchInterval">How often the focus is read again while it is on a text field (caret moved, focus gone).</param>
+    /// <param name="saver">The PC's screen saver, which a phone that may control can end; <paramref name="saverGone"/> = it did.</param>
     /// <param name="test">A test build's recording sink is behind this: says so to the phone.</param>
     /// <param name="focusDelay">Wait after a click before reading the focused element (the app needs a moment to move focus);
     /// when it is not a text field yet, it is read again after twice as long.</param>
     public RemoteControl(IInputSink sink, Func<MonitorInfo?> monitor, Func<bool> locked, bool allowed,
         Action<RemoteClient, bool>? changed = null, TimeSpan? focusDelay = null, Func<long>? clockMs = null,
-        Func<string, bool>? deviceActive = null, IRemoteClipboard? clipboard = null, TimeSpan? watchInterval = null, bool test = false)
+        Func<string, bool>? deviceActive = null, IRemoteClipboard? clipboard = null, TimeSpan? watchInterval = null, bool test = false,
+        IScreenSaver? saver = null, Action? saverGone = null)
     {
         _sink = sink;
         _monitor = monitor;
@@ -128,8 +135,11 @@ public sealed class RemoteControl
         _focusDelay = focusDelay ?? TimeSpan.FromMilliseconds(150);
         _clockMs = clockMs ?? (() => Environment.TickCount64);
         _clipboard = clipboard;
+        _saver = saver;
+        _saverGone = saverGone;
         _watchInterval = watchInterval ?? TimeSpan.FromMilliseconds(700);
-        _features = [.. BaseFeatures, .. clipboard != null ? ["clipboard"] : Array.Empty<string>(), .. test ? ["test"] : Array.Empty<string>()];
+        _features = [.. BaseFeatures, .. clipboard != null ? ["clipboard"] : Array.Empty<string>(),
+            .. saver != null ? ["saver"] : Array.Empty<string>(), .. test ? ["test"] : Array.Empty<string>()];
         _moves = new Budget(_clockMs());
         _actions = new Budget(_clockMs());
     }
@@ -167,7 +177,7 @@ public sealed class RemoteControl
     }
 
     /// <summary>
-    /// Handles one control message from <paramref name="c"/> (types control / mouse / key / text / clip). False when the
+    /// Handles one control message from <paramref name="c"/> (types control / mouse / key / text / clip / saver). False when the
     /// type is not a remote-control one (the caller handles keyframe / monitor).
     /// </summary>
     public bool Handle(RemoteClient c, JsonElement msg)
@@ -179,6 +189,9 @@ public sealed class RemoteControl
             case "control":
                 if (Bool(msg, "on")) Start(c);
                 else Stop(c, null);
+                return true;
+            case "saver":
+                EndSaver(c);
                 return true;
             case "mouse":
             case "key":
@@ -205,6 +218,7 @@ public sealed class RemoteControl
                         return true;
                     }
                     if (_locked()) return true; // lock screen / secure desktop: never inject
+                    if (SaverTakes(c)) return true;
                     switch (type)
                     {
                         case "mouse":
@@ -285,6 +299,61 @@ public sealed class RemoteControl
             Log.Info($"screen: remote control started by {c.Who}");
             _changed?.Invoke(c, true);
         }
+        // Opening the screen to control the PC is like touching its mouse.
+        lock (_gate) if (ReferenceEquals(_controller, c) && !_locked()) SaverTakes(c);
+    }
+
+    /// <summary>The button of a phone that only watches: any paired device, as long as the PC allows control and no other one has it.</summary>
+    private void EndSaver(RemoteClient c)
+    {
+        if (_saver == null || !_deviceActive(c.Who)) return;
+        string? refused = null;
+        lock (_gate)
+        {
+            if (!Allowed) refused = "PC 설정에서 원격 조작이 꺼져 있음";
+            else if (_controller != null && _controller.Who != c.Who) refused = "다른 기기가 조작 중";
+            else if (_locked() || !SaverTakes(c)) return;
+        }
+        if (refused != null) SaverStays(c, "screensaver", refused);
+    }
+
+    /// <summary>
+    /// Under <see cref="_gate"/>: true when what the phone sent belongs to the screen saver, as at the PC itself: it ends the saver and
+    /// does nothing else, nor does what follows within a moment.
+    /// </summary>
+    private bool SaverTakes(RemoteClient c)
+    {
+        if (_saver == null) return false;
+        if (_saverClosing || _clockMs() < _saverQuietUntil) return true;
+        if (!_saver.Running) return false;
+        _saverClosing = true;
+        ReleaseHeld();
+        Log.Info($"screen saver: to be ended for {c.Who}");
+        _ = Task.Run(() =>
+        {
+            var result = SaverEnd.Failed;
+            try { result = _saver.End(); }
+            catch (Exception ex) { Log.Error($"screen saver: {ex.GetType().Name} 0x{ex.HResult:X8} {ex.Message}"); } // thread boundary
+            finally
+            {
+                lock (_gate)
+                {
+                    _saverClosing = false;
+                    _saverQuietUntil = _clockMs() + (result is SaverEnd.Ended or SaverEnd.NotRunning ? 400 : 2000);
+                }
+            }
+            if (result == SaverEnd.Secure) SaverStays(c, "locked", null);
+            else if (result == SaverEnd.Failed) SaverStays(c, "screensaver", "화면 보호기를 끄지 못함. PC에서 마우스를 움직이면 꺼짐");
+            else _saverGone?.Invoke();
+        });
+        return true;
+    }
+
+    /// <summary>The phone shows that it is being ended: back to what it is.</summary>
+    private static void SaverStays(RemoteClient c, string state, string? notice)
+    {
+        c.Send(JsonSerializer.Serialize(new { type = "state", state, message = notice }));
+        if (notice != null) c.Send(JsonSerializer.Serialize(new { type = "notice", message = notice }));
     }
 
     private void Stop(RemoteClient c, string? message, bool reply = true)
@@ -375,6 +444,7 @@ public sealed class RemoteControl
             case "set":
                 var put = Str(msg, "text");
                 if (string.IsNullOrEmpty(put)) return;
+                lock (_gate) if (!MayUse() || SaverTakes(c)) return;
                 if (put.Length > MaxClip || _clipboard.Set(put) is not null)
                 {
                     c.Send(JsonSerializer.Serialize(new { type = "notice", message = put.Length > MaxClip ? "글이 너무 길어 붙여넣지 않음" : "PC 클립보드가 사용 중이라 붙여넣지 못함" }));
