@@ -20,6 +20,17 @@ class CodeText(val text: String, val block: Boolean, val lang: String?) {
         }
         out
     }
+
+    companion object {
+        /** The cursor and the code of an answer of `GET …/code`; null when nothing changed or there is none. */
+        fun parse(json: String): Pair<String, List<CodeText>>? {
+            val o = org.json.JSONObject(json)
+            val list = o.optJSONArray("code") ?: return null
+            return o.getString("cursor") to (0 until list.length()).map { i ->
+                list.getJSONObject(i).let { CodeText(it.getString("text"), it.optBoolean("block"), if (it.isNull("lang")) null else it.optString("lang").ifEmpty { null }) }
+            }
+        }
+    }
 }
 
 /** The screen as cells with their colours, for finding code an AI CLI wrapped and indented. */
@@ -255,7 +266,7 @@ object ScreenCode {
         return out.toString()
     }
 
-    private val MARKER = Regex("""^(?:[-*•●⏺⎿>❯✻※#]|\d{1,3}[.)])(?:\s|$)""")
+    private val MARKER = Regex("""^(?:[-*•●⏺⎿>›❯✻※]|\d{1,3}[.)])(?:\s|$)""")
     private val QUOTED = Regex(""""[^"]*"|'[^']*'""")
 
     /** Rows between two blank ones that hold nothing but commands: a code block, told by its words alone. */

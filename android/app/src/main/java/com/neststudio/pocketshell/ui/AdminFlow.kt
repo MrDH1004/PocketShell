@@ -41,14 +41,15 @@ class AdminFlow(private val activity: AppCompatActivity) {
     fun hasLock(): Boolean = activity.getSystemService(KeyguardManager::class.java)?.isDeviceSecure == true
 
     /** A new admin session, or null when the user stopped or was told why not. */
-    suspend fun open(api: ApiClient, pcId: String, shell: String, title: String?, grid: Pair<Int, Int>?): SessionInfo? {
-        val (answer, _) = signed(api, pcId, AdminTerminal.OPEN, shell, "") { body ->
+    suspend fun open(api: ApiClient, pcId: String, shell: String, title: String?, grid: Pair<Int, Int>?, command: String? = null): SessionInfo? {
+        val (answer, _) = signed(api, pcId, AdminTerminal.OPEN, shell, "", command) { body ->
             if (!title.isNullOrBlank()) body.put("title", title)
             if (grid != null) body.put("cols", grid.first).put("rows", grid.second)
             api.adminOpen(body)
         } ?: return null
         val s = SessionInfo.fromJson(answer.json.getJSONObject("session"))
         sealers[s.id] = answer.sealer
+        if (command != null) pending[s.id] = command to android.os.SystemClock.elapsedRealtime()
         return s
     }
 
@@ -62,7 +63,7 @@ class AdminFlow(private val activity: AppCompatActivity) {
     private class Answer(val json: JSONObject, val sealer: AdminSealer)
 
     private suspend fun signed(
-        api: ApiClient, pcId: String, op: String, shell: String, sid: String, send: suspend (JSONObject) -> JSONObject,
+        api: ApiClient, pcId: String, op: String, shell: String, sid: String, command: String? = null, send: suspend (JSONObject) -> JSONObject,
     ): Pair<Answer, AdminStatus>? {
         val keys = AdminKeys(pcId)
         while (true) {
@@ -72,7 +73,7 @@ class AdminFlow(private val activity: AppCompatActivity) {
             val expires = challenge.getLong("expires")
             val pair = AdminTerminal.newInputPair()
             val pub = AdminTerminal.base64(pair.public.encoded)
-            val signature = when (val r = sign(keys, AdminTerminal.canonical(op, nonce, status.device, shell, "", sid, expires, pub))) {
+            val signature = when (val r = sign(keys, AdminTerminal.canonical(op, nonce, status.device, shell, "", sid, expires, pub), command)) {
                 is Signed.Done -> r.signature
                 Signed.Cancelled -> return null
                 Signed.KeyGone -> {
@@ -165,13 +166,14 @@ class AdminFlow(private val activity: AppCompatActivity) {
         data object KeyGone : Signed()
     }
 
-    private suspend fun sign(keys: AdminKeys, data: ByteArray): Signed {
+    /** [command]: shown with the question, when one will be typed in the new terminal. */
+    private suspend fun sign(keys: AdminKeys, data: ByteArray, command: String?): Signed {
         try {
             val ready = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val s = keys.signature() ?: return Signed.KeyGone
-                biometric(s) ?: return Signed.Cancelled
+                biometric(s, command) ?: return Signed.Cancelled
             } else {
-                if (!confirmOld()) return Signed.Cancelled
+                if (!confirmOld(command)) return Signed.Cancelled
                 keys.signature() ?: return Signed.KeyGone
             }
             ready.update(data)
@@ -182,13 +184,14 @@ class AdminFlow(private val activity: AppCompatActivity) {
     }
 
     @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
-    private suspend fun biometric(s: java.security.Signature): java.security.Signature? = suspendCancellableCoroutine { c ->
+    private suspend fun biometric(s: java.security.Signature, command: String?): java.security.Signature? = suspendCancellableCoroutine { c ->
         val cancel = CancellationSignal()
         c.invokeOnCancellation { cancel.cancel() }
         TailscaleControl.holdForPicker()
         BiometricPrompt.Builder(activity)
             .setTitle(activity.getString(R.string.admin_auth_title))
             .setSubtitle(activity.getString(R.string.admin_auth))
+            .apply { if (command != null) setDescription(command) }
             .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL)
             .build()
             .authenticate(BiometricPrompt.CryptoObject(s), cancel, activity.mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
@@ -203,9 +206,9 @@ class AdminFlow(private val activity: AppCompatActivity) {
     }
 
     @Suppress("DEPRECATION")
-    private suspend fun confirmOld(): Boolean {
+    private suspend fun confirmOld(command: String?): Boolean {
         val prompt = activity.getSystemService(KeyguardManager::class.java)
-            ?.createConfirmDeviceCredentialIntent(activity.getString(R.string.admin_auth_title), activity.getString(R.string.admin_auth)) ?: return false
+            ?.createConfirmDeviceCredentialIntent(activity.getString(R.string.admin_auth_title), listOfNotNull(activity.getString(R.string.admin_auth), command).joinToString("\n\n")) ?: return false
         return suspendCancellableCoroutine { c ->
             confirming = c
             TailscaleControl.holdForPicker()
@@ -218,7 +221,13 @@ class AdminFlow(private val activity: AppCompatActivity) {
         /** Input keys of the admin sessions this app process opened. Never written anywhere. */
         private val sealers = ConcurrentHashMap<String, AdminSealer>()
 
+        /** What the user confirmed to run in a session just opened: typed there once, sealed like everything else. The PC never gets it in the request. */
+        private val pending = ConcurrentHashMap<String, Pair<String, Long>>()
+
+        fun hasPending(sessionId: String): Boolean = pending.containsKey(sessionId)
+        /** Once, and only while it was confirmed just now. */
+        fun takePending(sessionId: String): String? = pending.remove(sessionId)?.takeIf { android.os.SystemClock.elapsedRealtime() - it.second < 60_000 }?.first
         fun sealer(sessionId: String): AdminSealer? = sealers[sessionId]
-        fun forget(sessionId: String) { sealers.remove(sessionId) }
+        fun forget(sessionId: String) { sealers.remove(sessionId); pending.remove(sessionId) }
     }
 }

@@ -5,7 +5,9 @@ package com.neststudio.pocketshell.core
  * joined, the margin goes. Tables, lists, code lines and anything that may be a real line break stay as they are.
  */
 object SelectionText {
-    private val MARKER = Regex("""^(?:[-*•●⏺⎿>❯✻※]|\d{1,3}[.)])\s+""")
+    private val MARKER = Regex("""^(?:[-*•●⏺⎿>›❯✻※]|\d{1,3}[.)])\s+""")
+    /** A line of a log: the next one is another entry, or output of its own. */
+    private val STAMP = Regex("""^[\[(]?\d[\d:.,/T-]{6,}[\])Z]?(?:\s|$)""")
     private const val MIN_MATCH = 8
     private const val CODE_ENDS = "{};\\`|,"
 
@@ -29,7 +31,7 @@ object SelectionText {
             val row = rows[i]
             val text = ScreenCode.textOf(WrapRow(cells, cells[0].col, columns))
             val marker = MARKER.find(row.text.trimStart())?.value
-            val how = if (above < 0 || marker != null || drawn(row) || drawn(rows[above])) RowBreak.LINE
+            val how = if (above < 0 || marker != null || STAMP.containsMatchIn(out.last().second.trimStart()) || drawn(row) || drawn(rows[above])) RowBreak.LINE
                 else breakOf(rows[above], row, at, columns, codes, slack, reflowed)
             if (how == RowBreak.LINE) {
                 val inside = i == 0 && cells[0].col > row.indent

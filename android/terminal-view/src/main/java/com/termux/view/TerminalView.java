@@ -463,6 +463,14 @@ public final class TerminalView extends View {
                 if (TERMINAL_VIEW_KEY_LOGGING_ENABLED) {
                     mClient.logInfo(LOG_TAG, "IME: commitText(\"" + text + "\", " + newCursorPosition + ")");
                 }
+                // Several lines at once are a paste. So is one with its line break, unless it ends a composition (Enter).
+                String lines = text.toString().replaceAll("[\\r\\n]+$", "");
+                boolean inside = lines.indexOf('\n') >= 0 || lines.indexOf('\r') >= 0;
+                if ((inside || lines.length() > 0 && lines.length() < text.length() && getComposingSpanStart(getEditable()) < 0)
+                    && mClient.onLinesCommitted(text.toString())) {
+                    resetMirror();
+                    return true;
+                }
                 // Replaces the composing region (if any) with the committed text.
                 super.commitText(text, newCursorPosition);
                 syncEditable();
@@ -575,6 +583,13 @@ public final class TerminalView extends View {
                     for (int i = mirrored; i < leftLength; i++) inputCodePoint(KEY_EVENT_SOURCE_SOFT_KEYBOARD, 127, false, false);
                 }
                 return result;
+            }
+
+            @Override
+            public boolean performContextMenuAction(int id) {
+                if (id != android.R.id.paste && id != android.R.id.pasteAsPlainText) return super.performContextMenuAction(id);
+                if (mTermSession != null) mTermSession.onPasteTextFromClipboard();
+                return true;
             }
 
             void sendTextToTerminal(CharSequence text) {
@@ -986,15 +1001,8 @@ public final class TerminalView extends View {
                 if (action == MotionEvent.ACTION_DOWN) showContextMenu();
                 return true;
             } else if (event.isButtonPressed(MotionEvent.BUTTON_TERTIARY)) {
-                ClipboardManager clipboardManager = (ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
-                ClipData clipData = clipboardManager.getPrimaryClip();
-                if (clipData != null) {
-                    ClipData.Item clipItem = clipData.getItemAt(0);
-                    if (clipItem != null) {
-                        CharSequence text = clipItem.coerceToText(getContext());
-                        if (!TextUtils.isEmpty(text)) mEmulator.paste(text.toString());
-                    }
-                }
+                if (action == MotionEvent.ACTION_DOWN) mTermSession.onPasteTextFromClipboard();
+                return true;
             } else if (mEmulator.isMouseTrackingActive()) { // BUTTON_PRIMARY.
                 switch (event.getAction()) {
                     case MotionEvent.ACTION_DOWN:

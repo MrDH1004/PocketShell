@@ -355,6 +355,21 @@ class ScreenCodeTest {
         assertEquals("docker run -d --name x nginx", PasteText.oneLine("docker run -d `\n  --name x `\n  nginx"))
     }
 
+    @Test
+    fun theAnswerOfThePc() {
+        val (cursor, list) = CodeText.parse("""{"status":"ok","cursor":"k:12","same":false,"code":[{"text":"git status","block":false,"lang":null},{"text":"dir /b","block":true,"lang":"cmd"}]}""")!!
+        assertEquals("k:12", cursor)
+        assertEquals(listOf("git status" to null, "dir /b" to "cmd"), list.map { it.text to it.lang })
+        assertNull(CodeText.parse("""{"status":"ok","cursor":"k:12","same":true}"""))
+        assertNull(CodeText.parse("""{"status":"none"}"""))
+    }
+
+    @Test
+    fun onlyAnEmptyPromptTakesTheConfirmedCommand() {
+        for (p in listOf("PS C:\\Users\\한글 이름> ", "PS C:\\Users\\x>", "C:\\Users\\x>")) assertTrue(p, Commands.emptyPrompt(p))
+        for (p in listOf("PS C:\\Users\\x> dir", ">> ", "Password: ", "", "C:\\x>set /p a=b>")) assertFalse(p, Commands.emptyPrompt(p))
+    }
+
     private companion object {
         const val BODY = 256
         const val CODE = 0xFFB1B9F9.toInt()

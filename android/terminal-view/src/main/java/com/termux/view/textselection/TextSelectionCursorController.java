@@ -134,7 +134,7 @@ public class TextSelectionCursorController implements CursorController {
 
                 switch (item.getItemId()) {
                     case ACTION_COPY:
-                        String selectedText = getSelectedText();
+                        String selectedText = terminalView.mClient.onCopySelection(mSelX1, mSelY1, mSelX2, mSelY2, getSelectedText());
                         terminalView.mTermSession.onCopyTextToClipboard(selectedText);
                         terminalView.stopTextSelectionMode();
                         break;

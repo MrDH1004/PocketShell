@@ -61,6 +61,16 @@ public interface TerminalViewClient {
     default void onScrollTaken(int rowsDown) {
     }
 
+    /** PocketShell: what 복사 puts on the clipboard for the selected cells, which read {@code text}. */
+    default String onCopySelection(int x1, int y1, int x2, int y2, String text) {
+        return text;
+    }
+
+    /** PocketShell: the keyboard put in {@code text} with line breaks at once (its clipboard). Return true to take it over. */
+    default boolean onLinesCommitted(String text) {
+        return false;
+    }
+
     boolean shouldBackButtonBeMappedToEscape();
 
     boolean shouldEnforceCharBasedInput();

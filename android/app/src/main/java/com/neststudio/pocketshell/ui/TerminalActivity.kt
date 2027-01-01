@@ -333,6 +333,16 @@ class TerminalActivity : AppCompatActivity() {
             if (text.isNullOrEmpty() || sessionId.isEmpty()) return@typeText
             val fitted = com.neststudio.pocketshell.core.ShareTargets.fit(text)
             try {
+                // Lines for a plain shell would run one by one: asked first, like a paste.
+                if (com.neststudio.pocketshell.core.PasteText.hasLines(fitted) && a.session(sessionId).let { it.agent == null && it.shell in LINE_SHELLS }) {
+                    CommandSheet.askLines(this, fitted) { chosen ->
+                        lifecycleScope.launch {
+                            try { a.sendInput(sessionId, chosen.replace('\n', '\r'), false) }
+                            catch (e: IOException) { showPasteError("${getString(R.string.share_text_failed)}: ${e.message}") }
+                        }
+                    }
+                    return@typeText
+                }
                 a.sendInput(sessionId, fitted, false)
                 val msg = if (fitted.length < text.length) getString(R.string.share_text_cut, fitted.length) else getString(R.string.share_text_sent)
                 Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
@@ -483,6 +493,7 @@ class TerminalActivity : AppCompatActivity() {
                         val offers = s.state == SessionInfo.STATE_RUNNING && adminSid == null
                         onAgentKnown(offers && com.neststudio.pocketshell.core.ChatView.offered(s.agent))
                         offerQuestions(guest == null && offers && s.agent != null)
+                        refreshCode(s.agentState.orEmpty().takeIf { offers && com.neststudio.pocketshell.core.ChatView.offered(s.agent) })
                         askedPrompt = s.prompt.takeIf { offers && s.agentState == com.neststudio.pocketshell.core.AgentState.WAITING }
                         showQuickReplies(quickShown())
                     } catch (e: IOException) {
@@ -617,7 +628,9 @@ class TerminalActivity : AppCompatActivity() {
     }
 
     /** Types the phrase into the input line and waits: the user edits or sends it with Enter. */
-    private fun sendSnippet(text: String) {
+    private fun sendSnippet(text: String) = pasteText(text) { typeSnippet(it) }
+
+    private fun typeSnippet(text: String) {
         val bytes = text.toByteArray(Charsets.UTF_8)
         session.write(bytes, 0, bytes.size)
         terminalView.resetImeLine()
@@ -994,6 +1007,7 @@ class TerminalActivity : AppCompatActivity() {
                 is ServerMessage.ReplayEnd -> {
                     replaying = false
                     promptMic?.onScreenChanged()
+                    typePending()
                     setStatus("연결됨 · 화면 ${viewCols}×${viewRows}")
                 }
                 is ServerMessage.InputRefused -> onInputRefused()
@@ -1259,7 +1273,7 @@ class TerminalActivity : AppCompatActivity() {
         override val busy get() = dictation?.active == true
         override fun requestStart() = startMic(forPrompt = true)
         override fun write(bytes: ByteArray) = this@TerminalActivity.session.write(bytes, 0, bytes.size)
-        override fun paste(text: String) { terminalView.mEmulator?.paste(text) }
+        override fun paste(text: String) = pasteText(text) { terminalView.mEmulator?.paste(it) }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -1302,8 +1316,167 @@ class TerminalActivity : AppCompatActivity() {
             Toast.makeText(this, R.string.voice_not_connected, Toast.LENGTH_SHORT).show()
             return
         }
-        emulator.paste(text)
-        terminalView.resetImeLine()
+        pasteText(text)
+    }
+
+    /**
+     * Every text that comes in at once. A plain shell runs each line it gets, so one with line breaks is shown first, and
+     * nothing ends with an Enter of its own. AI CLIs and full-screen programs take a paste as one: as it is.
+     */
+    private fun pasteText(text: String, send: (String) -> Unit = { terminalView.mEmulator?.paste(it); terminalView.resetImeLine() }) {
+        if (readOnly) return
+        if (!atPlainShell()) return send(text)
+        if (!com.neststudio.pocketshell.core.PasteText.hasLines(text)) return send(text.filter { it >= ' ' || it == '\t' })
+        val id = sessionId
+        CommandSheet.askLines(this, text) { if (sessionId == id) send(it) }
+    }
+
+    /** No AI CLI and no full-screen program: what is pasted goes to a shell that reads lines. */
+    private fun atPlainShell(): Boolean {
+        val emu = terminalView.mEmulator ?: return false
+        val s = lastSnapshot?.takeIf { it.id == sessionId }
+        return s?.agent == null && !emu.isAlternateBufferActive && (!emu.isBracketedPasteMode || s?.shell in LINE_SHELLS || adminSid != null)
+    }
+
+    // ---- commands in AI answers (ScreenCode)
+
+    /** The code in this session's recent answers, as written. */
+    private var codes: List<com.neststudio.pocketshell.core.CodeText> = emptyList()
+    private var codesOf = ""
+    private var codesCursor: String? = null
+    private var codesAt = 0L
+    private var codesState: String? = null
+
+    /** Keeps [codes] up to date: when the AI starts or stops working, and every [CODE_POLL_MS]. [state] null: no AI CLI here. */
+    private fun refreshCode(state: String?) {
+        if (state == null) return
+        val now = SystemClock.elapsedRealtime()
+        if (codesOf == sessionId && state == codesState && now - codesAt < CODE_POLL_MS) return
+        codesState = state
+        lifecycleScope.launch { loadCode() }
+    }
+
+    private suspend fun loadCode() {
+        val a = api ?: return
+        val id = sessionId
+        if (codesOf != id) {
+            codesOf = id
+            codes = emptyList()
+            codesCursor = null
+        }
+        codesAt = SystemClock.elapsedRealtime()
+        try {
+            val (cursor, list) = a.sessionCode(id, codesCursor) ?: return
+            if (codesOf != id) return
+            codesCursor = cursor
+            codes = list
+        } catch (e: IOException) {
+            // offline, or an older PC (404): the rows are joined then
+        } catch (e: org.json.JSONException) {
+        }
+    }
+
+    private fun agentHere(): String? = lastSnapshot?.takeIf { it.id == sessionId && it.state == SessionInfo.STATE_RUNNING }?.agent
+        ?.takeIf { com.neststudio.pocketshell.core.ChatView.offered(it) }
+
+    private fun screenColumns(): Int = if (sessionKind == SessionInfo.KIND_EXTERNAL) layoutCols() else terminalView.mEmulator?.mColumns ?: 0
+
+    /** Columns the AI CLI leaves free at the right: Claude Code fills its rows, of others it is not known. */
+    private fun screenSlack(agent: String): Int = if (agent == "claude") 0 else 2
+
+    /** Rows [from]..[to] (negative = history) with their colours. */
+    private fun colouredRows(from: Int, to: Int): List<com.neststudio.pocketshell.core.ScreenRow> {
+        val emu = terminalView.mEmulator ?: return emptyList()
+        return (from..to).map { r ->
+            val line = emu.screen.allocateFullLineIfNecessary(emu.screen.externalToInternalRow(r))
+            com.neststudio.pocketshell.core.ScreenRow.of(String(line.mText, 0, line.spaceUsed), emu.screen.getLineWrap(r), { com.termux.terminal.WcWidth.width(it) }) { c ->
+                com.termux.terminal.TextStyle.decodeForeColor(line.getStyle(c.coerceIn(0, emu.mColumns - 1)))
+            }
+        }
+    }
+
+    /** A tap on a command of an answer shows it whole with what can be done; [link]: the path or address that was hit in it. */
+    private fun tapCommand(e: MotionEvent, link: Link?): Boolean {
+        val agent = agentHere() ?: return false
+        val emu = terminalView.mEmulator ?: return false
+        if (askedPrompt != null) return false // a question on the screen: its own rows
+        val (col, row) = terminalView.getColumnAndRow(e, true).let { it[0] to it[1] }
+        val first = maxOf(-emu.screen.activeTranscriptRows, row - CODE_ROWS)
+        if (row < first || row >= emu.mRows || col < 0) return false
+        val rows = colouredRows(first, minOf(emu.mRows - 1, row + CODE_ROWS))
+        val columns = screenColumns()
+        val external = sessionKind == SessionInfo.KIND_EXTERNAL
+        fun find() = com.neststudio.pocketshell.core.ScreenCode.find(rows, columns, row - first, col, if (codesOf == sessionId) codes else emptyList(), screenSlack(agent), external)
+        val hit = find() ?: return false
+        val a = api
+        val id = sessionId
+        CommandSheet(this, a, pcId, runs = guest == null && !readOnly, adminFlow).show(hit, object : CommandSheet.Actions {
+            override fun runNew(command: String, shell: com.neststudio.pocketshell.core.Commands.Shell) {
+                if (a != null) BatchRunner.command(this@TerminalActivity, a, id, command, shell.id)
+            }
+
+            override fun runAdmin(command: String, shell: com.neststudio.pocketshell.core.Commands.Shell) {
+                if (a != null) openAdminWith(a, command, shell.id)
+            }
+        }, link?.let { l -> { onLink(l, ask = false) } }) {
+            loadCode()
+            if (sessionId == id) find() else null
+        }
+        return true
+    }
+
+    /** A new admin terminal; [command] goes along only on this phone and is typed there ([typePending]). */
+    private fun openAdminWith(api: ApiClient, command: String, shell: String) {
+        lifecycleScope.launch {
+            try {
+                adminFlow.open(api, pcId, shell, null, uiPrefs.lastGrid, command)?.let { startActivity(intent(this@TerminalActivity, it)) }
+            } catch (e: IOException) {
+                showAdminError(e.message)
+            } catch (e: org.json.JSONException) {
+                showAdminError(null)
+            }
+        }
+    }
+
+    private fun showAdminError(why: String?) {
+        if (!isFinishing) androidx.appcompat.app.AlertDialog.Builder(this).setTitle(R.string.admin_err_open)
+            .setMessage(why?.takeIf { it.isNotBlank() } ?: getString(R.string.err_hint_rejected)).setPositiveButton(R.string.confirm, null).show()
+    }
+
+    /** Types the command confirmed for this new admin terminal once its prompt waits, in one sealed piece; not later than [PENDING_MS]. */
+    private fun typePending() {
+        if (adminSid == null || !AdminFlow.hasPending(sessionId)) return
+        val id = sessionId
+        lifecycleScope.launch {
+            val end = SystemClock.elapsedRealtime() + PENDING_MS
+            var ready = 0
+            while (SystemClock.elapsedRealtime() < end && session.isRunning && ready < 3) {
+                delay(150)
+                ready = if (connection?.isOpen == true && connection?.sealer != null && !replaying && atEmptyPrompt()) ready + 1 else 0
+            }
+            val command = AdminFlow.takePending(id) ?: return@launch
+            if (ready >= 3 && connection?.isOpen == true) {
+                send((command.replace('\n', '\r') + "\r").toByteArray(Charsets.UTF_8))
+                terminalView.resetImeLine()
+            } else if (!isFinishing) androidx.appcompat.app.AlertDialog.Builder(this@TerminalActivity).setTitle(R.string.command_not_typed_title)
+                .setMessage(getString(R.string.command_not_typed, command)).setPositiveButton(R.string.confirm, null)
+                .setNeutralButton(R.string.link_copy) { _, _ -> getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("command", command)) }.show()
+        }
+    }
+
+    /** The cursor stands right after a PowerShell or cmd prompt with nothing typed yet. */
+    private fun atEmptyPrompt(): Boolean {
+        val emu = terminalView.mEmulator ?: return false
+        val (lines, at) = screenLines(emu.cursorRow) ?: return false
+        return com.neststudio.pocketshell.core.Commands.emptyPrompt(lines[at]) && lines.drop(at + 1).all { it.isBlank() }
+    }
+
+    private fun copySelection(x1: Int, y1: Int, x2: Int, y2: Int, text: String): String {
+        val agent = agentHere() ?: return text
+        val emu = terminalView.mEmulator ?: return text
+        if (y1 == y2) return text
+        val rows = colouredRows(maxOf(y1, -emu.screen.activeTranscriptRows), minOf(y2, emu.mRows - 1))
+        return com.neststudio.pocketshell.core.SelectionText.of(rows, x1, x2, screenColumns(), if (codesOf == sessionId) codes else emptyList(), screenSlack(agent), sessionKind == SessionInfo.KIND_EXTERNAL)
     }
 
     /**
@@ -1618,7 +1791,7 @@ class TerminalActivity : AppCompatActivity() {
         override fun onPasteTextFromClipboard(session: RemoteTerminalSession?) {
             val clip = getSystemService(ClipboardManager::class.java)?.primaryClip ?: return
             val text = clip.getItemAt(0)?.coerceToText(this@TerminalActivity)?.toString() ?: return
-            terminalView.mEmulator?.paste(text)
+            pasteText(text) { terminalView.mEmulator?.paste(it) }
         }
 
         override fun onBell(session: RemoteTerminalSession) {}
@@ -1792,6 +1965,7 @@ class TerminalActivity : AppCompatActivity() {
         tapEventTime = e.eventTime
         val link = if (terminalView.isTouchDuringFling) null else linkAt(e, exact = true)
         tapAnswer = when {
+            !terminalView.isTouchDuringFling && tapCommand(e, link) -> true
             link != null -> { onLink(link, ask = false); true }
             else -> !readOnly && (tapPanel(e) || tapAgentList(e))
         }
@@ -1884,6 +2058,14 @@ class TerminalActivity : AppCompatActivity() {
 
         override fun onTapHandled(e: MotionEvent?): Boolean = e != null && handleTap(e)
 
+        override fun onCopySelection(x1: Int, y1: Int, x2: Int, y2: Int, text: String?): String = copySelection(x1, y1, x2, y2, text.orEmpty())
+
+        override fun onLinesCommitted(text: String?): Boolean {
+            if (text == null || !atPlainShell()) return false
+            pasteText(text)
+            return true
+        }
+
         override fun shouldBackButtonBeMappedToEscape() = false
         override fun shouldEnforceCharBasedInput() = false
         override fun shouldUseCtrlSpaceWorkaround() = false
@@ -1930,6 +2112,11 @@ class TerminalActivity : AppCompatActivity() {
     }
 
     companion object {
+        /** Shells that run a pasted line at its line break. */
+        private val LINE_SHELLS = setOf("cmd", "powershell", "pwsh")
+        private const val CODE_POLL_MS = 10_000L
+        private const val CODE_ROWS = 90
+        private const val PENDING_MS = 20_000L
         private const val SAME_WAY_MS = 1500L
         private val ARROWS = setOf(SpecialKey.LEFT, SpecialKey.UP, SpecialKey.DOWN, SpecialKey.RIGHT)
         private const val ARROW_REPEAT_DELAY_MS = 400L

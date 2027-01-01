@@ -73,7 +73,7 @@ object Commands {
     private val TOOLS = ("git gh npm npx pnpm yarn bun bunx deno node python python3 py pip pip3 pipx uv uvx poetry conda dotnet msbuild nuget cargo rustup rustc javac java mvn gradle gradlew adb fastboot sdkmanager emulator flutter dart " +
         "docker docker-compose kubectl helm terraform aws az gcloud ssh scp sftp rsync curl wget tar 7z winget choco scoop wsl psh claude codex gemini ollama ffmpeg ffprobe yt-dlp magick tailscale vercel netlify firebase supabase prisma tsc vite eslint prettier jest vitest pytest ruff black mypy " +
         "ipconfig ping tracert pathping netstat nslookup netsh arp route getmac nbtstat tasklist taskkill systeminfo sfc dism chkdsk diskpart defrag fsutil cipher manage-bde bcdedit bootrec powercfg shutdown logoff schtasks reg regedit regsvr32 rundll32 sc wmic wevtutil gpupdate gpresult driverquery pnputil verifier " +
-        "icacls takeown cacls attrib robocopy xcopy certutil msiexec cdb windbg kd dumpbin signtool w32tm quser query vssadmin wbadmin bitsadmin cscript wscript mstsc explorer notepad powershell pwsh cmd bash clip findstr openssl sqlcmd mysql psql sqlite3 redis-cli pm2 nodemon serve http-server ng nx turbo cmake ninja gcc g++ clang make")
+        "icacls takeown cacls attrib robocopy xcopy certutil msiexec cdb windbg kd dumpbin signtool w32tm quser query vssadmin wbadmin bitsadmin cscript wscript mstsc explorer notepad powershell pwsh cmd bash clip findstr openssl sqlcmd mysql psql sqlite3 redis-cli pm2 nodemon serve http-server ng nx turbo cmake ninja gcc g++ clang sudo chmod chown apt apt-get brew systemctl")
         .split(' ').toSet()
 
     /** Programs that do something useful alone. */
@@ -84,7 +84,7 @@ object Commands {
     private val SUBCOMMANDS = mapOf(
         "go" to setOf("build", "run", "test", "mod", "get", "install", "fmt", "vet", "generate", "env", "version", "clean", "work", "list"),
         "net" to setOf("start", "stop", "user", "use", "localgroup", "share", "session", "view", "accounts", "config", "statistics"),
-        "make" to emptySet(),
+        "make" to setOf("all", "clean", "install", "test", "build", "run", "check", "dist"),
     )
     private val BASH_FIRST = setOf("sudo", "export", "source", "chmod", "chown", "touch", "grep", "egrep", "sed", "awk", "head", "tail", "which", "xargs", "unzip", "zip", "ln", "df", "du", "env", "nohup", "printf", "apt", "apt-get", "brew", "systemctl")
     private val CMD_FIRST = setOf("sc", "where", "fc", "set", "find", "mklink", "assoc", "ftype", "title", "ver", "for", "if", "call", "wmic", "erase", "comp", "curl", "wget")
@@ -97,6 +97,11 @@ object Commands {
     private val NAME = Regex("""^[a-z][a-z0-9+._-]*$""")
     private val PROMPT = Regex("""^(?:PS [^>\n]*> ?|\$ (?=[\w./~"'])|[A-Za-z]:\\[^>\n|<"]*>(?=\S))""")
     private val DRIVE = Regex("""(?<![\w"'])[A-Za-z]:\\""")
+
+    private val EMPTY_PROMPT = Regex("""^(?:PS )?[A-Za-z]:\\[^>|<"]*> ?$""")
+
+    /** Is [line] a PowerShell or cmd prompt with nothing after it. */
+    fun emptyPrompt(line: String): Boolean = EMPTY_PROMPT.matches(line)
 
     /** [text] without the prompt a shell shows before a command. */
     fun withoutPrompt(text: String): String = text.lines().joinToString("\n") { PROMPT.replaceFirst(it, "") }
@@ -164,7 +169,7 @@ object Commands {
         if (name != name.lowercase() && !RUNS.containsMatchIn(name) && name != name.uppercase()) return false // `Git is …`
         if (name.length > 1 && name == name.uppercase() && key !in WORDS && key !in TOOLS) return false
         if (args.any { a -> a.any { it in '가'..'힣' } } && args.none { it.startsWith("-") || it.any { c -> c in "\"'\\/.=%$<>|&" } }) return false // a sentence
-        SUBCOMMANDS[key]?.let { subs -> return args[0] in subs || args[0].let { it.startsWith("-") || '.' in it || '/' in it || subs.isEmpty() && NAME.matches(it) && args.size == 1 } }
+        SUBCOMMANDS[key]?.let { subs -> return args[0] in subs || args[0].let { it.startsWith("-") || '.' in it || '/' in it } }
         if (key in TOOLS) return true
         if (key in WORDS) return args.any { a -> OPTION.matches(a) || a.any { it in "\"'\\/.=%$<>|&*~" || it.isDigit() } } && !line.endsWith('.') || (key == "echo" || key == "cd") && args.size == 1
         if (RUNS.containsMatchIn(name)) return true

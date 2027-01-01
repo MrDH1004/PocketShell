@@ -96,6 +96,18 @@ class SettingsCards(private val context: Context, private val container: LinearL
             add(l)
         }
 
+        /** Something to do; [sub] under it says what it means, or why it cannot be done now (not [enabled]). */
+        fun action(title: String, sub: String?, enabled: Boolean = true, onClick: () -> Unit) {
+            val l = line(title, sub)
+            if (enabled) {
+                l.setBackgroundResource(rippleBg())
+                l.setOnClickListener { onClick() }
+            } else ((l.getChildAt(0) as LinearLayout).getChildAt(0) as TextView).setTextColor(color(R.color.text_muted))
+            l.isEnabled = enabled
+            l.contentDescription = listOfNotNull(title, sub).joinToString(", ")
+            add(l)
+        }
+
         /** One choice of a list: title (in [face] when given) and ✓ on the current one; the whole row picks it. */
         fun checkRow(title: String, checked: Boolean, face: android.graphics.Typeface? = null, onClick: () -> Unit) {
             val l = line(title, null)
