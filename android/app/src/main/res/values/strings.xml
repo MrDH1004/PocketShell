@@ -373,6 +373,10 @@
     <string name="term_link_open">열기</string>
     <string name="term_link_copied_path">경로를 복사했습니다</string>
     <string name="term_link_no_file">PC에 없는 파일입니다</string>
+    <string name="term_link_searching">하위 폴더에서 찾는 중…</string>
+    <string name="term_link_choose">같은 이름의 파일 %1$d개</string>
+    <string name="term_link_choose_partial">찾은 파일(폴더가 커서 일부만 확인)</string>
+    <string name="term_link_search_partial">폴더가 커서 하위 폴더를 일부만 확인했습니다.</string>
     <string name="term_link_also_tried">함께 확인한 경로:</string>
     <string name="files_file_failed">파일을 불러오지 못했습니다.\n%2$s\n(%1$s)</string>
     <string name="term_link_failed">파일을 확인하지 못했습니다</string>

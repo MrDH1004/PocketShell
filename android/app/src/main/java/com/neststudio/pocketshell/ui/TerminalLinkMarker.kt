@@ -35,6 +35,17 @@ class TerminalLinkMarker(private val files: () -> Boolean) : TerminalLinkRanges 
         return links.filter { l -> l.pieces.any { it.row == row - from } }.singleOrNull()?.let { l -> l.link(l.pieces.indexOfFirst { it.row == row - from }) }
     }
 
+    /** The file paths shown above column [col] of [row], nearest first, as far back as [ABOVE] rows. */
+    fun above(emu: TerminalEmulator, row: Int, col: Int): List<String> {
+        val first = maxOf(-emu.screen.activeTranscriptRows, row - ABOVE)
+        return ScreenLinks.above((first..row).map { rowOf(emu, it) }, emu.mColumns, row - first, col, { WcWidth.width(it) }, ::detect)
+    }
+
+    private fun rowOf(emu: TerminalEmulator, r: Int): ScreenLinks.Row {
+        val line = emu.screen.allocateFullLineIfNecessary(emu.screen.externalToInternalRow(r))
+        return ScreenLinks.Row(String(line.mText, 0, line.spaceUsed), emu.screen.getLineWrap(r))
+    }
+
     private fun update(emu: TerminalEmulator, topRow: Int) {
         val screen = emu.screen
         val first = maxOf(-screen.activeTranscriptRows, topRow - CONTEXT)
@@ -60,10 +71,7 @@ class TerminalLinkMarker(private val files: () -> Boolean) : TerminalLinkRanges 
         ranges = null
         if (!any) return
         links = ScreenLinks.find(
-            (first..last).map { r ->
-                val line = screen.allocateFullLineIfNecessary(screen.externalToInternalRow(r))
-                ScreenLinks.Row(String(line.mText, 0, line.spaceUsed), screen.getLineWrap(r))
-            },
+            (first..last).map { rowOf(emu, it) },
             emu.mColumns,
             { WcWidth.width(it) },
             topRow - first..topRow - first + emu.mRows - 1,
@@ -90,5 +98,7 @@ class TerminalLinkMarker(private val files: () -> Boolean) : TerminalLinkRanges 
 
         /** Rows above and below the shown ones that may hold the rest of an address. */
         const val CONTEXT = 20
+
+        const val ABOVE = 300
     }
 }

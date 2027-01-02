@@ -476,6 +476,13 @@ object ScreenLinks {
         return out
     }
 
+    /** The file paths on [rows] that end before column [col] of row [row], nearest first ([TerminalLinks.Link.near]). */
+    fun above(rows: List<Row>, columns: Int, row: Int, col: Int, width: (Int) -> Int, detect: (String) -> List<TerminalLinks.Link>): List<String> =
+        find(rows, columns, width, detect = detect)
+            .filter { l -> !TerminalLinks.isWeb(l.url) && l.pieces.last().let { it.row < row || (it.row == row && it.end <= col) } }
+            .sortedWith(compareByDescending<ScreenLink> { it.pieces.last().row }.thenByDescending { it.pieces.last().end })
+            .map { it.url }
+
     private fun bars(row: Row, width: (Int) -> Int) =
         if (row.text.indexOf('│') < 0) emptyList() else TerminalLinks.cellsOf(row.text, width)
 }

@@ -12,6 +12,7 @@ import com.neststudio.pocketshell.core.BatchFiles
 import com.neststudio.pocketshell.core.FileCategory
 import com.neststudio.pocketshell.core.FileEntry
 import com.neststudio.pocketshell.core.FileKinds
+import com.neststudio.pocketshell.core.FileSearchResult
 import com.neststudio.pocketshell.core.LinkHistory
 import com.neststudio.pocketshell.core.LinkLookup
 import com.neststudio.pocketshell.core.LinkLookup.Found
@@ -25,6 +26,8 @@ import com.neststudio.pocketshell.data.UiPrefs
 import com.neststudio.pocketshell.net.ApiClient
 import com.neststudio.pocketshell.net.ApiException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
@@ -33,6 +36,9 @@ import java.io.IOException
 object PcLinks {
     private const val MENU_WAIT_MS = 1500L
     private const val TAG = "PcLinks"
+
+    /** A search that takes longer says that it is running. */
+    private const val SLOW_MS = 700L
     private const val MAX_TRIED = 4
 
     /** The link being looked up on the PC: a newer tap takes its place (a dead network drive can answer very late). */
@@ -40,7 +46,8 @@ object PcLinks {
 
     /**
      * A tap on [link], or with [ask] a long press (열기 / 복사). A relative file path is looked for in [folders] (the
-     * session's or chat's folder), asked only then.
+     * session's or chat's folder), asked only then; not there, in the folders named above it and below the first of
+     * [folders] ([LinkLookup.locate]).
      */
     fun open(activity: AppCompatActivity, api: ApiClient?, link: Link, ask: Boolean = false, folders: suspend () -> List<String> = { emptyList() }) {
         if (TerminalLinks.isWeb(link.url)) {
@@ -51,16 +58,20 @@ object PcLinks {
         looking?.cancel()
         looking = activity.lifecycleScope.launch {
             // The menu does not wait long for the PC: the path as it reads will do.
-            val found = if (ask) withTimeoutOrNull(MENU_WAIT_MS) { find(api, link, folders) } else find(api, link, folders)
+            val located = if (ask) withTimeoutOrNull(MENU_WAIT_MS) { find(api, link, folders) {} }
+                else find(api, link, folders) { Toast.makeText(activity, R.string.term_link_searching, Toast.LENGTH_LONG).show() }
+            val choose = located != null && located.files.any { it.entry != null } && (located.files.size > 1 || located.partial)
+            val found = located?.files?.first()?.takeIf { !choose }
             if (activity.isFinishing) return@launch
             when {
                 ask -> WebLinks.menu(activity, found?.file?.path ?: link.url) {
                     if (found?.entry != null) activity.lifecycleScope.launch { show(activity, api, found, view = true) } else open(activity, api, link, folders = folders)
                 }
+                choose -> choose(activity, api, located!!)
                 found?.file == null -> Toast.makeText(activity, R.string.files_no_folder, Toast.LENGTH_LONG).show()
                 found.entry != null -> show(activity, api, found)
                 found.error != null -> Toast.makeText(activity, ErrorText.of(activity, R.string.term_link_failed, found.error), Toast.LENGTH_LONG).show()
-                else -> missing(activity, found)
+                else -> missing(activity, found, located.partial)
             }
         }
     }
@@ -82,11 +93,25 @@ object PcLinks {
         }
     }
 
-    private suspend fun find(api: ApiClient, link: Link, folders: suspend () -> List<String>): Found {
+    private suspend fun find(api: ApiClient, link: Link, folders: suspend () -> List<String>, searching: () -> Unit): LinkLookup.Located {
         // What a later line says alone may be relative too.
         val relative = LinkTargets.needsFolder(link.url) || link.apart().any { LinkTargets.needsFolder(it.link.url) }
-        return LinkLookup.find(link, if (relative) folders().ifEmpty { if (LinkTargets.needsFolder(link.url)) emptyList() else listOf("") } else listOf(""),
-            { (it as? ApiException)?.code == 404 }) { list(api, it) }
+        return LinkLookup.locate(link, if (relative) folders().ifEmpty { if (LinkTargets.needsFolder(link.url)) emptyList() else listOf("") } else listOf(""),
+            { (it as? ApiException)?.code == 404 }, { folder, name ->
+                coroutineScope {
+                    val slow = launch { delay(SLOW_MS); searching() }
+                    search(api, folder, name).also { slow.cancel() }
+                }
+            }) { list(api, it) }
+    }
+
+    private suspend fun search(api: ApiClient, folder: String, name: String): Result<FileSearchResult> = try {
+        Result.success(api.searchFiles(folder, name))
+    } catch (e: IOException) {
+        Log.w(TAG, "link search", e)
+        Result.failure(e)
+    } catch (e: org.json.JSONException) {
+        Result.failure(e)
     }
 
     private suspend fun list(api: ApiClient, folder: String): Result<List<FileEntry>> = try {
@@ -160,13 +185,23 @@ object PcLinks {
         false
     }
 
-    private fun missing(activity: AppCompatActivity, found: Found) {
+    /** Several files the link may mean, by the folders they are in. */
+    private fun choose(activity: AppCompatActivity, api: ApiClient, located: LinkLookup.Located) {
+        val files = located.files
+        AlertDialog.Builder(activity)
+            .setTitle(if (located.partial) activity.getString(R.string.term_link_choose_partial) else activity.getString(R.string.term_link_choose, files.size))
+            .setItems(LinkLookup.labels(files.map { it.file!!.path }).toTypedArray()) { _, which -> activity.lifecycleScope.launch { show(activity, api, files[which]) } }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun missing(activity: AppCompatActivity, found: Found, partial: Boolean) {
         val path = found.file!!.path
         // Only when it is open where the path ends: a whole file name says it all.
         val others = if (PathLinks.finished(path)) emptyList() else found.tried.filter { PathLinks.finished(it) }.take(MAX_TRIED)
         AlertDialog.Builder(activity)
             .setTitle(R.string.term_link_no_file)
-            .setMessage(if (others.isEmpty()) path else path + "\n\n" + activity.getString(R.string.term_link_also_tried) + "\n" + others.joinToString("\n"))
+            .setMessage(if (others.isEmpty()) path + (if (partial) "\n\n" + activity.getString(R.string.term_link_search_partial) else "") else path + "\n\n" + activity.getString(R.string.term_link_also_tried) + "\n" + others.joinToString("\n"))
             .setPositiveButton(R.string.confirm, null)
             .setNeutralButton(R.string.link_copy) { _, _ -> WebLinks.copy(activity, path) }
             .show()

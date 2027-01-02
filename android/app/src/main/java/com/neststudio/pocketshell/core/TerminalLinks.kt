@@ -26,9 +26,10 @@ object TerminalLinks {
 
     /**
      * [others]: what else the text may mean, when it does not say where a file path ends ([PathLinks]). [apart]: for a
-     * tap on a later line of a path read over several lines, the same lines read as paths of their own.
+     * tap on a later line of a path read over several lines, the same lines read as paths of their own. [near]: the
+     * file paths named above the one tapped, nearest first: a bare name is often in a folder written there.
      */
-    data class Link(val start: Int, val end: Int, val url: String, val others: List<String> = emptyList(), val apart: () -> List<Apart> = NONE)
+    data class Link(val start: Int, val end: Int, val url: String, val others: List<String> = emptyList(), val near: List<String> = emptyList(), val apart: () -> List<Apart> = NONE)
 
     /** The lines are two paths when the one that ends before the tapped line ([before]) exists: [link] is the other. */
     class Apart(val before: Link, val link: Link)
@@ -207,6 +208,9 @@ object LinkTargets {
 
     /** Is [path] (from [classify]) a drive or a network share itself? */
     fun isRoot(path: String): Boolean = path.length <= 3 || UNC.find(path)?.value?.length == path.trimEnd('\\').length
+
+    /** Are [a] and [b] on the same network share? */
+    fun sameShare(a: String, b: String): Boolean = UNC.find(windows(a))?.value?.let { it.equals(UNC.find(windows(b))?.value, ignoreCase = true) } == true
 
     /** True when [link] needs the session's folder to [classify] (a relative file path). */
     fun needsFolder(link: String): Boolean =

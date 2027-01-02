@@ -1814,7 +1814,8 @@ class TerminalActivity : AppCompatActivity() {
         val emu = terminalView.mEmulator ?: return null
         val (col, row) = terminalView.getColumnAndRow(e, true).let { it[0] to it[1] }
         if (row < -emu.screen.activeTranscriptRows || row >= emu.mRows || col < 0) return null
-        return linkMarker.at(emu, terminalView.topRow, row, col) ?: if (exact) null else linkMarker.onlyOn(emu, terminalView.topRow, row)
+        val link = linkMarker.at(emu, terminalView.topRow, row, col) ?: (if (exact) null else linkMarker.onlyOn(emu, terminalView.topRow, row)) ?: return null
+        return if (com.neststudio.pocketshell.core.LinkTargets.needsFolder(link.url)) link.copy(near = linkMarker.above(emu, row, col)) else link
     }
 
     /** The live screen's rows as text. */

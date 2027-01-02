@@ -20,6 +20,7 @@ import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.core.content.ContextCompat
 import com.neststudio.pocketshell.R
+import com.neststudio.pocketshell.core.LinkTargets
 import com.neststudio.pocketshell.core.TerminalLinks
 import io.noties.markwon.ext.tables.TableRowSpan
 
@@ -86,6 +87,7 @@ object WebLinks {
 
     const val MANY = 3000
     private const val AROUND = 150
+    private const val NEAR_CHARS = 20_000
 
     /** Marks the links of rendered markdown that are not marked yet, and repaints the ones that are. */
     fun addToMarkdown(context: Context, text: Spannable, files: Boolean) {
@@ -123,7 +125,7 @@ object WebLinks {
                         val cancel = MotionEvent.obtain(e).apply { action = MotionEvent.ACTION_CANCEL }
                         v.onTouchEvent(cancel)
                         cancel.recycle()
-                        val ours = ours(link)
+                        val ours = ours(link)?.let { near(tv, link, it) }
                         if (ours != null) open(ours, false) else link.onClick(v)
                         return@setOnTouchListener true
                     }
@@ -132,7 +134,7 @@ object WebLinks {
             false
         }
         tv.setOnLongClickListener {
-            val link = down?.let(::ours)
+            val link = down?.let { s -> ours(s)?.let { near(tv, s, it) } }
             down = null
             when {
                 link != null -> { open(link, true); true }
@@ -157,6 +159,15 @@ object WebLinks {
     fun copy(context: Context, link: String) {
         context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("url", link))
         Toast.makeText(context, if (TerminalLinks.isWeb(link)) R.string.term_link_copied else R.string.term_link_copied_path, Toast.LENGTH_SHORT).show()
+    }
+
+    /** [link] with the file paths marked before it in the text of [tv] ([TerminalLinks.Link.near]). */
+    private fun near(tv: TextView, span: ClickableSpan, link: TerminalLinks.Link): TerminalLinks.Link {
+        val text = tv.text as? Spanned ?: return link
+        if (!LinkTargets.needsFolder(link.url)) return link
+        val at = text.getSpanStart(span)
+        return link.copy(near = text.getSpans(maxOf(0, at - NEAR_CHARS), at, Span::class.java)
+            .filter { !TerminalLinks.isWeb(it.link.url) && text.getSpanEnd(it) <= at }.sortedByDescending { text.getSpanEnd(it) }.map { it.link.url })
     }
 
     private fun ours(s: ClickableSpan): TerminalLinks.Link? = when (s) {
