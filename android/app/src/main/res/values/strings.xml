@@ -850,8 +850,6 @@
     <string name="screen_quality_saving">데이터 절약</string>
     <string name="screen_rotate_land">가로로 돌리기</string>
     <string name="screen_rotate_port">세로로 돌리기</string>
-    <string name="screen_typing_zoom_on">입력할 때 확대: 켜짐</string>
-    <string name="screen_typing_zoom_off">입력할 때 확대: 꺼짐</string>
     <string name="screen_full_on">위아래 버튼 자동으로 숨기기</string>
     <string name="screen_full_off">위아래 버튼 항상 보기</string>
     <string name="screen_view_only_on">보기만 하기 (조작 끄기)</string>

@@ -1,8 +1,5 @@
 package com.neststudio.pocketshell.ui
 
-import android.animation.Animator
-import android.animation.AnimatorListenerAdapter
-import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -27,7 +24,6 @@ import android.view.TextureView
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
-import android.view.animation.DecelerateInterpolator
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.ImageView
@@ -60,7 +56,6 @@ import com.neststudio.pocketshell.core.ScreenProtocol
 import com.neststudio.pocketshell.core.ScreenQuality
 import com.neststudio.pocketshell.core.StreamUse
 import com.neststudio.pocketshell.core.TapSnap
-import com.neststudio.pocketshell.core.TypingZoom
 import com.neststudio.pocketshell.core.WheelAccumulator
 import com.neststudio.pocketshell.data.UiPrefs
 import com.neststudio.pocketshell.net.ApiClient
@@ -155,14 +150,9 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
     private var caret: ScreenProtocol.PcRect? = null
     /** The PC text field that has the focus, when it is no whole page. */
     private var field: ScreenProtocol.PcRect? = null
-    private val typing by lazy { TypingZoom(viewport, density) }
     private val typingLater = Runnable { showTyping() }
-    /** The view on its way, and where to (asked again when the free area changes on the way). */
-    private var glide: ValueAnimator? = null
-    private var glideTo: (() -> RemoteViewport.Look)? = null
-    /** A touch stopped the view on its way: it goes on afterwards, unless the finger moved the picture. */
-    private var glideRest: (() -> RemoteViewport.Look)? = null
-    private var area = emptyList<Float>()
+    /** The view before the keyboard came up, to go back to when it closes; null once the user moved or zoomed the picture. */
+    private var beforeTyping: RemoteViewport.Look? = null
     private var imeVisible = false
     /** Only a click (or a drag's release) opens the keyboard: the PC tells the focus after keys and shortcuts too. */
     private var mayOpen = false
@@ -293,13 +283,17 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
                 keyboardManual = false
                 bridge.finishComposing()
             }
-            if (opened) typing.opened() // the view before the keyboard covers it
+            if (opened) beforeTyping = viewport.look() // before the keyboard covers it
             imeVisible = visible
             showOn(keyboardButton, visible, R.string.screen_keyboard)
             // In landscape a keyboard leaves little: the top bar makes room, the key row stays.
             if (opened && fullScreen) showBars(false) else layoutBars()
             if (opened) showTyping()
-            if (!visible) typing.closed()?.let { back -> glide { back } }
+            if (!visible && beforeTyping != null) {
+                viewport.show(ownView())
+                beforeTyping = null
+                place()
+            }
             WindowInsetsCompat.CONSUMED
         }
         root.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob -> if (r - l != or - ol || b - t != ob - ot) root.post(::layoutBars) }
@@ -347,10 +341,7 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
             if (full) 0f else insets.top + 48 * density, insets.right.toFloat(), if (full) 0f else insets.bottom + rows,
         )
         viewport.setCovered(if (imeVisible) imeBottom + rows else 0f)
-        val now = listOf(root.width, root.height, imeBottom, insets.top, insets.bottom).map { it.toFloat() } + rows
-        val to = glideTo
-        if (now != area && to != null) glide(to) else place()
-        area = now
+        place()
     }
 
     private fun showMode() {
@@ -412,10 +403,10 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
 
     private fun phoneLeads() = remoteActive && (dragging || SystemClock.uptimeMillis() - pointerMovedAt < LEAD_MS)
 
-    /** Brings the place being typed into above the keyboard. */
+    /** Brings the place being typed into above the keyboard: the picture moves, its zoom is the user's. */
     private fun showTyping() {
         handler.removeCallbacks(typingLater)
-        if (!imeVisible || glide != null) return // looked at again when the view has arrived
+        if (!imeVisible) return
         // Not between the two taps of a double click, and not under a finger.
         val wait = lastClickAt + TapSnap.DOUBLE_TAP_MS - SystemClock.uptimeMillis()
         if (wait > 0 || gestures.state != RemoteGestures.State.IDLE) {
@@ -426,46 +417,11 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         val click = lastClick
         val p = caret?.let { it.centerX to it.centerY }
             ?: f?.let { (click?.first ?: it.x).coerceIn(it.x, it.x + it.width) to it.centerY } ?: click ?: return
-        // A field is somewhat taller than its line.
-        val line = caret?.height ?: f?.let { it.height * 0.6f }
-        val look = if (prefs.screenTypingZoom && (caret != null || f != null || !keyboardManual)) typing.look(p.first, p.second, line, f?.x) else null
-        if (look != null) glide { look }
-        else if (viewport.ensureVisible(p.first, p.second, 40 * density)) place()
+        if (viewport.ensureVisible(p.first, p.second, 40 * density)) place()
     }
 
-    /** Moves the view there smoothly. What is on screen and [viewport] agree on every frame, so taps land where they are seen. */
-    private fun glide(to: () -> RemoteViewport.Look) {
-        stopGlide()
-        if (!viewport.valid) return
-        val from = viewport.pose
-        val target = viewport.poseOf(to())
-        glideTo = to
-        glide = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 220
-            interpolator = DecelerateInterpolator()
-            addUpdateListener {
-                viewport.glide(from, target, it.animatedValue as Float)
-                place()
-            }
-            addListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: Animator) {
-                    if (glide !== animation) return // stopped
-                    glide = null
-                    glideTo = null
-                    showTyping() // the caret may have moved meanwhile
-                }
-            })
-            start()
-        }
-    }
-
-    private fun stopGlide() {
-        val g = glide
-        glide = null
-        glideTo = null
-        glideRest = null
-        g?.cancel()
-    }
+    /** The view the user chose: where it was before the keyboard moved it, at the zoom of now (a rotation keeps the letters' size). */
+    private fun ownView(): RemoteViewport.Look = beforeTyping?.copy(zoom = viewport.zoom) ?: viewport.look()
 
     // ---- touch
 
@@ -491,9 +447,6 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
                 touch.requestUnbufferedDispatch(ev)
                 val stopped = fling.running
                 fling.stop()
-                val rest = glideTo
-                stopGlide() // the finger acts on what it sees
-                glideRest = rest
                 downX = ev.x
                 downY = ev.y
                 oneFinger = OneFinger.NONE
@@ -513,10 +466,7 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
                 handler.removeCallbacks(holdCheck)
                 val i = ev.actionIndex
                 gestures.up(ev.getPointerId(i), ev.getX(i), ev.getY(i), now)
-                if (ev.actionMasked == MotionEvent.ACTION_UP) {
-                    gestures.cancel()
-                    glideRest?.let { glide(it) }
-                }
+                if (ev.actionMasked == MotionEvent.ACTION_UP) gestures.cancel()
             }
             MotionEvent.ACTION_CANCEL -> stopTouch()
         }
@@ -603,8 +553,7 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         override fun scrollEnd(vx: Float, vy: Float) = startFling(vx, vy, pans = !remoteActive)
 
         override fun pinch(x: Float, y: Float, factor: Float, dx: Float, dy: Float) {
-            glideRest = null
-            typing.userZoomed()
+            beforeTyping = null
             viewport.panBy(dx, dy)
             viewport.zoomBy(factor, x, y)
             place()
@@ -646,15 +595,17 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         val gain = PointerSpeed.gain(dx, dy, dtMs, density)
         pointerVisible = true
         lead((pointerX + dx * gain / viewport.width).coerceIn(0f, 1f) to (pointerY + dy * gain / viewport.height).coerceIn(0f, 1f))
-        glideRest = null
-        if (viewport.ensureVisible(pointerX, pointerY, 48 * density)) place()
+        if (viewport.ensureVisible(pointerX, pointerY, 48 * density)) {
+            beforeTyping = null
+            place()
+        }
         sendMove()
     }
 
     private fun sendMove() = out.move(mouse("move", pointerX to pointerY), SystemClock.uptimeMillis())
 
     private fun pan(dx: Float, dy: Float) {
-        glideRest = null
+        beforeTyping = null
         viewport.panBy(dx, dy)
         place()
     }
@@ -702,6 +653,7 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
             if (ex != 0f || ey != 0f) {
                 val x = viewport.x
                 val y = viewport.y
+                beforeTyping = null
                 viewport.panBy(ex * 10 * density, ey * 10 * density)
                 if (x != viewport.x || y != viewport.y) {
                     place()
@@ -885,13 +837,6 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
             showBars(true)
         }
         if (remoteActive) {
-            row(R.drawable.ic_keyboard, getString(if (prefs.screenTypingZoom) R.string.screen_typing_zoom_on else R.string.screen_typing_zoom_off)) {
-                prefs.screenTypingZoom = !prefs.screenTypingZoom
-                if (prefs.screenTypingZoom) {
-                    if (imeVisible) typing.opened()
-                    showTyping()
-                } else typing.closed()?.let { back -> glide { back } }
-            }
             row(R.drawable.ic_visibility, getString(R.string.screen_view_only_on)) {
                 prefs.screenViewOnly = true
                 socket?.send(ScreenProtocol.controlMessage(false))
@@ -938,8 +883,7 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         AlertDialog.Builder(this)
             .setTitle(R.string.screen_fit)
             .setItems(arrayOf(getString(R.string.screen_fit_all), getString(R.string.screen_fit_fill), getString(R.string.screen_fit_actual))) { _, which ->
-                stopGlide()
-                typing.userZoomed()
+                beforeTyping = null
                 viewport.fitTo(RemoteViewport.Fit.entries[which])
                 place()
             }
@@ -1125,11 +1069,10 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
         decoder = null
     }
 
-    /** Remembers how this monitor was looked at; typing zoom is over. */
+    /** Remembers how this monitor was looked at. */
     private fun leaveView() {
-        stopGlide()
-        looks[monitorIndex] = typing.own()
-        typing.closed()
+        looks[monitorIndex] = ownView()
+        beforeTyping = null
     }
 
     /** Control starts by itself, once per connection; refused or ended by the PC, or 보기만 하기: only the button asks. */
@@ -1149,7 +1092,6 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
                     // then look at it the way it was left.
                     stopTouch()
                     leaveView()
-                    if (imeVisible) typing.opened()
                     caret = null
                     field = null
                     lastClick = null
@@ -1163,6 +1105,7 @@ class ScreenActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
                 viewport.setContent(c.width, c.height, c.monitors.firstOrNull { it.index == c.index }?.width ?: c.width)
                 val look = looks[c.index] ?: RemoteViewport.Look(1f, 0.5f, 0.5f)
                 viewport.show(look)
+                if (imeVisible) beforeTyping = look
                 if (moved) { // the pointer is still on the other monitor: a trackpad tap starts from the middle of what is seen
                     pointerX = look.cx
                     pointerY = look.cy
