@@ -111,18 +111,6 @@
             android:src="@drawable/ic_language"
             android:tint="@color/keybar_text" />
 
-        <!-- 내 질문: takes the place of the address history (then in ⋮) while the session runs an AI -->
-        <ImageButton
-            android:id="@+id/questionsButton"
-            android:layout_width="40dp"
-            android:layout_height="48dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="@string/questions_title"
-            android:src="@drawable/ic_history"
-            android:tint="@color/keybar_text"
-            android:tooltipText="@string/questions_title"
-            android:visibility="gone" />
-
         <ImageButton
             android:id="@+id/filesButton"
             android:layout_width="40dp"

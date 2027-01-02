@@ -74,9 +74,14 @@ class SettingsCards(private val context: Context, private val container: LinearL
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         }
 
-        /** Title with the current value on the right; a chevron when it opens something. */
-        fun row(title: String, value: String?, chevron: Boolean = true, onClick: (() -> Unit)?) {
+        /** Title with the current value on the right; a chevron when it opens something; [icon] before the title. */
+        fun row(title: String, value: String?, chevron: Boolean = true, icon: Int? = null, onClick: (() -> Unit)?) {
             val l = line(title, null)
+            if (icon != null) l.addView(ImageView(context).apply {
+                setImageResource(icon)
+                imageTintList = android.content.res.ColorStateList.valueOf(color(R.color.text_secondary))
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, 0, LinearLayout.LayoutParams(dp(22), dp(22)).also { it.marginEnd = dp(12) })
             if (value != null) l.addView(TextView(context).apply {
                 text = value
                 textSize = 14f

@@ -110,7 +110,8 @@ class TerminalActivity : AppCompatActivity() {
     private var chat: ChatPane? = null
     private var chatOn = false
     private var chatOffered = false
-    /** 내 질문 (top bar, while the session runs an AI CLI; never for a guest). */
+    /** 내 질문 (⋮, while the session runs an AI CLI; never for a guest). */
+    private var questionsOffered = false
     private val sessionQuestions by lazy { SessionQuestions(this, { api }, { sessionId }) }
     private var questions: QuestionsDialog? = null
     /** The chat view was opened by going to a question from the terminal: back returns there. */
@@ -253,7 +254,6 @@ class TerminalActivity : AppCompatActivity() {
         findViewById<View>(R.id.moreButton).setOnClickListener { showOptions(it) }
         findViewById<View>(R.id.filesButton).setOnClickListener { openFiles() }
         findViewById<View>(R.id.linkHistoryButton).setOnClickListener { showLinkHistory() }
-        findViewById<View>(R.id.questionsButton).setOnClickListener { showQuestions() }
         onBackPressedDispatcher.addCallback(this, backToTerminal)
         dictation = VoiceDictation(this, findViewById(R.id.voiceButton), findViewById(R.id.topBar)) { insertText(it) }
         findViewById<View>(R.id.voiceButton).setOnClickListener { onVoiceButton() }
@@ -360,12 +360,6 @@ class TerminalActivity : AppCompatActivity() {
     /** The key bar's '원래 크기로 맞춤' button, per [UiPrefs.showFitButton] (changed in settings or the ⋮ menu). */
     private fun applyFitButton() {
         findViewById<View>(R.id.fitButton).visibility = if (uiPrefs.showFitButton && !chatOn) View.VISIBLE else View.GONE
-    }
-
-    /** 내 질문 is offered while an AI runs; the address history moves to ⋮ then, so the title keeps its room. */
-    private fun offerQuestions(on: Boolean) {
-        findViewById<View>(R.id.questionsButton).visibility = if (on) View.VISIBLE else View.GONE
-        findViewById<View>(R.id.linkHistoryButton).visibility = if (on) View.GONE else View.VISIBLE
     }
 
     private fun showQuestions() {
@@ -492,7 +486,7 @@ class TerminalActivity : AppCompatActivity() {
                         // Chat, questions and answering go through the PC's server: not for admin terminals.
                         val offers = s.state == SessionInfo.STATE_RUNNING && adminSid == null
                         onAgentKnown(offers && com.neststudio.pocketshell.core.ChatView.offered(s.agent))
-                        offerQuestions(guest == null && offers && s.agent != null)
+                        questionsOffered = guest == null && offers && s.agent != null
                         refreshCode(s.agentState.orEmpty().takeIf { offers && com.neststudio.pocketshell.core.ChatView.offered(s.agent) })
                         askedPrompt = s.prompt.takeIf { offers && s.agentState == com.neststudio.pocketshell.core.AgentState.WAITING }
                         showQuickReplies(quickShown())
@@ -748,13 +742,13 @@ class TerminalActivity : AppCompatActivity() {
             val cards = SettingsCards(this, box)
             fun go(run: () -> Unit) { sheet.dismiss(); run() }
             cards.section(getString(R.string.term_options_tools)) {
+                if (questionsOffered) row(getString(R.string.questions_title), null, icon = R.drawable.ic_history) { go { showQuestions() } }
                 row(getString(R.string.term_select_copy), null) { go { openText(search = false) } }
                 row(getString(R.string.term_search), null) { go { openText(search = true) } }
                 if (guest == null) row(getString(R.string.chatwith_output), null) { go { chatWithOutput() } }
                 // Someone else's PC: its project stays theirs.
                 if (guest == null && sessionKind != SessionInfo.KIND_HISTORY) row(getString(R.string.git_menu), null) { go { openGit() } }
                 if (!readOnly) row(getString(R.string.snippets_title), null) { go { showSnippets(anchor) } }
-                if (findViewById<View>(R.id.linkHistoryButton).visibility != View.VISIBLE) row(getString(R.string.link_history), null) { go { showLinkHistory() } }
                 val queued = com.neststudio.pocketshell.data.OutboxStore.items(this@TerminalActivity, pcId).size
                 if (queued > 0) row(getString(R.string.outbox_menu, queued), null) { go { OutboxDialog.show(this@TerminalActivity, pcId) } }
             }
@@ -798,6 +792,11 @@ class TerminalActivity : AppCompatActivity() {
         }
         render()
         sheet.setContentView(androidx.core.widget.NestedScrollView(this).apply { addView(box) })
+        // Sideways the collapsed sheet would show its title only.
+        if (resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) {
+            sheet.behavior.skipCollapsed = true
+            sheet.behavior.state = com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED
+        }
         sheet.show()
     }
 
